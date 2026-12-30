@@ -1,0 +1,488 @@
+use crate::hud::{
+    BACKGROUND, BORDER, GOLD, GREEN, MUTED, RAISED, SURFACE, TEXT, semibold, small, tint,
+};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainTab {
+    Match,
+    Builds,
+    History,
+    Settings,
+}
+impl MainTab {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Match => tr!("Матч", "Match"),
+            Self::Builds => tr!("Мета сборок", "Builds"),
+            Self::History => tr!("История", "History"),
+            Self::Settings => tr!("Настройки", "Settings"),
+        }
+    }
+}
+pub(crate) fn surface() -> egui::Frame {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1_f32, BORDER))
+        .corner_radius(10)
+        .inner_margin(16)
+}
+pub(crate) fn heading(ui: &mut Ui, title: &str) {
+    ui.label(egui::RichText::new(title).font(semibold(27.)).color(TEXT));
+    ui.add_space(7.);
+}
+pub(crate) fn waiting(ui: &mut Ui) {
+    surface().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.colored_label(GOLD, tr!("Ожидание матча", "Waiting for a match"));
+        ui.label(tr!(
+            "Открой одиночные «Поля сражений». Подсказки появятся при выборе героя.",
+            "Start a solo Battlegrounds match. Tips appear at hero selection."
+        ));
+        small(ui, crate::overlay::hud_help());
+    });
+}
+fn icon(ui: &Ui, tab: MainTab, c: Pos2, col: Color32) {
+    let p = ui.painter();
+    let stroke = Stroke::new(1.7_f32, col);
+    let pt = |x, y| c + vec2(x, y);
+    let line = |a, b| {
+        p.line_segment([a, b], stroke);
+    };
+    match tab {
+        MainTab::Match => {
+            p.circle_stroke(c, 7.5, stroke);
+            p.circle_filled(c, 2.6, col);
+            for v in [vec2(10., 0.), vec2(0., 10.)] {
+                line(c - v, c - v * 0.6);
+                line(c + v, c + v * 0.6);
+            }
+        }
+        MainTab::Builds => {
+            for y in [-5., 0., 5.] {
+                line(pt(-9., y - 2.), pt(0., y + 2.));
+                line(pt(9., y - 2.), pt(0., y + 2.));
+            }
+            line(pt(-9., -7.), pt(0., -11.));
+            line(pt(9., -7.), pt(0., -11.));
+        }
+        MainTab::History => {
+            p.circle_stroke(c, 8., stroke);
+            line(pt(0., -5.), c);
+            line(c, pt(4., 2.));
+        }
+        MainTab::Settings => {
+            for (x, y) in [(-4., -6.), (4., 0.), (-2., 6.)] {
+                line(pt(-9., y), pt(x - 2., y));
+                line(pt(x + 2., y), pt(9., y));
+                p.circle_stroke(pt(x, y), 2., stroke);
+            }
+        }
+    }
+}
+pub(crate) fn sidebar(
+    ctx: &egui::Context,
+    tab: &mut MainTab,
+    collapsed: &mut bool,
+    active: bool,
+    enabled: bool,
+) {
+    let narrow = ctx.screen_rect().width() < 820.;
+    let rail = narrow || *collapsed;
+    let w = if rail { 66. } else { 192. };
+    egui::SidePanel::left("companion-nav")
+        .resizable(false)
+        .exact_width(w)
+        .frame(
+            egui::Frame::new()
+                .fill(Color32::from_rgb(13, 14, 17))
+                .inner_margin(10),
+        )
+        .show(ctx, |ui| {
+            let short = ui.available_height() < 510.;
+            if short {
+                ui.spacing_mut().item_spacing.y = 2.;
+            }
+            let (head, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), if short { 48. } else { 63. }),
+                Sense::hover(),
+            );
+            let center = head.left_center() + vec2(23., -3.);
+            // A small custom crown with a cut-out gem, readable in the collapsed rail.
+            let p = ui.painter();
+            let point = |x, y| center + vec2(x, y);
+            p.rect_filled(Rect::from_center_size(center, vec2(38., 38.)), 12, GOLD);
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(38., 38.)),
+                12,
+                Stroke::new(1_f32, tint(BACKGROUND, GOLD, 38)),
+                egui::StrokeKind::Inside,
+            );
+            for vertices in [
+                vec![
+                    point(-12., -6.),
+                    point(-5., -1.),
+                    point(0., 5.),
+                    point(-9., 5.),
+                ],
+                vec![
+                    point(12., -6.),
+                    point(5., -1.),
+                    point(0., 5.),
+                    point(9., 5.),
+                ],
+                vec![
+                    point(0., -11.),
+                    point(7., 0.),
+                    point(4., 5.),
+                    point(-4., 5.),
+                    point(-7., 0.),
+                ],
+            ] {
+                p.add(egui::Shape::convex_polygon(
+                    vertices,
+                    BACKGROUND,
+                    Stroke::NONE,
+                ));
+            }
+            p.rect_filled(
+                Rect::from_center_size(point(0., 8.), vec2(17., 2.)),
+                1,
+                BACKGROUND,
+            );
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    point(0., -4.),
+                    point(2.5, 0.),
+                    point(0., 3.),
+                    point(-2.5, 0.),
+                ],
+                GOLD,
+                Stroke::NONE,
+            ));
+            if !rail {
+                ui.painter().text(
+                    center + vec2(28., -7.),
+                    Align2::LEFT_CENTER,
+                    "Companion",
+                    semibold(18.),
+                    TEXT,
+                );
+                ui.painter().text(
+                    center + vec2(29., 12.),
+                    Align2::LEFT_CENTER,
+                    "BATTLEGROUNDS",
+                    semibold(10.5),
+                    GOLD,
+                );
+            }
+            ui.add_space(if short { 2. } else { 10. });
+            for item in [
+                MainTab::Match,
+                MainTab::Builds,
+                MainTab::History,
+                MainTab::Settings,
+            ] {
+                if item == MainTab::Settings {
+                    ui.add_space(6.);
+                    ui.separator();
+                    ui.add_space(6.);
+                }
+                let (r, resp) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), if short { 36. } else { 44. }),
+                    Sense::click(),
+                );
+                if resp.clicked() {
+                    *tab = item;
+                }
+                let selected = *tab == item;
+                let col = if selected || resp.hovered() {
+                    TEXT
+                } else {
+                    MUTED
+                };
+                if selected || resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r, 8, if selected { RAISED } else { SURFACE });
+                }
+                icon(ui, item, r.left_center() + vec2(23., 0.), col);
+                if !rail {
+                    ui.painter().text(
+                        r.left_center() + vec2(45., 0.),
+                        Align2::LEFT_CENTER,
+                        item.title(),
+                        if selected {
+                            semibold(15.)
+                        } else {
+                            FontId::proportional(15.)
+                        },
+                        col,
+                    );
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(item.title());
+                if !short {
+                    ui.add_space(3.);
+                }
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                if !narrow {
+                    let (r, b) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+                    if b.clicked() {
+                        *collapsed = !*collapsed;
+                    }
+                    let color = if b.hovered() { TEXT } else { MUTED };
+                    let c = r.left_center() + vec2(23., 0.);
+                    let d = if rail { 1. } else { -1. };
+                    for y in [-5., 5.] {
+                        ui.painter().line_segment(
+                            [c + vec2(-3. * d, y), c + vec2(2. * d, 0.)],
+                            Stroke::new(1.7_f32, color),
+                        );
+                    }
+                    if !rail {
+                        ui.painter().text(
+                            c + vec2(22., 0.),
+                            Align2::LEFT_CENTER,
+                            tr!("Свернуть", "Collapse"),
+                            FontId::proportional(14.),
+                            color,
+                        );
+                    }
+                    b.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if rail {
+                            tr!("Развернуть меню", "Expand menu")
+                        } else {
+                            tr!("Свернуть меню", "Collapse menu")
+                        });
+                }
+                ui.separator();
+                let (r, b) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+                let c = r.left_center() + vec2(23., 0.);
+                let (color, msg) = if !enabled {
+                    (MUTED, tr!("HUD выключен", "HUD off"))
+                } else if active {
+                    (GREEN, tr!("Игра подключена", "Game connected"))
+                } else {
+                    (GOLD, tr!("Ожидание игры", "Waiting for game"))
+                };
+                ui.painter()
+                    .circle_filled(c, 8., tint(BACKGROUND, color, 14));
+                ui.painter().circle_filled(c, 4., color);
+                if !rail {
+                    ui.painter().text(
+                        c + vec2(16., 0.),
+                        Align2::LEFT_CENTER,
+                        msg,
+                        FontId::proportional(14.),
+                        TEXT,
+                    );
+                }
+                b.on_hover_text(format!("{msg}  ·  Ctrl+Shift+O"));
+            });
+        });
+}
+
+/// Keep slot order when the board wraps at narrow desktop widths.
+pub(crate) fn strip<'a>(
+    ui: &mut Ui,
+    art: &crate::art::Art,
+    cards: &'a [crate::recruit::RecruitCard],
+    name: impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
+    shop: bool,
+) {
+    let gap = 6.;
+    let cols = if shop {
+        cards.len().max(1)
+    } else {
+        ((ui.available_width() + gap) / 106.).floor().max(1.) as usize
+    };
+    for row in cards.chunks(cols) {
+        strip_row(ui, art, row, &name, shop, gap);
+    }
+}
+
+fn strip_row<'a>(
+    ui: &mut Ui,
+    art: &crate::art::Art,
+    cards: &'a [crate::recruit::RecruitCard],
+    name: &impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
+    shop: bool,
+    gap: f32,
+) {
+    let item = ((ui.available_width() + gap) / cards.len().max(1) as f32 - gap)
+        .floor()
+        .clamp(38., if shop { 94. } else { 140. });
+    let size = (item - 4.).min(64.);
+    let show_names = item >= 72.;
+    let h = size + 24. + if show_names { 21. } else { 0. };
+    let effects: Vec<_> = cards
+        .iter()
+        .map(|c| {
+            let mut job = egui::text::LayoutJob {
+                halign: egui::Align::Center,
+                ..Default::default()
+            };
+            job.wrap.max_width = item - 6.;
+            if !shop {
+                for (i, label) in c.effects().enumerate() {
+                    if i > 0 {
+                        job.append("\n", 0., Default::default());
+                    }
+                    job.append(
+                        label,
+                        0.,
+                        egui::TextFormat::simple(semibold(12.), crate::hud::BLUE),
+                    );
+                }
+            }
+            (!job.text.is_empty()).then(|| ui.fonts(|f| f.layout_job(job)))
+        })
+        .collect();
+    let extra = effects
+        .iter()
+        .flatten()
+        .map(|text| text.size().y + 7.)
+        .fold(0., f32::max);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + extra), Sense::hover());
+    for (i, c) in cards.iter().enumerate() {
+        let tile = Rect::from_min_size(line.min + vec2((gap + item) * i as f32, 0.), vec2(item, h));
+        let r = Rect::from_center_size(
+            egui::pos2(tile.center().x, tile.top() + size / 2.),
+            vec2(size, size),
+        );
+        let label = name(c);
+        crate::meta_ui::portrait(ui, art, c.card_id.as_deref(), label, r);
+        if let Some(finish) = c.finish() {
+            let p = ui.painter();
+            p.rect_stroke(r, 7, Stroke::new(2_f32, GOLD), egui::StrokeKind::Inside);
+            let band = Rect::from_min_size(r.left_bottom() - vec2(0., 15.), vec2(size, 15.));
+            p.rect_filled(band, 4, GOLD);
+            p.text(
+                band.center(),
+                Align2::CENTER_CENTER,
+                finish,
+                semibold((size / 4.6).min(11.5)),
+                BACKGROUND,
+            );
+        }
+        let stats = match (c.attack, c.health) {
+            (Some(a), Some(b)) if !c.spell => Some(format!("{a}/{b}")),
+            _ => None,
+        };
+        let detail = if shop { c.price_label() } else { stats.clone() };
+        if show_names {
+            crate::meta_ui::centered(
+                ui,
+                Rect::from_min_size(tile.left_bottom() - vec2(0., 43.), vec2(item, 21.)),
+                label,
+                13.,
+                TEXT,
+            );
+        }
+        if let Some(detail) = detail {
+            let text = if item < 65. && detail.chars().count() > 6 {
+                "…"
+            } else {
+                detail.as_str()
+            };
+            ui.painter().text(
+                tile.center_bottom() - vec2(0., 11.),
+                Align2::CENTER_CENTER,
+                text,
+                semibold(13.),
+                if shop { GOLD } else { MUTED },
+            );
+        }
+        if let Some(effect) = &effects[i] {
+            let band = Rect::from_min_size(tile.left_bottom(), vec2(item, effect.size().y + 6.));
+            ui.painter()
+                .rect_filled(band, 5, tint(SURFACE, crate::hud::BLUE, 10));
+            ui.painter().galley(
+                band.center_top() + vec2(0., 3.),
+                effect.clone(),
+                crate::hud::BLUE,
+            );
+        }
+        ui.interact(
+            tile.with_max_y(line.bottom()),
+            ui.auto_id_with(("slot", shop, c.entity_id, i)),
+            Sense::hover(),
+        )
+        .on_hover_ui_at_pointer(|ui| {
+            ui.set_max_width(280.);
+            ui.strong(format!("№{}  {label}", c.slot));
+            if let Some(t) = c.tavern_tier {
+                ui.colored_label(GOLD, tf!("Уровень таверны {t}", "Tavern Tier {t}"));
+            }
+            if let Some(race) = &c.race {
+                ui.label(crate::hud::tribe(race));
+            }
+            if let Some(s) = stats {
+                ui.label(tf!("Атака / здоровье   {s}", "Attack / Health   {s}"));
+            }
+            if c.spell {
+                ui.label(tr!("Заклинание", "Spell"));
+            }
+            if shop && let Some(n) = c.price_label() {
+                ui.label(tf!("Цена   {n}", "Cost   {n}"));
+            }
+            if let Some(label) = c.finish() {
+                ui.colored_label(GOLD, label);
+            }
+            for effect in c.effects() {
+                small(ui, effect);
+            }
+        });
+    }
+}
+
+pub(crate) fn progress(ui: &mut Ui, art: &crate::art::Art, p: &crate::planner::Progress) {
+    use crate::planner::State;
+    ui.horizontal_wrapped(|ui| {
+        for item in &p.pieces {
+            let tag = item.state.label();
+            let col = match item.state {
+                State::Board | State::Substitute => GREEN,
+                State::Hand=>egui::Color32::from_rgb(201,172,255),
+                State::Shop(_) => crate::hud::BLUE,
+                State::Missing => crate::hud::GOLD,
+            };
+            let (r, resp) = ui.allocate_exact_size(vec2(116., 138.), Sense::hover());
+            let image = Rect::from_center_size(r.center_top() + vec2(0., 38.), vec2(72., 72.));
+            crate::meta_ui::portrait(ui, art, item.id.as_deref(), &item.name, image);
+            ui.painter().rect_stroke(
+                image.expand(1.),
+                7,
+                Stroke::new(2_f32, col),
+                egui::StrokeKind::Inside,
+            );
+            let mut name = egui::text::LayoutJob::simple(
+                art.display(item.id.as_deref())
+                    .map_or_else(|| item.name.clone(), |f| f.name.clone()),
+                FontId::proportional(14.),
+                TEXT,
+                r.width(),
+            );
+            name.halign = egui::Align::Center;
+            name.wrap.max_rows = 2;
+            let galley = ui.painter().layout_job(name);
+            ui.painter()
+                .galley(r.center_top() + vec2(0., 78.), galley, TEXT);
+            ui.painter().text(
+                r.center_bottom() - vec2(0., 10.),
+                Align2::CENTER_CENTER,
+                &tag,
+                FontId::proportional(13.),
+                col,
+            );
+            resp.on_hover_ui_at_pointer(|ui| {
+                crate::meta_ui::card_preview(ui, art, item.id.as_deref(), &item.name);
+                ui.colored_label(col, &tag);
+                if item.state==State::Substitute{ui.label(tr!("На столе вместо Неудержимого святителя. Применяет освящение в конце хода, а не при розыгрыше заклинания.", "Replaces Surging Sanctifier on your board. Triggers at turn end instead of on spell cast."));}
+            });
+        }
+    });
+}

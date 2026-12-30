@@ -1,0 +1,4008 @@
+use crate::{
+    compositions::{BuildsFeed, ranked_builds},
+    hero_advice::{HeroAdviceFeed, HeroContext},
+    hero_log::LogReader,
+    hero_stats::StatsFeed,
+    hud::{self, BLUE, GOLD, GREEN, MUTED, TEXT, WARN},
+    minion_meta::MinionMetaFeed,
+    native_markers::{MarkerSpec, NativeMarkers},
+    ocr::{CaptureRequest, LobbyOcr},
+    purchase::{Advice, PurchaseHint, TurnPlan, offer_fit},
+    recruit::{RecruitCard, RecruitSnapshot, RecruitView, TimewarpShop},
+    settings::Settings,
+    spatial::{Accent, Marker, RowLayout, pixel_region},
+    timewarp::{TimewarpFeed, best_bundle, candidates},
+    tribes::TRIBES,
+    windows::{ForegroundGame, OverlayWindow, hud_digits, screen_cursor},
+};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use global_hotkey::{
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+    hotkey::{Code, HotKey, Modifiers},
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+
+const MAIN_TITLE: &str = "HS BG Companion";
+const WIDTH: f32 = 310.0;
+const PAGE_SIZE: usize = 6;
+const POLL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Tab {
+    #[default]
+    Match,
+    Meta,
+    Action,
+    Sales,
+}
+impl Tab {
+    const ALL: [Self; 4] = [Self::Match, Self::Meta, Self::Action, Self::Sales];
+    fn key(self) -> (usize, &'static str) {
+        match self {
+            Self::Match => (1, tr!("Матч", "Match")),
+            Self::Meta => (2, tr!("Сборки", "Builds")),
+            Self::Action => (3, tr!("План", "Plan")),
+            Self::Sales => (4, tr!("Продажа", "Sell")),
+        }
+    }
+}
+pub(crate) fn hud_help() -> String {
+    Tab::ALL
+        .map(|tab| {
+            let (key, name) = tab.key();
+            let extra = match tab {
+                Tab::Meta => tr!(" · листать", " · cycle"),
+                _ => "",
+            };
+            format!("{key}  {name}{extra}")
+        })
+        .join("    ")
+}
+#[derive(Default)]
+struct HudPages {
+    tab: Tab,
+    meta_page: usize,
+    rows_per_page: Option<usize>,
+}
+impl HudPages {
+    fn fit(&mut self, height: f32, font: f32) {
+        let available = (height - 11. * font.max(13.)).max(0.);
+        let rows = (available / hud::build_height(font)).floor();
+        self.rows_per_page = Some((rows as usize).clamp(1, PAGE_SIZE));
+    }
+    fn page_size(&self) -> usize {
+        self.rows_per_page.unwrap_or(PAGE_SIZE)
+    }
+    fn page_count(&self, n: usize) -> usize {
+        n.div_ceil(self.page_size()).max(1)
+    }
+    fn clamp(&mut self, n: usize) {
+        self.meta_page = self.meta_page.min(self.page_count(n) - 1);
+    }
+    fn select(&mut self, tab: Tab, n: usize) {
+        if tab == Tab::Meta && self.tab == tab {
+            self.meta_page = (self.meta_page + 1) % self.page_count(n);
+        } else if tab != self.tab {
+            self.meta_page = 0;
+        }
+        self.tab = tab;
+        self.clamp(n);
+    }
+}
+#[derive(Default)]
+struct HudKeys {
+    previous: Option<[bool; 4]>,
+}
+impl HudKeys {
+    fn update(&mut self, sample: Option<([bool; 4], bool)>) -> Option<Tab> {
+        let Some((now, modified)) = sample else {
+            self.previous = None;
+            return None;
+        };
+        let previous = self.previous.replace(now)?;
+        if modified {
+            return None;
+        }
+        Tab::ALL.into_iter().find(|tab| {
+            let i = tab.key().0 - 1;
+            now[i] && !previous[i]
+        })
+    }
+}
+use crate::companion::{self, MainTab};
+struct Hotkeys {
+    _manager: GlobalHotKeyManager,
+    receiver: Receiver<GlobalHotKeyEvent>,
+    toggle: HotKey,
+    edit: HotKey,
+    reset: HotKey,
+    main: HotKey,
+    quit: HotKey,
+}
+impl Hotkeys {
+    fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let manager = GlobalHotKeyManager::new()?;
+        let key = |code| HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), code);
+        let (toggle, edit, reset, main, quit) = (
+            key(Code::KeyO),
+            key(Code::KeyE),
+            key(Code::KeyR),
+            key(Code::KeyM),
+            key(Code::KeyQ),
+        );
+        manager.register_all(&[toggle, edit, reset, main, quit])?;
+        let (tx, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e| {
+            let _ = tx.send(e);
+            ctx.request_repaint();
+        }));
+        Ok(Self {
+            _manager: manager,
+            receiver,
+            toggle,
+            edit,
+            reset,
+            main,
+            quit,
+        })
+    }
+}
+#[derive(Default)]
+struct Practice {
+    key: Option<u64>,
+    revealed: bool,
+}
+impl Practice {
+    fn sync(&mut self, key: Option<u64>) -> bool {
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.revealed = false;
+        true
+    }
+    fn hidden(&self) -> bool {
+        self.key.is_some() && !self.revealed
+    }
+}
+struct PanelDrag {
+    cursor: [i32; 2],
+    offset: Vec2,
+}
+struct Overlay {
+    window: OverlayWindow,
+    game: ForegroundGame,
+    hotkeys: Hotkeys,
+    log: LogReader,
+    history: crate::history::History,
+    stats: StatsFeed,
+    hero_advice: HeroAdviceFeed,
+    minion_meta: MinionMetaFeed,
+    timewarp_meta: TimewarpFeed,
+    builds: BuildsFeed,
+    ocr: LobbyOcr,
+    settings: Settings,
+    saved: Settings,
+    path: Option<PathBuf>,
+    save_attempt: Option<Instant>,
+    error: Option<String>,
+    editing: bool,
+    drag: Option<PanelDrag>,
+    plan: crate::planner::Plan,
+    turn: TurnPlan,
+    planned: Option<(u64, Instant)>,
+    battle: crate::battle::Cache,
+    meta_ui: crate::meta_ui::Browser,
+    art: crate::art::Art,
+    native_markers: NativeMarkers,
+    widgets: NativeMarkers,
+    widget_error: Option<String>,
+    layout_editor: bool,
+    hovered: Option<u32>,
+    library: crate::library::Editor,
+    practice: Practice,
+    pins_for_next_game: bool,
+    pinned: std::collections::BTreeSet<String>,
+    pinned_build: crate::planner::BuildPin,
+    battle_key: Option<(u64, bool)>,
+    match_id: u64,
+    search_start: Option<(
+        u64,
+        Option<String>,
+        std::collections::BTreeSet<String>,
+        crate::history::episode::Spending,
+    )>,
+    hero_plates: bool,
+    result_since: Option<Instant>,
+    marker_error: Option<String>,
+    last_odds: Option<crate::battle::CombatOdds>,
+    odds_key: Option<(u32, u32, Option<usize>)>,
+    inline_odds: bool,
+    odds_failed: bool,
+    main_open: bool,
+    main_focus: bool,
+    main_tab: MainTab,
+    hud: HudPages,
+    keys: HudKeys,
+}
+pub(crate) fn run() -> eframe::Result {
+    eframe::run_native(
+        "HS BG Overlay",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("HS BG Overlay")
+                .with_inner_size([1.0, 1.0])
+                .with_transparent(true)
+                .with_decorations(false)
+                .with_active(false)
+                .with_always_on_top()
+                .with_taskbar(false)
+                .with_resizable(false),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        },
+        Box::new(|cc| Ok(Box::new(Overlay::new(cc)?))),
+    )
+}
+fn main_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("main-window")
+}
+fn number(n: Option<i32>) -> String {
+    n.map_or_else(|| "?".to_owned(), |n| n.to_string())
+}
+fn stat(n: Option<f64>) -> String {
+    n.map_or_else(|| "--".to_owned(), |n| format!("{n:.2}"))
+}
+
+fn layout_sliders(ui: &mut egui::Ui, layout: &mut RowLayout) {
+    ui.add(
+        egui::Slider::new(&mut layout.center_x, 0.25..=0.75)
+            .text(tr!("Центр", "Center"))
+            .fixed_decimals(3),
+    );
+    ui.add(
+        egui::Slider::new(&mut layout.label_y, 0.06..=0.88)
+            .text(tr!("Высота", "Height"))
+            .fixed_decimals(3),
+    );
+    ui.add(
+        egui::Slider::new(&mut layout.step_h, 0.065..=0.32)
+            .text(tr!("Шаг", "Spacing"))
+            .fixed_decimals(3),
+    );
+}
+impl Overlay {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        hud::install(&cc.egui_ctx);
+        let RawWindowHandle::Win32(raw) = cc.window_handle()?.as_raw() else {
+            return Err("Win32 window required".into());
+        };
+        let window = OverlayWindow::new(raw.hwnd.get() as _)?;
+        let path = Settings::path();
+        let settings = Settings::load(path.as_deref());
+        Ok(Self {
+            window,
+            game: ForegroundGame::at_startup(),
+            hotkeys: Hotkeys::new(&cc.egui_ctx)?,
+            log: Default::default(),
+            history: crate::history::History::load(path.as_deref()),
+            stats: Default::default(),
+            hero_advice: Default::default(),
+            minion_meta: Default::default(),
+            timewarp_meta: Default::default(),
+            builds: Default::default(),
+            ocr: Default::default(),
+            saved: settings.clone(),
+            settings,
+            plan: Default::default(),
+            turn: Default::default(),
+            planned: None,
+            battle: Default::default(),
+            meta_ui: Default::default(),
+            art: crate::art::Art::new(
+                path.as_deref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("cache/portraits")),
+            ),
+            path,
+            save_attempt: None,
+            error: None,
+            editing: false,
+            drag: None,
+            native_markers: NativeMarkers::default(),
+            widgets: NativeMarkers::default(),
+            widget_error: None,
+            layout_editor: false,
+            hovered: None,
+            library: Default::default(),
+            practice: Default::default(),
+            pins_for_next_game: false,
+            pinned: Default::default(),
+            pinned_build: Default::default(),
+            battle_key: None,
+            match_id: 0,
+            search_start: None,
+            hero_plates: false,
+            result_since: None,
+            marker_error: None,
+            last_odds: None,
+            odds_key: None,
+            inline_odds: false,
+            odds_failed: false,
+            main_open: true,
+            main_focus: false,
+            main_tab: MainTab::Builds,
+            hud: Default::default(),
+            keys: Default::default(),
+        })
+    }
+    fn usable(&self) -> bool {
+        !self.log.catching_up() && !self.log.game.capped
+    }
+    fn save(&mut self) {
+        if self.saved == self.settings {
+            return;
+        }
+        self.save_attempt = Some(Instant::now());
+        match self
+            .path
+            .as_ref()
+            .ok_or_else(|| "Settings directory unavailable".to_owned())
+            .and_then(|p| self.settings.save(p).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {
+                self.saved = self.settings.clone();
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+    fn hero_context(&self) -> Option<HeroContext<'_>> {
+        if !self.usable() {
+            return None;
+        }
+        let game = &self.log.game;
+        let view = game.hud_view()?;
+        let stats = self.stats.verified_hero(game.pick.build, game.hero_id()?)?;
+        let action_power = match view {
+            RecruitView::Tavern(s) => s.hero_power.as_ref().map(|p| p.card_id.as_str()),
+            _ => None,
+        };
+        Some(HeroContext {
+            stats,
+            detail: self
+                .hero_advice
+                .current(&stats.hero_id, self.stats.live_patch()),
+            power_id: action_power.or_else(|| game.recruit.local_hero_power_id()),
+            lobby: game.recruit.lobby_races(),
+        })
+    }
+    fn handle_hotkeys(&mut self, ctx: &egui::Context, active: bool) {
+        while let Ok(e) = self.hotkeys.receiver.try_recv() {
+            if e.state != HotKeyState::Pressed {
+                continue;
+            }
+            if e.id == self.hotkeys.quit.id() {
+                self.save();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if e.id == self.hotkeys.toggle.id() {
+                self.settings.enabled = !self.settings.enabled;
+            } else if e.id == self.hotkeys.edit.id() && active && self.settings.enabled {
+                self.editing = !self.editing;
+            } else if e.id == self.hotkeys.reset.id() {
+                self.settings.widgets.reset();
+                self.settings.panel_offset = [16., 16.];
+                self.settings.dock_right = true;
+                self.settings.opacity = 90;
+                self.settings.hud_scale = 100;
+                self.settings.font_size = 15;
+                self.settings.shop_layout = RowLayout::default();
+                self.settings.timewarp_layout = RowLayout::timewarp_default();
+            } else if e.id == self.hotkeys.main.id() {
+                let focused = ctx.input(|i| {
+                    i.raw
+                        .viewports
+                        .get(&main_id())
+                        .is_some_and(|v| v.focused == Some(true) && v.minimized != Some(true))
+                });
+                self.main_open = !(self.main_open && focused);
+                self.main_focus = self.main_open;
+            }
+        }
+    }
+    fn build_count(&self) -> usize {
+        self.builds.snapshot().map_or(0, |s| {
+            ranked_builds(
+                &s.rows,
+                self.usable().then_some(self.log.game.recruit.lobby_races()),
+                None,
+            )
+            .len()
+        })
+    }
+    fn name<'a>(&'a self, c: &'a RecruitCard) -> &'a str {
+        c.card_id
+            .as_deref()
+            .and_then(|id| self.art.catalogue.as_ref()?.localized_name(id))
+            .unwrap_or_else(|| self.log.game.recruit.card_name(c))
+    }
+    fn draw_tribes(&mut self, ui: &mut egui::Ui) {
+        if !self.usable() {
+            ui.label(tr!("Обновляем данные матча…", "Updating match data…"));
+            return;
+        }
+        ui.heading(tr!("Расы лобби", "Lobby types"));
+        if self.log.game.hud_result().is_some() {
+            hud::small(
+                ui,
+                tr!(
+                    "Матч завершён. Распознавание продолжится при выборе героя.",
+                    "Match finished. Detection resumes at hero selection."
+                ),
+            );
+        } else {
+            hud::small(
+                ui,
+                self.ocr
+                    .status(self.settings.auto_ocr, &self.log.game.recruit),
+            );
+        }
+        egui::Grid::new("lobby").striped(true).show(ui, |ui| {
+            for &(key, _) in TRIBES {
+                let value = self.log.game.recruit.lobby_races().get(key).copied();
+                let source = self.log.game.recruit.race_source(key);
+                ui.label(hud::tribe(key));
+                {
+                    let mut next = value;
+                    ui.selectable_value(&mut next, Some(true), tr!("Есть", "In"));
+                    ui.selectable_value(&mut next, Some(false), tr!("Нет", "Out"));
+                    ui.selectable_value(&mut next, None, "?");
+                    if next != value {
+                        self.log.game.recruit.set_race(key, next);
+                    }
+                }
+                ui.small(if source == "Manual" {
+                    tr!("Вручную", "Manual")
+                } else {
+                    source
+                });
+                ui.end_row();
+            }
+        });
+        if !self.log.game.recruit.observed_races().is_empty() {
+            hud::small(
+                ui,
+                tf!(
+                    "Встречались в магазине: {}",
+                    "Seen in shop: {}",
+                    self.log
+                        .game
+                        .recruit
+                        .observed_races()
+                        .iter()
+                        .map(|k| hud::tribe(k))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+        }
+    }
+    fn best_slot(&self) -> Option<u32> {
+        let p = &self.log.game.pick;
+        if self.stats.patch_unverified() || p.offers.len() < 2 {
+            return None;
+        }
+        let mut best = None;
+        for (&slot, id) in &p.offers {
+            let avg = self
+                .stats
+                .verified_hero(p.build, id)?
+                .avg_placement
+                .filter(|v| (1.0..=8.).contains(v))?;
+            if best.is_none_or(|(_, v)| avg < v) {
+                best = Some((slot, avg));
+            }
+        }
+        best.map(|(slot, _)| slot)
+    }
+    fn hero_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
+        let pick = &self.log.game.pick;
+        if !self.settings.hero_labels || self.stats.patch_unverified() {
+            return vec![];
+        }
+        let slots: Vec<_> = pick.offers.keys().copied().collect();
+        let Some(rects) = hud::hero_rects(game, &slots) else {
+            return vec![];
+        };
+        let best = self.best_slot();
+        pick.offers
+            .iter()
+            .zip(rects)
+            .map(|((&slot, id), rect)| {
+                let s = self.stats.verified_hero(pick.build, id)?;
+                let avg = s.avg_placement.filter(|v| (1.0..=8.).contains(v))?;
+                let strong = best == Some(slot);
+                let title = format!(
+                    "{}  ·  {:.2}{}",
+                    s.tier.as_deref().unwrap_or("—"),
+                    avg,
+                    if strong {
+                        tr!("  ЛУЧШИЙ", "  BEST")
+                    } else {
+                        ""
+                    }
+                );
+                Some((
+                    rect,
+                    Marker {
+                        title,
+                        detail: tf!("Топ-4  {}", "Top 4  {}", hud::rate(s.top4_rate)),
+                        accent: if strong { Accent::Buy } else { Accent::Neutral },
+                    },
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    }
+    fn draw_hero_stats(&self, ui: &mut egui::Ui, compact: bool) {
+        ui.heading(tr!("Выбор героя", "Hero selection"));
+        let pick = &self.log.game.pick;
+        let best = self.best_slot();
+        if self.stats.patch_unverified() {
+            ui.colored_label(
+                GOLD,
+                tr!("Патч пока не подтверждён", "Patch not yet verified"),
+            );
+        }
+        if !compact {
+            if self.stats.loading() {
+                ui.small(tr!("Загружаем статистику…", "Loading stats…"));
+            }
+            if self.stats.offline {
+                ui.small(tr!("Сохранённая статистика", "Saved stats"));
+            }
+            if let Some(at) = self.stats.snapshot().and_then(|s| s.fetched_at()) {
+                ui.small(tf!("Данные на {at}", "Data as of {at}"));
+            }
+        }
+        hud::small(
+            ui,
+            tr!(
+                "Среднее место и топ-4 по всем лобби",
+                "Avg. placement and top 4 across all lobbies"
+            ),
+        );
+        for (&slot, id) in &pick.offers {
+            let Some(s) = self.stats.hero(pick.build, id) else {
+                ui.label(format!(
+                    "{slot}. {}  ·  —",
+                    crate::i18n::card(id, self.log.game.recruit.hero_name(id))
+                ));
+                continue;
+            };
+            let label = crate::i18n::card(&s.hero_id, hud::hero_name(s, crate::i18n::english()));
+            let best = best == Some(slot);
+            if !compact || !self.hero_plates || best {
+                ui.separator();
+                let title = format!(
+                    "{slot}. {label}{}",
+                    if best {
+                        tr!("  ·  лучшее среднее", "  ·  best average")
+                    } else {
+                        ""
+                    }
+                );
+                let col = if best { GREEN } else { TEXT };
+                if compact {
+                    hud::line(ui, title, col);
+                } else {
+                    ui.horizontal(|ui| {
+                        crate::meta_ui::small_portrait(
+                            ui,
+                            &self.art,
+                            Some(&s.hero_id),
+                            &label,
+                            46.,
+                        );
+                        hud::line(ui, title, col);
+                    });
+                }
+                if !compact || !self.hero_plates {
+                    ui.label(tf!(
+                        "{}  ·  {}  ·  Топ-4 {}  ·  Топ-1 {}",
+                        "{}  ·  {}  ·  Top 4 {}  ·  1st {}",
+                        s.tier.as_deref().unwrap_or("—"),
+                        stat(s.avg_placement),
+                        hud::rate(s.top4_rate),
+                        hud::rate(s.top1_rate)
+                    ));
+                }
+            }
+            let lobby = self.log.game.recruit.lobby_races();
+            let context = HeroContext {
+                stats: s,
+                detail: None,
+                power_id: s.hero_power.as_ref().map(|p| p.id.as_str()),
+                lobby,
+            };
+            if !self.stats.patch_unverified() {
+                let hits: Vec<_> = TRIBES
+                    .iter()
+                    .filter_map(|&(k, _)| {
+                        (lobby.get(k) == Some(&true) && context.prefers(k)).then_some(hud::tribe(k))
+                    })
+                    .collect();
+                if !hits.is_empty() {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "№{slot}  ·  Подходят: {}",
+                            "#{slot}  ·  Good fit: {}",
+                            hits.join(", ")
+                        ),
+                    );
+                }
+                if (!compact || best)
+                    && let Some(builds) = self
+                        .builds
+                        .snapshot()
+                        .filter(|b| Some(&b.patch) == self.stats.live_patch())
+                    && let Some(build) = ranked_builds(&builds.rows, Some(lobby), Some(&context))
+                        .into_iter()
+                        .find(|b| {
+                            context.build_bonus(b) > 0.
+                                && b.race.is_some_and(|r| lobby.get(r) == Some(&true))
+                        })
+                {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "Вариант сборки: {}",
+                            "Possible build: {}",
+                            crate::i18n::build(&build.title)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    fn draw_hero(&self, ui: &mut egui::Ui) {
+        if let Some(h) = self.hero_context() {
+            let name = crate::i18n::card(
+                &h.stats.hero_id,
+                hud::hero_name(h.stats, crate::i18n::english()),
+            );
+            ui.horizontal(|ui| {
+                crate::meta_ui::small_portrait(ui, &self.art, Some(&h.stats.hero_id), &name, 46.);
+                ui.strong(name);
+            });
+            if h.detail.is_none() {
+                ui.small(self.hero_advice.status());
+            }
+            if h.power_id.is_some_and(|id| !h.original_power(id)) {
+                ui.small(tr!("Сила героя изменилась", "Hero Power changed"));
+            }
+        } else if let Some(id) = self.log.game.hero_id() {
+            ui.strong(crate::i18n::card(id, self.log.game.recruit.hero_name(id)));
+        }
+    }
+    fn companion_meta(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.library.open, false, tr!("Мета сборок", "Builds"));
+            ui.selectable_value(&mut self.library.open, true, tr!("Мои сборки", "My builds"));
+        });
+        if self.library.open {
+            let lobby = self.usable()
+                && (self.log.game.pick.visible() || self.log.game.hud_view().is_some());
+            if let Some(ids) = self.library.show(
+                ui,
+                &self.art,
+                &mut self.settings.templates,
+                &self.pinned,
+                lobby.then_some(self.log.game.recruit.lobby_races()),
+            ) {
+                self.library.marks = ids;
+                self.library.assigned = lobby.then_some(self.log.game.id);
+            }
+            if let Some(err) = &self.error {
+                ui.colored_label(GOLD, tf!("Ошибка сохранения · {err}", "Save error · {err}"));
+            } else if self.settings.templates != self.saved.templates {
+                hud::small(ui, tr!("Сохраняем изменения…", "Saving changes…"));
+            }
+            return;
+        }
+        let mut browser = std::mem::take(&mut self.meta_ui);
+        let hero = self
+            .hero_context()
+            .filter(|_| self.stats.live_patch() == self.builds.snapshot().map(|s| &s.patch));
+        let mut view = crate::meta_ui::View {
+            feed: &self.builds,
+            hero,
+            art: &self.art,
+            pin: self.pinned_build.title(),
+            grid: self.settings.meta_grid,
+            lobby: self.usable().then_some(self.log.game.recruit.lobby_races()),
+        };
+        let clicked = browser.show(ui, &mut view);
+        self.settings.meta_grid = view.grid;
+        self.meta_ui = browser;
+        if let Some(title) = clicked {
+            let active = self.usable()
+                && (self.log.game.pick.visible() || self.log.game.hud_view().is_some());
+            self.pinned_build
+                .toggle(title, active.then_some(self.log.game.id));
+        }
+    }
+    fn hud_meta(&self, ui: &mut egui::Ui) {
+        ui.heading(tr!("Мета сборок", "Builds"));
+        let Some(snapshot) = self.builds.snapshot() else {
+            ui.label(self.builds.status());
+            return;
+        };
+        let hero = self
+            .hero_context()
+            .filter(|_| self.stats.live_patch() == Some(&snapshot.patch));
+        let rows = ranked_builds(
+            &snapshot.rows,
+            self.usable().then_some(self.log.game.recruit.lobby_races()),
+            hero.as_ref(),
+        );
+        let pages = self.hud.page_count(rows.len());
+        let page = self.hud.meta_page.min(pages - 1);
+        ui.small(tf!(
+            "Патч {}  ·  сборок {}  ·  {}/{}  [2]",
+            "Patch {}  ·  builds {}  ·  {}/{}  [2]",
+            snapshot.patch.patch_version,
+            rows.len(),
+            page + 1,
+            pages
+        ));
+        if !self.usable()
+            || self
+                .log
+                .game
+                .recruit
+                .lobby_races()
+                .values()
+                .filter(|&&v| v)
+                .count()
+                != 5
+        {
+            hud::small(
+                ui,
+                tr!("Лобби проверено не полностью", "Lobby partially verified"),
+            );
+        }
+        if self.builds.failure().is_some() {
+            hud::small(
+                ui,
+                tr!(
+                    "Сохранённые данные · обновление не удалось",
+                    "Saved data · update failed"
+                ),
+            );
+        }
+        if rows.is_empty() {
+            hud::small(
+                ui,
+                tr!("Для этого лобби сборок нет", "No builds for this lobby"),
+            );
+        }
+        for build in rows
+            .into_iter()
+            .skip(page * self.hud.page_size())
+            .take(self.hud.page_size())
+        {
+            ui.separator();
+            let pinned = self.pinned_build.title() == Some(build.title.as_str());
+            hud::build_line(ui, &self.art, build, pinned, &snapshot.patch.patch_version);
+        }
+    }
+    fn card_icon(&self, ui: &mut egui::Ui, c: &RecruitCard) {
+        if ui.ctx().viewport_id() == main_id() {
+            crate::meta_ui::small_portrait(ui, &self.art, c.card_id.as_deref(), self.name(c), 36.);
+        }
+    }
+    fn cards(&self, ui: &mut egui::Ui, title: &str, cards: &[RecruitCard]) {
+        ui.strong(title);
+        if cards.is_empty() {
+            ui.small(tr!("Нет известных карт", "No known cards"));
+        }
+        if ui.ctx().viewport_id() == main_id() && !cards.is_empty() && cards.len() <= 8 {
+            companion::strip(ui, &self.art, cards, |c| self.name(c), false);
+            return;
+        }
+        for c in cards {
+            let detail = if c.spell {
+                tf!("Цена {}", "Cost {}", number(c.buy_cost))
+            } else {
+                format!("{}/{}", number(c.attack), number(c.health))
+            };
+            ui.horizontal_wrapped(|ui| {
+                self.card_icon(ui, c);
+                ui.label(format!("#{} {}", c.slot, self.name(c)));
+                ui.small(detail);
+            });
+        }
+    }
+    fn draw_opponents(&self, ui: &mut egui::Ui) {
+        if !self.usable() {
+            hud::small(ui, tr!("Обновляем данные матча", "Updating match data"));
+            return;
+        }
+        let log = &self.log.game.recruit;
+        let current = log.hud_opponent().map(|o| o.player);
+        if let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+            && let Some(o) = log.next_board()
+        {
+            hud::line(
+                ui,
+                tf!(
+                    "Следующий · №{} · видели на ходу {}",
+                    "Next · #{} · seen on turn {}",
+                    o.player,
+                    o.turn
+                ),
+                GOLD,
+            );
+            hud::small(
+                ui,
+                tf!(
+                    "Прошло ходов — {} · новые покупки неизвестны",
+                    "Turns since — {} · new purchases unknown",
+                    s.turn.saturating_sub(o.turn)
+                ),
+            );
+            if let Some(pct) = crate::strength::rival_growth(log.encounters(o.player), s.turn) {
+                hud::small(
+                    ui,
+                    tf!(
+                        "По двум встречам · возможный рост статов на {pct}%",
+                        "Last two meetings · possible stat growth {pct}%"
+                    ),
+                );
+            }
+            if !self.hidden()
+                && let Some(c) = &self.plan.focus.counter
+            {
+                hud::small(ui, format!("{} · {}", c.threat, c.answer));
+            }
+        }
+        let mut latest: Vec<_> = log.opponents().collect();
+        latest.sort_by_key(|o| std::cmp::Reverse(o.turn));
+        if latest.is_empty() {
+            companion::surface().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.heading(tr!("История пока пуста", "No encounters yet"));
+                hud::small(
+                    ui,
+                    tr!(
+                        "После первой атаки здесь появится состав стола соперника.",
+                        "The opponent’s board will appear here after the first attack."
+                    ),
+                );
+            });
+            return;
+        }
+        hud::small(
+            ui,
+            tr!("Состав на момент первой атаки", "Board at first attack"),
+        );
+        for o in latest {
+            let history = log.encounters(o.player);
+            ui.push_id(("encounters", self.log.game.id, o.player), |ui| {
+                companion::surface().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(tf!("Игрок №{}", "Player #{}", o.player))
+                                .font(hud::semibold(17.))
+                                .color(TEXT),
+                        );
+                        if current == Some(o.player) {
+                            ui.colored_label(GREEN, tr!("В бою", "In combat"));
+                        }
+                        hud::small(
+                            ui,
+                            tf!("Ход {}   ·   Встречи  {}", "Turn {}   ·   Encounters  {}", o.turn, history.len()),
+                        );
+                    });
+                    ui.add_space(3.);
+                    self.enemy_strip(ui, o);
+                    if let [.., prev, last] = history
+                        && prev.turn < last.turn
+                    {
+                        if prev
+                            .cards
+                            .iter()
+                            .chain(&last.cards)
+                            .any(|c| c.card_id.is_none())
+                        {
+                            hud::small(ui, tr!("Сравнение недоступно · неполные данные", "Cannot compare · incomplete data"));
+                        }
+                        for (label, new, old) in
+                            [(tr!("Появились", "Added"), last, prev), (tr!("Больше не видны", "No longer visible"), prev, last)]
+                        {
+                            let list = new
+                                .added_since(old)
+                                .into_iter()
+                                .map(|c| self.name(c))
+                                .collect::<Vec<_>>();
+                            if !list.is_empty() {
+                                hud::small(
+                                    ui,
+                                    tf!("{label} с хода {} · {}", "{label} since turn {} · {}", prev.turn, list.join(", ")),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(titus) = o.cards.iter().find(|c| {
+                        c.card_id.as_deref() == Some("BG25_354")
+                            && self.art.face(c.card_id.as_deref()).is_some_and(|f| {
+                                f.text == "Your Deathrattles trigger an extra time."
+                            })
+                    }) && let Some(c) = o
+                        .cards
+                        .iter()
+                        .find(|c| c.entity_id != titus.entity_id && c.combat.deathrattle)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            self.card_icon(ui, c);
+                            ui.label("→");
+                            self.card_icon(ui, titus);
+                            hud::small(
+                                ui,
+                                tf!("Если {} жив при гибели {}, хрип сработает ещё раз. ", "If {} survives until {} dies, its Deathrattle triggers again. ",
+                                    self.name(titus),
+                                    self.name(c)
+                                ),
+                            );
+                        });
+                    }
+                    if history.len() > 1 {
+                        ui.collapsing(
+                            tf!("Прошлые встречи ({})", "Past encounters ({})", history.len() - 1),
+                            |ui| {
+                                for prev in history.iter().rev().skip(1) {
+                                    ui.push_id(prev.turn, |ui| {
+                                        ui.separator();
+                                        hud::small(ui, tf!("Ход {}", "Turn {}", prev.turn));
+                                        self.enemy_strip(ui, prev);
+                                    });
+                                }
+                            },
+                        );
+                    }
+                });
+            });
+        }
+    }
+    fn enemy_strip(&self, ui: &mut egui::Ui, o: &crate::recruit::OpponentBoard) {
+        if o.cards.is_empty() {
+            hud::small(ui, tr!("Нет видимых существ", "No visible minions"));
+            return;
+        }
+        companion::strip(ui, &self.art, &o.cards, |c| self.name(c), false);
+    }
+    fn refresh_plan(&mut self) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        (
+            self.log.game.id,
+            self.log.offset,
+            self.log.game.recruit.animating(),
+            self.usable(),
+            self.settings.show_purchase,
+            crate::i18n::english(),
+            self.log.game.recruit.lobby_races(),
+            self.pinned_build.title(),
+            &self.pinned,
+            self.builds.snapshot().map(|b| b.fetched_at),
+            self.art.catalogue.as_ref().map(std::sync::Arc::as_ptr),
+        )
+            .hash(&mut key);
+        let key = key.finish();
+        // Log reads and user edits invalidate immediately. Background hero
+        // statistics may arrive without either event.
+        if self
+            .planned
+            .is_some_and(|(old, when)| old == key && when.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.plan = self.planner_state();
+        self.turn = match self.log.game.hud_view() {
+            Some(RecruitView::Tavern(s))
+                if self.usable() && self.log.game.recruit.spatial_shop_ready() =>
+            {
+                TurnPlan::build(s, self.advice(self.hero_context().as_ref()))
+            }
+            _ => TurnPlan::default(),
+        };
+        self.planned = Some((key, Instant::now()));
+    }
+
+    fn planner_state(&self) -> crate::planner::Plan {
+        if !self.usable() {
+            return Default::default();
+        }
+        let recruit = &self.log.game.recruit;
+        let (s, offers) = if let Some((cards, Some(s))) = recruit.hud_choices() {
+            (s, Some(cards))
+        } else {
+            match self.log.game.hud_view() {
+                Some(RecruitView::Tavern(s)) if recruit.spatial_shop_ready() => (s, None),
+                Some(RecruitView::Timewarp(shop)) => {
+                    let Some(context) = &shop.context else {
+                        return Default::default();
+                    };
+                    (context, Some(shop.offers.as_slice()))
+                }
+                _ => return Default::default(),
+            }
+        };
+        let hero = self
+            .hero_context()
+            .filter(|_| self.stats.live_patch() == self.builds.snapshot().map(|b| &b.patch));
+        let rows = self
+            .builds
+            .snapshot()
+            .map(|data| {
+                ranked_builds(
+                    &data.rows,
+                    Some(self.log.game.recruit.lobby_races()),
+                    hero.as_ref(),
+                )
+            })
+            .unwrap_or_default();
+        let catalogue = self.stats.catalogue(self.log.game.pick.build);
+        let allowed = |id: &str| {
+            catalogue.as_ref().is_none_or(|a| {
+                a.pool
+                    .iter()
+                    .find(|item| item.id == id)
+                    .is_some_and(|item| crate::tavern::available(item, Some(recruit.lobby_races())))
+            })
+        };
+        let mut plan = crate::planner::evaluate_offers(
+            s,
+            &rows,
+            self.pinned_build.title(),
+            offers,
+            allowed,
+            |c| {
+                c.card_id
+                    .as_deref()
+                    .and_then(|id| self.stats.card_name(self.log.game.pick.build, id))
+                    .unwrap_or_else(|| self.log.game.recruit.card_name(c))
+            },
+        );
+        for c in &s.board {
+            plan.focus.consider_sale(
+                c,
+                c.card_id
+                    .as_ref()
+                    .is_some_and(|id| self.pinned.contains(id)),
+                self.art.face(c.card_id.as_deref()).map(|f| f.text.as_str()),
+            );
+        }
+        if offers.is_none() {
+            plan.strategize(s, &rows, recruit, |c| {
+                c.card_id
+                    .as_deref()
+                    .and_then(|id| self.stats.card_name(self.log.game.pick.build, id))
+                    .unwrap_or_else(|| recruit.card_name(c))
+            });
+            let enemy = recruit
+                .next_board()
+                .filter(|o| (1..=3).contains(&s.turn.saturating_sub(o.turn)));
+            plan.focus.counter = crate::planner::counter::suggest(s, enemy, allowed);
+            plan.position = crate::planner::arrange(&s.board, &plan.focus, enemy, |c| {
+                self.art
+                    .face(c.card_id.as_deref())
+                    .map_or("", |f| f.text.as_str())
+            });
+        } else {
+            plan.position = None;
+        }
+        plan
+    }
+    fn direction(&self, ui: &mut egui::Ui) {
+        if let Some(p) = &self.plan.direction {
+            hud::line(ui, tf!("Вектор · {}", "Direction · {}", p.title), GOLD);
+            hud::small(ui, &p.reason);
+        }
+    }
+    fn draw_battle(&self, ui: &mut egui::Ui) {
+        let Some(b) = &self.battle.result else { return };
+        ui.separator();
+        hud::line(ui, &b.title, BLUE);
+        if self.settings.show_odds {
+            if b.partial {
+                ui.colored_label(
+                    GOLD,
+                    tr!(
+                        "Приближённо · часть эффектов неизвестна",
+                        "Estimate · some effects unknown"
+                    ),
+                );
+            }
+            hud::odds(ui, b.win_draw_loss());
+            if !b.details.is_empty() {
+                hud::small(ui, &b.details);
+            }
+        }
+        let [known, all] = b.rattles;
+        if self.settings.detailed_combat && all > 0 {
+            hud::small(
+                ui,
+                tf!(
+                    "Хрипы · в бою {known} · ресурсы {} · неизвестны {}",
+                    "Deathrattles · combat {known} · resources {} · unknown {}",
+                    b.deferred,
+                    all - known - b.deferred
+                ),
+            );
+        }
+        if b.partial && !self.settings.show_odds {
+            ui.colored_label(
+                GOLD,
+                egui::RichText::new(tr!(
+                    "1 024 боя · часть эффектов оценена приближённо",
+                    "1,024 combats · some effects approximated"
+                ))
+                .small(),
+            );
+        }
+        if let Some(order) = &b.order {
+            if self.plan.position.is_some() && order.contains('→') {
+                hud::small(
+                    ui,
+                    tr!(
+                        "Вариант только против прошлого стола",
+                        "Only against the previous board"
+                    ),
+                );
+            }
+            hud::outlook(ui, tr!("Расстановка", "Positioning"), order, false);
+        }
+    }
+
+    fn plan_details(&self, ui: &mut egui::Ui, compact: bool, s: &RecruitSnapshot) {
+        if self.plan.pinned.is_none()
+            && self.plan.direction.is_none()
+            && let Some(title) = &self.plan.focus.title
+        {
+            hud::line(
+                ui,
+                tf!(
+                    "По столу  ·  {}",
+                    "Based on board  ·  {}",
+                    crate::i18n::build(title)
+                ),
+                GOLD,
+            );
+        }
+        if let Some(p) = &self.plan.pinned {
+            ui.separator();
+            hud::line(ui, p.summary(), GOLD);
+            if !compact {
+                crate::companion::progress(ui, &self.art, p);
+            }
+            hud::small(ui, p.target());
+        }
+        if let Some((_, _, _, start)) = &self.search_start {
+            hud::small(ui, self.log.game.recruit.spending.since(*start));
+        }
+        let hero = self.hero_context();
+        let hint = self.turn.first(s, self.advice(hero.as_ref()));
+        let selected = match hint {
+            PurchaseHint::Buy { card, .. } | PurchaseHint::BuySpell { card, .. } => {
+                Some(card.entity_id)
+            }
+            _ => None,
+        };
+        {
+            if let Some(c) = s
+                .shop
+                .iter()
+                .filter(|c| {
+                    c.health_cost.is_none()
+                        && c.buy_cost
+                            .zip(s.gold)
+                            .is_some_and(|(p, g)| (0..=g).contains(&p))
+                })
+                .find(|c| {
+                    (self.search_start.is_none() && Some(c.entity_id) == selected)
+                        || c.card_id
+                            .as_ref()
+                            .is_some_and(|id| self.pinned.contains(id))
+                        || self.plan.pinned.as_ref().is_some_and(|p| {
+                            p.pieces
+                                .iter()
+                                .any(|k| k.state == crate::planner::State::Shop(c.slot))
+                        })
+                })
+                && c.health_cost.is_none()
+                && let Some(price) = c.buy_cost.or(c.short_cost)
+                && let Some(line) =
+                    crate::history::episode::reserve(s.gold, Some(price), s.roll_cost)
+            {
+                hud::small(
+                    ui,
+                    tf!(
+                        "Резерв {price} зол. на {}. {line}. Обновление сменит магазин.",
+                        "Reserve {price} gold for {}. {line}. Refreshing changes the shop.",
+                        self.name(c)
+                    ),
+                );
+            }
+        }
+        if let Some(tip) = &self.plan.position {
+            ui.separator();
+            if let Some(card) = s.board.iter().find(|c| c.slot == tip.from) {
+                ui.horizontal(|ui| {
+                    self.card_icon(ui, card);
+                    hud::line(ui, self.name(card), GOLD);
+                });
+            }
+            ui.colored_label(BLUE, tip.instruction());
+            hud::small(ui, &tip.reason);
+        }
+        if let Some(c) = &self.plan.comparison {
+            ui.separator();
+            hud::line(ui, &c.title, GOLD);
+            hud::small(ui, &c.reason);
+            if compact {
+                for (label, piece) in self.plan.transition.iter().take(2) {
+                    hud::small(ui, format!("{label} · {}", crate::i18n::name(&piece.name)));
+                }
+            } else {
+                for (label, piece) in &self.plan.transition {
+                    ui.horizontal_wrapped(|ui| {
+                        let id = piece.id.as_deref();
+                        crate::meta_ui::small_portrait(ui, &self.art, id, &piece.name, 28.);
+                        ui.label(
+                            self.art
+                                .display(id)
+                                .map_or(piece.name.as_str(), |f| f.name.as_str()),
+                        );
+                        hud::small(ui, *label);
+                        if let crate::planner::State::Shop(n) = piece.state {
+                            hud::small(ui, format!("№{n}"));
+                        }
+                    });
+                }
+            }
+        } else if self.plan.pivot.is_none()
+            && self.plan.direction.is_none()
+            && self.plan.focus.title.is_none()
+            && self.plan.pinned.is_none()
+            && self.builds.snapshot().is_some()
+        {
+            hud::small(ui, tr!("Пока рано выбирать сборку", "Too soon to commit"));
+        } else if let Some(p) = &self.plan.pivot {
+            ui.separator();
+            hud::line(
+                ui,
+                format!(
+                    "{}  ·  {}",
+                    if self.plan.pinned.is_some() {
+                        tr!("Переход", "Pivot")
+                    } else {
+                        tr!("Направление", "Direction")
+                    },
+                    crate::i18n::build(&p.title)
+                ),
+                GREEN,
+            );
+            hud::small(ui, &p.reason);
+        }
+    }
+    fn advice<'a>(&'a self, hero: Option<&'a HeroContext<'a>>) -> Advice<'a> {
+        Advice {
+            focus: &self.plan.focus,
+            meta: self.minion_meta.current(),
+            hero,
+        }
+    }
+
+    fn hidden(&self) -> bool {
+        self.settings.practice && self.practice.hidden()
+    }
+    fn update_practice(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let key = if self.settings.practice && self.usable() {
+            let game = &self.log.game;
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            game.id.hash(&mut hash);
+            let (phase, turn, cards) = if let Some((options, _)) = game.recruit.hud_choices() {
+                (2, game.recruit.choice_id.unwrap_or(0), options)
+            } else {
+                match game.hud_view() {
+                    Some(RecruitView::Tavern(s)) => (0, s.turn, s.shop.as_slice()),
+                    Some(RecruitView::Timewarp(s)) => {
+                        s.chronum.hash(&mut hash);
+                        (1, s.visit.unwrap_or(0), s.offers.as_slice())
+                    }
+                    _ => {
+                        self.practice.sync(None);
+                        return;
+                    }
+                }
+            };
+            (phase, turn).hash(&mut hash);
+            for c in cards {
+                (
+                    c.entity_id,
+                    c.slot,
+                    &c.card_id,
+                    c.buy_cost,
+                    c.health_cost,
+                    c.short_cost,
+                    c.attack,
+                    c.health,
+                )
+                    .hash(&mut hash);
+            }
+            Some(hash.finish())
+        } else {
+            None
+        };
+        self.practice.sync(key);
+    }
+    fn minimal(&self) -> bool {
+        self.settings.help == crate::settings::Help::Minimal
+    }
+    fn draw_action(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, compact: bool) {
+        let hero = self.hero_context();
+        let detailed = !compact || self.hud.tab == Tab::Action;
+        let advice = self.advice(hero.as_ref());
+        let hint = self.turn.first(s, advice);
+        if !detailed {
+            if self.settings.show_purchase {
+                if self.minimal() {
+                    return;
+                }
+                let mut card = self.action(&hint);
+                if self.settings.help == crate::settings::Help::Experienced {
+                    card.reasons.clear();
+                }
+                card.show(ui, &self.art);
+            }
+            return;
+        }
+        if self.settings.show_purchase {
+            let steps = self.turn.rest(s, advice, &hint, false);
+            let mut action = self.action(&hint);
+            if !steps.is_empty() {
+                if detailed && let Some(line) = self.turn.budget(s, &hint, &steps) {
+                    hud::line(ui, line, GOLD);
+                }
+                if !action.label.is_empty() {
+                    action.label = format!("1 · {}", action.label);
+                }
+            }
+            action.show(ui, &self.art);
+            if let PurchaseHint::Buy { card, .. } = &hint
+                && let Some(id) = card.card_id.as_deref()
+            {
+                let reason = self
+                    .art
+                    .face(Some(id))
+                    .and_then(|f| crate::knowledge::rule(id, f));
+                let partner = s.board.iter().find(|b| {
+                    b.card_id.as_deref() == Some(id)
+                        && card.triple_id.is_some()
+                        && b.triple_id == card.triple_id
+                });
+                let brann = s.board.iter().find(|b| {
+                    b.card_id.as_deref() == Some("BG_LOE_077")
+                        && self
+                            .art
+                            .face(b.card_id.as_deref())
+                            .is_some_and(|f| f.text == "Your Battlecries trigger twice.")
+                        && self
+                            .art
+                            .face(Some(id))
+                            .is_some_and(|f| f.text.starts_with("Battlecry:"))
+                });
+                if let Some(b) = brann.or(partner) {
+                    ui.horizontal_wrapped(|ui| {
+                        for c in [b, *card] {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
+                            crate::meta_ui::portrait(
+                                ui,
+                                &self.art,
+                                c.card_id.as_deref(),
+                                self.name(c),
+                                r,
+                            );
+                        }
+                        hud::small(
+                            ui,
+                            if brann.is_some() {
+                                tf!(
+                                    "{} удвоит боевой клич при розыгрыше",
+                                    "{} doubles the Battlecry when played",
+                                    self.name(b)
+                                )
+                            } else {
+                                tf!(
+                                    "На столе уже есть копия · {}",
+                                    "Copy already on board · {}",
+                                    self.name(b)
+                                )
+                            },
+                        );
+                    });
+                } else if let Some(r) = reason {
+                    hud::small(ui, format!("{} · {}", r.goal.label(), (r.reason)()));
+                } else if self.pinned.contains(id) {
+                    hud::small(
+                        ui,
+                        tr!(
+                            "Карта совпадает с вашей отметкой.",
+                            "Matches your marked card."
+                        ),
+                    );
+                }
+            }
+            if !steps.is_empty() {
+                for (i, next) in steps.iter().enumerate() {
+                    let mut action = self.action(next);
+                    match next {
+                        PurchaseHint::Buy {
+                            needs_slot: true, ..
+                        } => action.label = tr!("Купить в запас", "Buy to hold").into(),
+                        PurchaseHint::Buy { .. } | PurchaseHint::BuySpell { .. } => {
+                            action.label = tr!("Купить", "Buy").into()
+                        }
+                        PurchaseHint::SellFor { sell, target, .. } => {
+                            action.title = format!("{} → {}", self.name(sell), self.name(target));
+                        }
+                        PurchaseHint::Play(_) => {
+                            action.label = tr!("Разыграй из руки", "Play from hand").into()
+                        }
+                        PurchaseHint::KeepInHand { .. } => {
+                            action.label = tr!("Оставь в руке", "Keep in hand").into()
+                        }
+                        PurchaseHint::Coins { minion, .. } => {
+                            action.title = tf!("Купить {}", "Buy {}", self.name(minion))
+                        }
+                        PurchaseHint::Excavate { minion, spell, .. } => {
+                            action.label = spell.map_or_else(
+                                || {
+                                    tr!("Разыграй «Торопливые раскопки»", "Play Hasty Excavation")
+                                        .into()
+                                },
+                                |(_, hp)| {
+                                    tf!(
+                                        "Торопливые раскопки за {hp} ОЗ",
+                                        "Hasty Excavation for {hp} HP"
+                                    )
+                                },
+                            );
+                            action.title = tf!("Купить {}", "Buy {}", self.name(minion));
+                        }
+                        _ => {}
+                    }
+                    let left = crate::purchase::balance(next, &[]);
+                    let balance = left.map_or(String::new(), |n| tf!(" → {n} зол.", " → {n} gold"));
+                    ui.label(
+                        egui::RichText::new(format!("{} · {}{balance}", i + 2, action.summary()))
+                            .color(GOLD),
+                    );
+                }
+            }
+            if detailed && let Some(note) = self.turn.boundary(steps.last().unwrap_or(&hint)) {
+                hud::small(ui, note);
+            }
+            if detailed {
+                ui.add_space(3.);
+                self.action_options(ui, s, advice);
+            }
+            if (detailed || steps.is_empty())
+                && let Some(alt) = self.turn.alternative(s, advice, &hint)
+            {
+                let branch = detailed.then(|| self.turn.rest(s, advice, &alt, true));
+                let comparison = if let Some(rest) = branch.as_ref() {
+                    let a = crate::purchase::balance(&hint, &steps);
+                    let b = crate::purchase::balance(&alt, rest);
+                    let why = self.turn.explain(s, &hint, &steps, &alt);
+                    Some((a.zip(b), why))
+                } else {
+                    None
+                };
+                let show_roll_reason = matches!(alt, PurchaseHint::Roll { gold_left: 1, .. });
+                let alternative_action = self.action(&alt);
+                ui.add_space(2.);
+                hud::small(ui, tr!("Альтернатива", "Alternative"));
+                ui.label(
+                    egui::RichText::new(alternative_action.summary())
+                        .font(hud::semibold(
+                            egui::TextStyle::Body.resolve(ui.style()).size,
+                        ))
+                        .color(BLUE),
+                );
+                if let Some(rest) = branch.as_ref().filter(|r| !r.is_empty()) {
+                    let names = rest
+                        .iter()
+                        .map(|step| {
+                            let a = self.action(step);
+                            match step {
+                                PurchaseHint::KeepInHand { .. } => {
+                                    tf!("оставь в руке {}", "keep {} in hand", a.title)
+                                }
+                                PurchaseHint::Income { .. } | PurchaseHint::SellForPower { .. } => {
+                                    a.summary()
+                                }
+                                PurchaseHint::Play(_) => tf!("разыграй {}", "play {}", a.title),
+                                PurchaseHint::Buy {
+                                    needs_slot: true, ..
+                                } => tf!("в запас {}", "hold {}", a.title),
+                                PurchaseHint::SellFor { sell, target, .. } => tf!(
+                                    "продай {} → купи {}",
+                                    "sell {} → buy {}",
+                                    self.name(sell),
+                                    self.name(target)
+                                ),
+                                PurchaseHint::Coins { minion, .. } => {
+                                    tf!("{} → купи {}", "{} → buy {}", a.label, self.name(minion))
+                                }
+                                PurchaseHint::Excavate { minion, .. } => {
+                                    tf!(
+                                        "Торопливые раскопки → купи {}",
+                                        "Hasty Excavation → buy {}",
+                                        self.name(minion)
+                                    )
+                                }
+                                _ => a.title,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    hud::small(ui, tf!("Затем · {}", "Then · {}", names.join(" → ")));
+                }
+                if let Some((amounts, why)) = comparison {
+                    if let Some((a, b)) = amounts {
+                        hud::small(
+                            ui,
+                            tf!(
+                                "Остаток · основной план {a} зол. · другой {b} зол.",
+                                "Gold left · main plan {a} · alternative {b}"
+                            ),
+                        );
+                    }
+                    if let Some(text) = why {
+                        hud::small(ui, text);
+                    }
+                }
+                if let Some(end) = self
+                    .turn
+                    .boundary(branch.as_ref().and_then(|v| v.last()).unwrap_or(&alt))
+                {
+                    hud::small(ui, end);
+                }
+                if let Some(why) = alternative_action.reasons.first()
+                    && (detailed
+                        || show_roll_reason
+                        || matches!(alt, PurchaseHint::SellForPower { .. })
+                        || why.contains(tr!("освободить место", "make space")))
+                {
+                    hud::small(ui, why);
+                }
+            }
+            if detailed
+                && let PurchaseHint::Buy {
+                    meta_signal: Some(signal),
+                    ..
+                } = &hint
+            {
+                hud::small(
+                    ui,
+                    tf!(
+                        "Влияние на результат {:+.2}  ·  {} игр",
+                        "Impact {:+.2}  ·  {} games",
+                        signal.impact,
+                        signal.games
+                    ),
+                );
+            }
+        }
+        if detailed
+            && self.settings.strategy
+            && let Some(o) = &self.plan.focus.outlook
+        {
+            hud::outlook(ui, &o.headline, &o.evidence, o.tempo);
+        }
+        self.direction(ui);
+        if let Some(counter) = &self.plan.focus.counter
+            && (detailed || counter.slot.is_some())
+        {
+            let slot = counter.slot.map_or(String::new(), |n| format!(" · №{n}"));
+            hud::line(
+                ui,
+                tf!(
+                    "Против следующего · ход {}{slot}",
+                    "Against next opponent · turn {}{slot}",
+                    counter.turn
+                ),
+                BLUE,
+            );
+            hud::small(ui, format!("{} · {}", counter.threat, counter.answer));
+        }
+        if let Some(curve) = hero.as_ref().and_then(|h| h.curve(s.turn)) {
+            hud::small(
+                ui,
+                tf!(
+                    "Ход {}  ·  таверна {} у героя в {:.0}% игр",
+                    "Turn {}  ·  hero at Tier {} in {:.0}% of games",
+                    s.turn,
+                    curve.recommended_tavern_tier,
+                    curve.pct_at_tier
+                ),
+            );
+        }
+        if detailed {
+            if let Some(line) =
+                crate::strength::summary(&s.board, s.turn, self.log.game.recruit.next_board())
+            {
+                hud::small(ui, line);
+            }
+            if let Some(line) = crate::strength::forecast(&s.board) {
+                hud::small(ui, line);
+            }
+            if let Some(line) = self
+                .plan
+                .focus
+                .competition(s.turn, self.log.game.recruit.opponents())
+            {
+                hud::small(ui, line);
+            }
+            if !compact {
+                self.draw_battle(ui);
+            }
+            self.plan_details(ui, compact, s);
+            ui.separator();
+            if !self.settings.show_purchase {
+                self.action_options(ui, s, advice);
+            }
+            if !compact && self.settings.show_purchase && !s.board.is_empty() {
+                self.sale_review(ui, s, &hint);
+                ui.separator();
+            }
+            if !compact && !s.shop.is_empty() && s.shop.len() <= 8 {
+                ui.strong(tr!("Магазин", "Shop"));
+                companion::strip(ui, &self.art, &s.shop, |c| self.name(c), true);
+            } else {
+                for card in &s.shop {
+                    let cost = card
+                        .price_label()
+                        .map(|n| format!("  ·  {n}"))
+                        .unwrap_or_default();
+                    let color = if card.buy_cost.is_some() || card.health_cost.is_some() {
+                        TEXT
+                    } else {
+                        MUTED
+                    };
+                    hud::line(
+                        ui,
+                        format!("{}{}   {}", card.slot, cost, self.name(card)),
+                        color,
+                    );
+                }
+            }
+        }
+        if !compact {
+            if let Some(meta) = advice.meta {
+                ui.small(tf!(
+                    "Статистика существ: {}",
+                    "Minion stats: {}",
+                    meta.as_of
+                ));
+            } else {
+                ui.small(self.minion_meta.unavailable_message());
+            }
+            self.cards(ui, tr!("Стол", "Board"), &s.board);
+        }
+    }
+    fn sale_review(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, hint: &PurchaseHint<'_>) {
+        ui.strong(tr!("Оценка продажи", "Sale review"));
+        if let PurchaseHint::SellForPower {
+            sell,
+            second: Some(other),
+            ..
+        } = hint
+        {
+            hud::line(
+                ui,
+                tf!(
+                    "Сначала №{}, затем №{}",
+                    "First #{}, then #{}",
+                    sell.slot,
+                    other.slot
+                ),
+                GREEN,
+            );
+        }
+        hud::small(
+            ui,
+            tr!(
+                "Золото и доля силы стола до замены",
+                "Gold and share of board strength before replacement"
+            ),
+        );
+        for c in &s.board {
+            let row = crate::purchase::sale::review(s, c, &self.plan.focus, hint);
+            hud::sale_row(ui, c, self.name(c), &row);
+            if !row.protected && s.board.len() == 7 && s.actions.sell.contains(&c.entity_id) {
+                hud::small(
+                    ui,
+                    tr!(
+                        "После продажи · 6/7 мест занято",
+                        "After sale · 6/7 slots filled"
+                    ),
+                );
+            }
+            if let PurchaseHint::SellFor {
+                sell,
+                target,
+                triple: false,
+                ..
+            }
+            | PurchaseHint::MakeRoom { sell, play: target } = hint
+                && sell.entity_id == c.entity_id
+                && let Some(line) = crate::purchase::impact::change(sell, target)
+            {
+                hud::small(
+                    ui,
+                    format!("{} → {} · {line}", self.name(c), self.name(target)),
+                );
+            }
+        }
+    }
+
+    fn action_options(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, advice: Advice<'_>) {
+        use PurchaseHint::*;
+        let options = if self.settings.show_purchase {
+            self.turn.options(s, advice)
+        } else {
+            Vec::new()
+        };
+        if options.is_empty() {
+            ui.strong(tr!("Доступные действия", "Available actions"));
+        } else {
+            ui.strong(tr!(
+                "Первый шаг · по приоритету",
+                "First step · by priority"
+            ));
+            hud::small(
+                ui,
+                tr!(
+                    "Цена или доход → остаток золота",
+                    "Cost or income → gold left"
+                ),
+            );
+        }
+        for (i, h) in options.iter().enumerate() {
+            let (label, cost) = match h {
+                Income {
+                    card, source, gain, ..
+                } => {
+                    let verb = match source {
+                        crate::purchase::IncomeSource::Sale => tr!("Продай", "Sell"),
+                        crate::purchase::IncomeSource::Health(_) => {
+                            tr!("Купи за ОЗ", "Buy with HP")
+                        }
+                        crate::purchase::IncomeSource::Hand => tr!("Сыграй", "Play"),
+                    };
+                    (format!("{verb} №{}", card.slot), gain)
+                }
+                BuySpell { card, cost, .. } => (tf!("Спелл №{}", "Spell #{}", card.slot), cost),
+                Buy { card, cost, .. } => (tf!("Купить №{}", "Buy #{}", card.slot), cost),
+                SellFor { target, cost, .. } => (
+                    tf!("Продать и купить №{}", "Sell and buy #{}", target.slot),
+                    cost,
+                ),
+                SellForPower { cost, .. } => (
+                    tr!("Продать → сила героя", "Sell → Hero Power").into(),
+                    cost,
+                ),
+                Upgrade { tier, cost, .. } => (tf!("Таверна {tier}", "Tavern {tier}"), cost),
+                Roll { cost, .. } => (tr!("Ролл", "Refresh").into(), cost),
+                HeroPower { cost, .. } => (tr!("Сила героя", "Hero Power").into(), cost),
+                _ => continue,
+            };
+            if let Some(left) = crate::purchase::balance(h, &[]) {
+                let color = if i == 0 { GREEN } else { TEXT };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{}  {label}", i + 1)).color(color));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let sign = if matches!(h, Income { .. }) { "+" } else { "" };
+                        ui.label(
+                            egui::RichText::new(format!("{sign}{cost} → {left}")).color(color),
+                        );
+                    });
+                });
+            }
+        }
+        let mut extra = Vec::new();
+        if let Some(up) = s.upgrade
+            && !options.iter().any(|h| matches!(h, Upgrade { .. }))
+        {
+            let why = if options.is_empty() {
+                ""
+            } else {
+                tr!(" · отложить", " · delay")
+            };
+            extra.push(tf!(
+                "Ур. {} за {}{why}",
+                "Tier {} for {}{why}",
+                up.tier,
+                up.cost
+            ));
+        }
+        if let Some(cost) = s.roll_cost
+            && !options.iter().any(|h| matches!(h, Roll { .. }))
+        {
+            let why = if options.is_empty() {
+                ""
+            } else {
+                tr!(" · пропустить", " · skip")
+            };
+            extra.push(tf!("Ролл за {cost}{why}", "Refresh for {cost}{why}"));
+        }
+        if let Some(p) = &s.hero_power
+            && !options.iter().any(|h| matches!(h, HeroPower { .. }))
+        {
+            if let Some(cost) = crate::purchase::power_cost(s, advice.hero) {
+                let why = if self.settings.show_purchase && !advice.rates_power(s) {
+                    tr!(" · нет оценки эффекта", " · effect not evaluated")
+                } else {
+                    ""
+                };
+                extra.push(tf!(
+                    "{} за {cost}{why}",
+                    "{} for {cost}{why}",
+                    crate::i18n::card(&p.card_id, &p.name)
+                ));
+            } else if p.cost.is_none() {
+                extra.push(tf!(
+                    "{} · цена неизвестна",
+                    "{} · unknown cost",
+                    crate::i18n::card(&p.card_id, &p.name)
+                ));
+            }
+        }
+        if !extra.is_empty() {
+            hud::small(ui, extra.join("  ·  "));
+        }
+    }
+
+    fn action(&self, hint: &PurchaseHint<'_>) -> hud::Action {
+        use PurchaseHint::*;
+        let sale_reason = |c: &RecruitCard| {
+            if self.plan.focus.spent(c) {
+                tr!(
+                    "Разовый боевой клич · вне основы",
+                    "One-time Battlecry · outside core"
+                )
+            } else if c.card_id.as_deref() == Some("BGS_115") {
+                tr!("Вернёт каплю 3/3 в руку", "Returns a 3/3 Droplet to hand")
+            } else if crate::purchase::sale::proceeds(c) > 1 {
+                tr!("Повышенная цена продажи", "Higher sale price")
+            } else if self.plan.focus.role(c) == crate::planner::Role::Tribe {
+                tr!(
+                    "Замена сохраняет расу сборки",
+                    "Replacement keeps your build’s type"
+                )
+            } else {
+                tr!(
+                    "Слабая карта вне основы · без пары",
+                    "Weak non-core card · no pair"
+                )
+            }
+        };
+        use crate::purchase::IncomeSource;
+        let (title, budget, why, color) = match hint {
+            Income {
+                card, gain, left, ..
+            } => (
+                self.name(card).to_owned(),
+                None,
+                tf!(
+                    "+{gain} зол. · станет {left} зол.",
+                    "+{gain} gold · {left} total"
+                ),
+                GOLD,
+            ),
+            Buy {
+                card,
+                cost,
+                gold_left,
+                needs_slot,
+                reason,
+                ..
+            } => {
+                let why = reason
+                    .replace(
+                        "Completes a triple with your two copies",
+                        tr!("Собирает триплет", "Completes a triple"),
+                    )
+                    .replace(
+                        "Makes a pair with your copy",
+                        tr!("Создаёт пару", "Makes a pair"),
+                    );
+                let why = if *needs_slot {
+                    tf!(
+                        "В запас · без продажи со стола | {why}",
+                        "Hold · no board sale | {why}"
+                    )
+                } else {
+                    why
+                };
+                (
+                    self.name(card).to_owned(),
+                    Some((*cost, *gold_left)),
+                    why,
+                    GREEN,
+                )
+            }
+            Excavate { minion, cost, .. } => (
+                tf!(
+                    "Затем купи №{} · {}",
+                    "Then buy #{} · {}",
+                    minion.slot,
+                    self.name(minion)
+                ),
+                None,
+                tf!(
+                    "+1 зол. от спелла · покупка за {cost} зол.",
+                    "+1 gold from spell · buy for {cost} gold"
+                ),
+                GREEN,
+            ),
+            BuySpell {
+                card,
+                cost,
+                gold_left,
+                reason,
+            } => (
+                self.name(card).to_owned(),
+                Some((*cost, *gold_left)),
+                reason.clone(),
+                GREEN,
+            ),
+            Upgrade {
+                tier,
+                cost,
+                gold_left,
+                reason,
+            } => (
+                tf!("Таверна до уровня {tier}", "Upgrade Tavern to Tier {tier}"),
+                Some((*cost, *gold_left)),
+                (*reason).into(),
+                GREEN,
+            ),
+            Roll {
+                cost,
+                gold_left,
+                reason,
+            } => (
+                tr!("Обновить магазин", "Refresh shop").into(),
+                Some((*cost, *gold_left)),
+                (*reason).into(),
+                GREEN,
+            ),
+            HeroPower {
+                name,
+                cost,
+                gold_left,
+                reason,
+            } => (
+                crate::i18n::name(name),
+                Some((*cost, *gold_left)),
+                reason.clone(),
+                GREEN,
+            ),
+            SellForPower {
+                sell,
+                second,
+                name,
+                cost,
+                left,
+            } => {
+                let title = if let Some(other) = second {
+                    format!("{} → {}", self.name(sell), self.name(other))
+                } else {
+                    self.name(sell).to_owned()
+                };
+                let name = crate::i18n::name(name);
+                let mut why = tf!(
+                    "Будет {} зол. · {name} за {cost}",
+                    "{} gold available · {name} for {cost}",
+                    cost + left
+                );
+                if *left > 0 {
+                    why.push_str(&tf!(" · остаток {left}", " · {left} left"));
+                }
+                if std::iter::once(*sell)
+                    .chain(*second)
+                    .any(|c| c.card_id.as_deref() == Some("BGS_115"))
+                {
+                    why.push_str(tr!(
+                        " | После силы героя выставь каплю 3/3",
+                        " | Play the 3/3 Droplet after your Hero Power"
+                    ));
+                } else if second.is_none() {
+                    why.push_str(" | ");
+                    why.push_str(sale_reason(sell));
+                }
+                (title, None, why, GOLD)
+            }
+            MakeRoom { sell, play } => (
+                tf!(
+                    "Продай №{} · {} → выставь {}",
+                    "Sell #{} · {} → play {}",
+                    sell.slot,
+                    self.name(sell),
+                    self.name(play)
+                ),
+                None,
+                format!(
+                    "{} | {}",
+                    crate::purchase::impact::change(sell, play).unwrap_or_default(),
+                    sale_reason(sell)
+                ),
+                GOLD,
+            ),
+            SellFor {
+                triple,
+                sell,
+                target,
+                cost,
+                left,
+            } => (
+                tf!(
+                    "Продай №{} · {} → купи №{} · {}",
+                    "Sell #{} · {} → buy #{} · {}",
+                    sell.slot,
+                    self.name(sell),
+                    target.slot,
+                    self.name(target)
+                ),
+                None,
+                tf!(
+                    "{} | Продажа +{} зол. · покупка за {cost} · остаток {left}",
+                    "{} | Sale +{} gold · buy for {cost} · {left} left",
+                    if *triple {
+                        tr!("Собирает триплет", "Completes a triple").to_owned()
+                    } else {
+                        crate::purchase::impact::change(sell, target)
+                            .unwrap_or_else(|| sale_reason(sell).to_owned())
+                    },
+                    crate::purchase::sale::proceeds(sell)
+                ),
+                GOLD,
+            ),
+            Freeze(card) => (
+                tf!("Сохрани {}", "Save {}", self.name(card)),
+                None,
+                tr!(
+                    "Для сборки или триплета на следующем ходу",
+                    "For your build or a triple next turn"
+                )
+                .into(),
+                BLUE,
+            ),
+            KeepInHand { card, reason } => {
+                (self.name(card).to_owned(), None, (*reason).into(), BLUE)
+            }
+            Play(card) => (
+                self.name(card).to_owned(),
+                None,
+                tr!("Доступна в руке", "Available in hand").into(),
+                GREEN,
+            ),
+            Coins {
+                minion, cost, left, ..
+            } => (
+                tf!(
+                    "Купи №{} · {}",
+                    "Buy #{} · {}",
+                    minion.slot,
+                    self.name(minion)
+                ),
+                Some((*cost, *left)),
+                tr!(
+                    "Хватит после розыгрыша из руки",
+                    "Enough after playing from hand"
+                )
+                .into(),
+                GREEN,
+            ),
+            Stop => (
+                tr!("Заверши покупки", "Finish shopping").into(),
+                None,
+                tr!("Выгодных действий больше нет", "No more worthwhile actions").into(),
+                MUTED,
+            ),
+            HandFull => (
+                tr!("Рука заполнена", "Hand full").into(),
+                None,
+                tr!("Освободи место перед покупкой", "Make room before buying").into(),
+                GOLD,
+            ),
+            BoardFull => (
+                tr!("Стол заполнен", "Board full").into(),
+                None,
+                tr!(
+                    "Нет безопасной замены с явным приростом силы",
+                    "No safe swap for a clear power gain"
+                )
+                .into(),
+                GOLD,
+            ),
+            NoAffordableMinion => (
+                tr!("Нет подходящей покупки", "No suitable purchase").into(),
+                None,
+                String::new(),
+                MUTED,
+            ),
+            WaitingForGold => (
+                tr!("Уточняем запас золота", "Checking gold").into(),
+                None,
+                String::new(),
+                MUTED,
+            ),
+        };
+        let (label, card_id) = match hint {
+            Income {
+                card, source, gain, ..
+            } => (
+                match source {
+                    IncomeSource::Hand if !card.spell && *gain == 1 => {
+                        tr!("Сыграй и потрать 1 монету", "Play and spend 1 Coin").into()
+                    }
+                    IncomeSource::Hand if !card.spell => {
+                        tr!("Сыграй и потрать 2 монеты", "Play and spend 2 Coins").into()
+                    }
+                    IncomeSource::Hand => tr!("Разыграй из руки", "Play from hand").into(),
+                    IncomeSource::Health(hp) => {
+                        tf!("Купи за {hp} ОЗ и сыграй", "Buy for {hp} HP and play")
+                    }
+                    IncomeSource::Sale if *gain > crate::purchase::sale::proceeds(card) => {
+                        tf!(
+                            "Продай №{} и сыграй монету",
+                            "Sell #{} and play Coin",
+                            card.slot
+                        )
+                    }
+                    IncomeSource::Sale => {
+                        tf!("Продай №{} со стола", "Sell #{} from board", card.slot)
+                    }
+                },
+                card.card_id.clone(),
+            ),
+            Coins {
+                minion,
+                coins,
+                bounties,
+                ..
+            } => {
+                let mut spells = Vec::new();
+                if *coins > 0 {
+                    spells.push(tf!("Монетка таверны ×{coins}", "Tavern Coin ×{coins}"));
+                }
+                if *bounties > 0 {
+                    spells.push(tf!(
+                        "Богатое вознаграждение ×{bounties}",
+                        "Wealthy Bounty ×{bounties}"
+                    ));
+                }
+                (
+                    tf!("Разыграй {}", "Play {}", spells.join(" + ")),
+                    minion.card_id.clone(),
+                )
+            }
+            Buy {
+                card,
+                needs_slot: true,
+                ..
+            } => (
+                tf!("В запас №{}", "Hold #{}", card.slot),
+                card.card_id.clone(),
+            ),
+            Buy { card, .. } => (
+                tf!("Купить №{}", "Buy #{}", card.slot),
+                card.card_id.clone(),
+            ),
+            Excavate { spell, minion, .. } => (
+                match spell {
+                    Some((card, hp)) => tf!(
+                        "Купи №{} за {hp} ОЗ и разыграй",
+                        "Buy #{} for {hp} HP and play",
+                        card.slot
+                    ),
+                    None => tr!("Разыграй «Торопливые раскопки»", "Play Hasty Excavation").into(),
+                },
+                minion.card_id.clone(),
+            ),
+            BuySpell { card, .. } => (
+                tf!("Заклинание №{}", "Spell #{}", card.slot),
+                card.card_id.clone(),
+            ),
+            KeepInHand { card, .. } => (
+                tf!("Оставь №{} в руке", "Keep #{} in hand", card.slot),
+                card.card_id.clone(),
+            ),
+            Play(c) => (
+                tf!("Разыграй №{} из руки", "Play #{} from hand", c.slot),
+                c.card_id.clone(),
+            ),
+            SellForPower { sell, second, .. } => (
+                if let Some(other) = second {
+                    tf!(
+                        "Продай №{} и №{} → сила героя",
+                        "Sell #{} and #{} → Hero Power",
+                        sell.slot,
+                        other.slot
+                    )
+                } else {
+                    tf!(
+                        "Продай №{} → сила героя",
+                        "Sell #{} → Hero Power",
+                        sell.slot
+                    )
+                },
+                sell.card_id.clone(),
+            ),
+            MakeRoom { play, .. } => (
+                tr!("Освободи место", "Make space").into(),
+                play.card_id.clone(),
+            ),
+            SellFor { target, .. } => (
+                tr!("Продай и купи", "Sell and buy").into(),
+                target.card_id.clone(),
+            ),
+            Freeze(c) => (tr!("Заморозка", "Freeze").into(), c.card_id.clone()),
+            HeroPower { .. } => (tr!("Сила героя", "Hero Power").into(), None),
+            _ => (String::new(), None),
+        };
+        hud::Action {
+            label,
+            card_id,
+            title,
+            budget,
+            reasons: why
+                .split(" | ")
+                .filter(|s| !s.is_empty())
+                .take(2)
+                .map(str::to_owned)
+                .collect(),
+            color,
+        }
+    }
+    fn draw_timewarp(&self, ui: &mut egui::Ui, shop: &TimewarpShop, compact: bool) {
+        if !compact {
+            self.direction(ui);
+        }
+        ui.heading(tf!(
+            "Timewarp  ·  {} хрон.",
+            "Timewarp  ·  {} Chronums",
+            number(shop.chronum)
+        ));
+        let hero = self.hero_context();
+        let meta = self.timewarp_meta.current(self.stats.live_patch());
+        let ranked = candidates(shop, meta, hero.as_ref(), &self.plan.focus);
+        let bundle = if self.settings.show_purchase {
+            best_bundle(&ranked, shop.chronum)
+        } else {
+            vec![]
+        };
+        if compact && self.hud.tab == Tab::Match {
+            if self.minimal() {
+                return;
+            }
+            if let Some(c) = bundle
+                .first()
+                .and_then(|slot| ranked.iter().find(|c| c.card.slot == *slot))
+            {
+                hud::line(
+                    ui,
+                    format!("№{} · {}", c.card.slot, self.name(c.card)),
+                    GREEN,
+                );
+                crate::meta_ui::small_portrait(
+                    ui,
+                    &self.art,
+                    c.card.card_id.as_deref(),
+                    self.name(c.card),
+                    36.,
+                );
+                if self.settings.help == crate::settings::Help::Beginner
+                    && let Some(why) = c.reason.first()
+                {
+                    hud::small(ui, *why);
+                }
+                if let Some((cost, n)) = c.card.buy_cost.zip(shop.chronum) {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "{cost} хрон. · останется {}",
+                            "{cost} Chronums · {} left",
+                            n - cost
+                        ),
+                    );
+                }
+            } else {
+                hud::small(
+                    ui,
+                    tr!("3 План · посмотреть предложения", "3 Plan · view offers"),
+                );
+            }
+            return;
+        }
+        if let Some(first) = bundle.first() {
+            let cost: i32 = ranked
+                .iter()
+                .filter(|c| bundle.contains(&c.card.slot))
+                .filter_map(|c| c.card.buy_cost)
+                .sum();
+            let left = shop
+                .chronum
+                .map(|n| tf!("  →  останется {}", "  →  {} left", n - cost))
+                .unwrap_or_default();
+            ui.colored_label(
+                GREEN,
+                tf!(
+                    "Купить {}  ·  {} хрон.{left}",
+                    "Buy {}  ·  {} Chronums{left}",
+                    bundle
+                        .iter()
+                        .map(|n| format!("№{n}"))
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    cost
+                ),
+            );
+            if let Some(c) = ranked.iter().find(|c| c.card.slot == *first) {
+                ui.strong(self.name(c.card));
+            }
+        } else if self.settings.show_purchase {
+            hud::small(
+                ui,
+                tr!(
+                    "Нет подтверждённого набора покупок",
+                    "No verified purchase set"
+                ),
+            );
+        }
+        if meta.is_none() && !compact {
+            ui.small(tr!(
+                "Нет статистики Timewarp для подтверждённого патча",
+                "No Timewarp stats for the verified patch"
+            ));
+        }
+        for c in &ranked {
+            let color = if bundle.contains(&c.card.slot) {
+                GREEN
+            } else {
+                TEXT
+            };
+            let cost = c
+                .card
+                .buy_cost
+                .map(|n| tf!("{n} хрон.", "{n} Chronums"))
+                .unwrap_or_default();
+            let line = format!("№{}  {cost}  {}", c.card.slot, self.name(c.card));
+            if compact {
+                hud::line(ui, line, color);
+            } else {
+                ui.horizontal(|ui| {
+                    self.card_icon(ui, c.card);
+                    hud::line(ui, line, color);
+                });
+            }
+            if let Some(stats) = c.stats {
+                hud::small(ui, stats.label());
+            }
+            if (!compact || self.hud.tab == Tab::Action) && !c.reason.is_empty() {
+                hud::small(
+                    ui,
+                    c.reason
+                        .iter()
+                        .take(2)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+            }
+        }
+    }
+    fn draw_sales(&self, ui: &mut egui::Ui) {
+        if self.hidden() {
+            hud::small(
+                ui,
+                tr!(
+                    "Самопроверка · нажми 3 для подсказок",
+                    "Practice · press 3 for tips"
+                ),
+            );
+            return;
+        }
+        if !self.usable() || !self.log.game.recruit.spatial_shop_ready() {
+            hud::small(
+                ui,
+                tr!(
+                    "Оценка продажи появится в таверне.",
+                    "Sale review appears in the Tavern."
+                ),
+            );
+            return;
+        }
+        let Some(RecruitView::Tavern(s)) = self.log.game.hud_view() else {
+            hud::small(ui, tr!("Нет данных таверны.", "No Tavern data."));
+            return;
+        };
+        if !self.settings.show_purchase {
+            hud::small(
+                ui,
+                tr!(
+                    "Подсказки покупок и продаж выключены.",
+                    "Purchase and sale tips are off."
+                ),
+            );
+            return;
+        }
+        if !s
+            .board
+            .iter()
+            .any(|c| s.actions.sell.contains(&c.entity_id))
+        {
+            hud::small(
+                ui,
+                tr!("Сейчас нет доступных продаж.", "No sales available now."),
+            );
+            return;
+        }
+        let hero = self.hero_context();
+        let hint = self.turn.first(s, self.advice(hero.as_ref()));
+        self.sale_review(ui, s, &hint);
+    }
+    fn draw_turn_page(&self, ui: &mut egui::Ui) {
+        if self.hidden() {
+            hud::small(
+                ui,
+                tr!(
+                    "Новый выбор · нажми 3, чтобы открыть план",
+                    "New choice · press 3 to open the plan"
+                ),
+            );
+            return;
+        }
+        let game = &self.log.game;
+        if !self.usable() || game.pick.visible() || game.hud_result().is_some() {
+            hud::small(
+                ui,
+                tr!(
+                    "План будет доступен в таверне.",
+                    "Your plan will be available in the Tavern."
+                ),
+            );
+            return;
+        }
+        if game.recruit.hud_choices().is_some() {
+            self.draw_match(ui, true);
+            return;
+        }
+        match game.hud_view() {
+            Some(RecruitView::Tavern(s)) if game.recruit.spatial_shop_ready() => {
+                hud::line(
+                    ui,
+                    tf!(
+                        "План хода {}  ·  {} зол.",
+                        "Turn {} plan  ·  {} gold",
+                        s.turn,
+                        number(s.gold)
+                    ),
+                    GOLD,
+                );
+                self.draw_action(ui, s, true);
+            }
+            Some(RecruitView::Timewarp(shop)) => self.draw_timewarp(ui, shop, true),
+            _ => hud::small(
+                ui,
+                tr!(
+                    "План обновится при открытии таверны.",
+                    "The plan updates when the Tavern opens."
+                ),
+            ),
+        }
+    }
+    fn draw_match(&self, ui: &mut egui::Ui, compact: bool) {
+        let game = &self.log.game;
+        if !self.usable() {
+            ui.colored_label(
+                GOLD,
+                if self.log.catching_up() {
+                    tr!("Обновляем матч…", "Updating match…")
+                } else {
+                    tr!(
+                        "Лог неполный, советы приостановлены",
+                        "Incomplete log, advice paused"
+                    )
+                },
+            );
+            return;
+        }
+        if game.pick.visible() {
+            self.draw_hero_stats(ui, compact);
+            return;
+        }
+        if let Some((result, s)) = game.hud_result() {
+            ui.heading(result);
+            if game.recruit.complete {
+                if let Some(place) = game.recruit.placement() {
+                    ui.strong(tf!(
+                        "{place} место · История → Тренер",
+                        "Place {place} · History → Coach"
+                    ));
+                }
+                crate::history::highlight(ui, &game.recruit.reviews, compact);
+            }
+            if let Some(s) = s {
+                hud::small(
+                    ui,
+                    tf!(
+                        "Последний магазин  ·  ход {}  ·  ур. {}",
+                        "Last shop  ·  turn {}  ·  Tier {}",
+                        s.turn,
+                        number(s.tier)
+                    ),
+                );
+                self.cards(
+                    ui,
+                    tr!("Последний известный стол", "Last known board"),
+                    &s.board,
+                );
+            }
+            return;
+        }
+        if self.hidden() {
+            if let Some(RecruitView::Tavern(s)) = game.hud_view() {
+                hud::metrics(
+                    ui,
+                    s.turn,
+                    number(s.tier),
+                    number(s.gold),
+                    number(s.effective_health),
+                );
+            }
+            hud::line(
+                ui,
+                tr!("Какой ход ты выберешь?", "What would you do?"),
+                GOLD,
+            );
+            hud::small(
+                ui,
+                tr!(
+                    "3 План · открыть подсказку для этого выбора",
+                    "3 Plan · show advice for this choice"
+                ),
+            );
+            return;
+        }
+        if !compact {
+            self.draw_hero(ui);
+        }
+        if let Some((offers, context)) = game.recruit.hud_choices() {
+            ui.heading(tr!("Выбор карты", "Card selection"));
+            if offers.is_empty() {
+                hud::small(ui, tr!("Ожидаем варианты…", "Waiting for options…"));
+            }
+            let pick = context.and_then(|s| {
+                crate::purchase::discover(
+                    offers,
+                    s,
+                    &self.plan.focus,
+                    self.minion_meta.current(),
+                    self.hero_context().as_ref(),
+                )
+            });
+            if let Some((card, reason)) = &pick {
+                ui.colored_label(
+                    GREEN,
+                    tf!("Бери №{} · {}", "Pick #{} · {}", card.slot, self.name(card)),
+                );
+                hud::small(ui, reason);
+            }
+            if pick
+                .as_ref()
+                .is_none_or(|(c, _)| self.plan.focus.role(c) >= crate::planner::Role::Support)
+            {
+                self.direction(ui);
+            }
+            for c in offers {
+                ui.horizontal(|ui| {
+                    self.card_icon(ui, c);
+                    ui.strong(format!("№{}  {}", c.slot, self.name(c)));
+                });
+                if let Some(s) = context
+                    && let Some(fit) =
+                        offer_fit(c, s, self.hero_context().as_ref(), &self.plan.focus)
+                    && let Some(m) = hud::tag(Some(fit), false, false, false)
+                {
+                    ui.colored_label(m.accent.color(), m.title);
+                }
+                if let Some(m) = self.minion_meta.current().and_then(|m| m.signal(c)) {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "Влияние {:+.2}  ·  {} игр",
+                            "Impact {:+.2}  ·  {} games",
+                            m.impact,
+                            m.games
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        match game.hud_view() {
+            Some(RecruitView::Tavern(s)) if game.recruit.spatial_shop_ready() => {
+                hud::metrics(
+                    ui,
+                    s.turn,
+                    number(s.tier),
+                    number(s.gold),
+                    number(s.effective_health),
+                );
+
+                if self.settings.counters {
+                    hud::bonuses(ui, &s.actions.counters.labels());
+                }
+                self.draw_action(ui, s, compact);
+                if let Some(c) = self
+                    .hovered
+                    .and_then(|id| s.shop.iter().find(|c| c.entity_id == id))
+                {
+                    ui.separator();
+                    hud::line(ui, format!("№{}  {}", c.slot, self.name(c)), BLUE);
+                    let mut facts = vec![];
+                    if let Some(cost) = c.price_label() {
+                        facts.push(cost);
+                    }
+                    if let Some(m) = self.minion_meta.current().and_then(|m| m.signal(c)) {
+                        facts.push(tf!(
+                            "Влияние {:+.2} · {} игр",
+                            "Impact {:+.2} · {} games",
+                            m.impact,
+                            m.games
+                        ));
+                    }
+                    if let Some(fit) =
+                        offer_fit(c, s, self.hero_context().as_ref(), &self.plan.focus)
+                        && let Some(m) = hud::tag(Some(fit), false, false, false)
+                    {
+                        facts.push(m.title);
+                    }
+                    if let Some(preview) = crate::purchase::impact::preview(s, c, &self.plan.focus)
+                    {
+                        hud::small(ui, preview);
+                    }
+                    if !facts.is_empty() {
+                        hud::small(ui, facts.join(" · "));
+                    }
+                }
+            }
+            Some(RecruitView::Timewarp(s)) => self.draw_timewarp(ui, s, compact),
+            Some(RecruitView::Combat(s)) => {
+                ui.heading(tr!("Бой", "Combat"));
+                if !compact {
+                    self.draw_battle(ui);
+                }
+                if let Some(s) = s {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "Ход {}  ·  {} на столе",
+                            "Turn {}  ·  {} on board",
+                            s.turn,
+                            s.board.len()
+                        ),
+                    );
+                    if !compact {
+                        self.cards(ui, tr!("Ваш стол", "Your board"), &s.board);
+                    }
+                }
+                if self.settings.show_opponents {
+                    if let Some(o) = game.recruit.hud_opponent() {
+                        ui.strong(tf!(
+                            "Соперник №{}  ·  ход {}",
+                            "Opponent #{}  ·  turn {}",
+                            o.player,
+                            o.turn
+                        ));
+                        self.cards(
+                            ui,
+                            tr!("Последний известный стол", "Last known board"),
+                            &o.cards,
+                        );
+                    } else {
+                        hud::small(
+                            ui,
+                            tr!("Пока нет данных о сопернике", "No opponent data yet"),
+                        );
+                    }
+                }
+            }
+            Some(_) => {
+                hud::small(
+                    ui,
+                    tr!("Ждём обновления таверны…", "Waiting for Tavern update…"),
+                );
+            }
+            None => {
+                ui.label(tr!("Ожидание матча", "Waiting for a match"));
+            }
+        }
+    }
+    fn shop_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
+        let mut regions = Vec::new();
+        let hero = self.hero_context();
+        let recruit = &self.log.game.recruit;
+        match self.log.game.hud_view() {
+            Some(RecruitView::Tavern(s)) if recruit.spatial_shop_ready() => {
+                let hint = self.turn.first(s, self.advice(hero.as_ref()));
+                let chosen = match &hint {
+                    PurchaseHint::Buy { card, .. } | PurchaseHint::BuySpell { card, .. }
+                        if self.settings.show_purchase =>
+                    {
+                        Some(card.entity_id)
+                    }
+                    _ => None,
+                };
+                if let Some(rects) = self.settings.shop_layout.placements(game, &s.shop) {
+                    for (card, rect) in s.shop.iter().zip(rects) {
+                        let fit = offer_fit(card, s, hero.as_ref(), &self.plan.focus);
+                        let selected = chosen == Some(card.entity_id);
+                        let pin = self.library.marked(card, &self.art, recruit.lobby_races())
+                            || card
+                                .card_id
+                                .as_ref()
+                                .is_some_and(|id| self.pinned.contains(id));
+                        let core = self.plan.focus.role(card) >= crate::planner::Role::Core;
+                        let step = match &hint {
+                            PurchaseHint::Freeze(c)
+                                if self.settings.show_purchase && c.entity_id == card.entity_id =>
+                            {
+                                Some(Marker {
+                                    title: if s.actions.frozen.contains(&card.entity_id) {
+                                        tr!("ЗАМОРОЖЕНО", "FROZEN")
+                                    } else {
+                                        tr!("ЗАМОРОЗЬ", "FREEZE")
+                                    }
+                                    .into(),
+                                    detail: String::new(),
+                                    accent: Accent::Bundle,
+                                })
+                            }
+                            PurchaseHint::Buy {
+                                card: reserve,
+                                needs_slot: true,
+                                ..
+                            } if selected && reserve.entity_id == card.entity_id => Some(Marker {
+                                title: tr!("В ЗАПАС", "HOLD").into(),
+                                detail: String::new(),
+                                accent: Accent::Bundle,
+                            }),
+                            PurchaseHint::SellFor { target, .. }
+                                if self.settings.show_purchase
+                                    && target.entity_id == card.entity_id =>
+                            {
+                                Some(Marker {
+                                    title: tr!("После продажи", "After sale").into(),
+                                    detail: String::new(),
+                                    accent: Accent::Fit,
+                                })
+                            }
+                            PurchaseHint::Coins { minion, cost, .. }
+                                if self.settings.show_purchase
+                                    && card.entity_id == minion.entity_id =>
+                            {
+                                Some(Marker {
+                                    title: tr!("После монет", "After Coins").into(),
+                                    detail: tf!("{cost} зол.", "{cost} gold"),
+                                    accent: Accent::Bundle,
+                                })
+                            }
+                            PurchaseHint::Income {
+                                source: crate::purchase::IncomeSource::Health(hp),
+                                card: first,
+                                ..
+                            }
+                            | PurchaseHint::Excavate {
+                                spell: Some((first, hp)),
+                                ..
+                            } if self.settings.show_purchase
+                                && card.entity_id == first.entity_id =>
+                            {
+                                Some(Marker {
+                                    title: tf!("1 · {hp} ОЗ", "1 · {hp} HP"),
+                                    detail: tr!("+1 зол.", "+1 gold").into(),
+                                    accent: Accent::Buy,
+                                })
+                            }
+                            PurchaseHint::Excavate { minion, cost, .. }
+                                if self.settings.show_purchase
+                                    && card.entity_id == minion.entity_id =>
+                            {
+                                Some(Marker {
+                                    title: tr!("2 · Купить", "2 · Buy").into(),
+                                    detail: tf!("{cost} зол.", "{cost} gold"),
+                                    accent: Accent::Bundle,
+                                })
+                            }
+                            _ => None,
+                        };
+                        let primary = if self.minimal() {
+                            hud::tag(None, false, false, pin)
+                        } else {
+                            step.or_else(|| hud::tag(fit, selected, core, pin))
+                        };
+                        let Some(marker) = primary else { continue };
+                        if self.settings.help == crate::settings::Help::Experienced
+                            && !selected
+                            && !pin
+                            && !core
+                            && fit.is_some()
+                        {
+                            continue;
+                        }
+                        let mut r = rect;
+                        if marker.detail.is_empty() {
+                            let height = (rect.height() * 0.7).max(22.);
+                            r.min.y = r.max.y - height;
+                            r = Rect::from_center_size(
+                                r.center(),
+                                Vec2::new(r.width().min(106.), height),
+                            );
+                        }
+                        regions.push((r, marker));
+                    }
+                }
+                if self.settings.show_purchase && !self.minimal() {
+                    let action = match &hint {
+                        PurchaseHint::Upgrade { tier, cost, .. } => Some((
+                            0.412,
+                            0.102,
+                            tf!("УРОВЕНЬ {tier}", "TIER {tier}"),
+                            tf!("{cost} зол.", "{cost} gold"),
+                        )),
+                        PurchaseHint::Roll { cost, .. } => Some((
+                            0.586,
+                            0.102,
+                            tr!("РОЛЛ", "REFRESH").into(),
+                            tf!("{cost} зол.", "{cost} gold"),
+                        )),
+                        // Hero power positions vary between heroes and multiple-power states.
+                        _ => None,
+                    };
+                    if let Some((x, y, title, detail)) = action {
+                        let rect = Rect::from_center_size(
+                            Pos2::new(
+                                game.left() + game.width() * x,
+                                game.top() + game.height() * y,
+                            ),
+                            Vec2::new(120., 38.),
+                        );
+                        if game.contains_rect(rect) {
+                            regions.push((
+                                rect,
+                                Marker {
+                                    title,
+                                    detail,
+                                    accent: Accent::Buy,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(RecruitView::Timewarp(s)) if self.settings.timewarp_markers || self.editing => {
+                let ranked = candidates(
+                    s,
+                    self.timewarp_meta.current(self.stats.live_patch()),
+                    hero.as_ref(),
+                    &self.plan.focus,
+                );
+                let plan = best_bundle(&ranked, s.chronum);
+                if let Some(rects) = self.settings.timewarp_layout.placements(game, &s.offers) {
+                    for (c, rect) in s.offers.iter().zip(rects) {
+                        let picked = !self.minimal()
+                            && self.settings.show_purchase
+                            && plan.contains(&c.slot);
+                        let first = picked && plan.first() == Some(&c.slot);
+                        let accent = if first {
+                            Accent::Buy
+                        } else if picked {
+                            Accent::Bundle
+                        } else if matches!((s.chronum,c.buy_cost),(Some(b),Some(p)) if p>b) {
+                            Accent::Unaffordable
+                        } else {
+                            Accent::Neutral
+                        };
+                        let detail = if self.library.marked(c, &self.art, recruit.lobby_races()) {
+                            tr!("ШАБЛОН", "TEMPLATE").into()
+                        } else {
+                            c.buy_cost
+                                .map(|p| tf!("{p} хрон.", "{p} Chronums"))
+                                .unwrap_or_default()
+                        };
+                        regions.push((
+                            rect,
+                            Marker {
+                                title: format!(
+                                    "{}#{} {}",
+                                    if first {
+                                        tr!("КУПИТЬ ", "BUY ")
+                                    } else if picked {
+                                        tr!("ДАЛЕЕ ", "NEXT ")
+                                    } else {
+                                        ""
+                                    },
+                                    c.slot,
+                                    self.name(c)
+                                ),
+                                detail,
+                                accent,
+                            },
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        regions
+    }
+    fn draw_panel(&mut self, ctx: &egui::Context, pos: Pos2, scale: f32, width: f32) -> Rect {
+        egui::Area::new(egui::Id::new("hud"))
+            .fixed_pos(pos)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                hud::panel(ui, self.settings.opacity, |ui| {
+                    ui.set_width(width);
+                    hud::style(ui, &self.settings, scale);
+                    if let Some(next) = hud::tabs(
+                        ui,
+                        Tab::ALL.map(Tab::key),
+                        self.hud.tab.key().0,
+                        self.editing,
+                        scale,
+                    ) {
+                        self.hud.select(Tab::ALL[next], self.build_count());
+                        if self.hud.tab == Tab::Action {
+                            self.practice.revealed = true;
+                        }
+                    }
+                    if self.editing {
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 24.),
+                            egui::Sense::drag(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, 4, Color32::from_rgb(49, 66, 82));
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            tr!("Перетащить панель", "Drag panel"),
+                            egui::FontId::proportional(13.),
+                            Color32::WHITE,
+                        );
+                        if response.drag_started() {
+                            self.drag = screen_cursor().map(|cursor| PanelDrag {
+                                cursor,
+                                offset: Vec2::from(self.settings.panel_offset),
+                            });
+                        }
+                        if response.dragged()
+                            && let (Some(drag), Some(cursor)) = (&self.drag, screen_cursor())
+                        {
+                            self.settings.panel_offset = (drag.offset
+                                + Vec2::new(
+                                    (cursor[0] - drag.cursor[0]) as f32
+                                        * if self.settings.dock_right { -1. } else { 1. },
+                                    (cursor[1] - drag.cursor[1]) as f32,
+                                ) / ctx.pixels_per_point())
+                            .max(Vec2::ZERO)
+                            .into();
+                        }
+                        if response.drag_stopped() {
+                            self.drag = None;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(
+                                &mut self.layout_editor,
+                                false,
+                                tr!("Панель и метки", "Panel and markers"),
+                            );
+                            ui.selectable_value(
+                                &mut self.layout_editor,
+                                true,
+                                tr!("Виджеты", "Widgets"),
+                            );
+                        });
+                        if self.layout_editor {
+                            self.settings.profiles(ui);
+                            self.settings.widgets.editor(ui, true);
+                            if ui
+                                .button(tr!("Готово (Ctrl+Shift+E)", "Done (Ctrl+Shift+E)"))
+                                .clicked()
+                            {
+                                self.editing = false;
+                            }
+                            return;
+                        }
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.opacity, 20..=95)
+                                .text(tr!("Фон", "Background")),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.spatial_labels,
+                            tr!("Метки магазина", "Shop markers"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.dock_right,
+                            tr!("Привязка справа", "Dock right"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.hud_scale, 85..=130)
+                                .text(tr!("Масштаб %", "Scale %")),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.font_size, 13..=19)
+                                .text(tr!("Шрифт", "Font")),
+                        );
+                        layout_sliders(ui, &mut self.settings.shop_layout);
+                        ui.checkbox(
+                            &mut self.settings.timewarp_markers,
+                            tr!(
+                                "Метки Timewarp после настройки",
+                                "Timewarp markers after setup"
+                            ),
+                        );
+                        if matches!(self.log.game.hud_view(), Some(RecruitView::Timewarp(_))) {
+                            layout_sliders(ui, &mut self.settings.timewarp_layout);
+                        }
+                        if ui
+                            .button(tr!("Готово (Ctrl+Shift+E)", "Done (Ctrl+Shift+E)"))
+                            .clicked()
+                        {
+                            self.editing = false;
+                        }
+                        return;
+                    }
+                    if self.inline_odds
+                        && let Some(b) = self.last_odds
+                    {
+                        let detail = if b.partial {
+                            tr!(
+                                " · ≈ часть эффектов неизвестна",
+                                " · ≈ some effects unknown"
+                            )
+                        } else {
+                            ""
+                        };
+                        hud::small(ui, tf!("Бой {}{detail}", "Combat {}{detail}", b.turn));
+                        hud::odds(ui, b.values);
+                        hud::small(ui, b.impact[0].label(tr!("Врагу", "To them"), false));
+                        hud::small(ui, b.impact[1].label(tr!("Нам", "To us"), false));
+                    }
+                    match self.hud.tab {
+                        Tab::Meta => self.hud_meta(ui),
+                        Tab::Sales => self.draw_sales(ui),
+                        Tab::Match => self.draw_match(ui, true),
+                        Tab::Action => self.draw_turn_page(ui),
+                    }
+                });
+            })
+            .response
+            .rect
+    }
+    fn pins(&mut self, ui: &mut egui::Ui) {
+        if let Some(title) = self.pinned_build.title().map(str::to_owned) {
+            ui.horizontal_wrapped(|ui| {
+                if self.plan.pinned.is_none() {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "Закреплено  ·  {}",
+                            "Pinned  ·  {}",
+                            crate::i18n::build(&title)
+                        ),
+                    );
+                }
+                if ui
+                    .small_button(tr!("Открепить сборку", "Unpin build"))
+                    .clicked()
+                {
+                    self.pinned_build = Default::default();
+                }
+            });
+        }
+        if !self.hidden()
+            && let Some(next) = &self.plan.pivot
+            && ui
+                .small_button(tf!(
+                    "Закрепить «{}»",
+                    "Pin “{}”",
+                    crate::i18n::build(&next.title)
+                ))
+                .clicked()
+        {
+            self.pinned_build
+                .toggle(next.title.clone(), Some(self.log.game.id));
+        }
+        if !self.usable() {
+            return;
+        }
+        let Some(RecruitView::Tavern(s)) = self.log.game.hud_view() else {
+            return;
+        };
+        if !self.log.game.recruit.spatial_shop_ready() {
+            return;
+        }
+        ui.separator();
+        ui.strong(tr!("Отмечать до конца матча", "Mark until match ends"));
+        let mut toggle = None;
+        ui.horizontal_wrapped(|ui| {
+            for c in &s.shop {
+                if let Some(id) = &c.card_id
+                    && ui
+                        .selectable_label(self.pinned.contains(id), self.name(c))
+                        .clicked()
+                {
+                    toggle = Some(id.clone());
+                }
+            }
+        });
+        if let Some(id) = toggle
+            && !self.pinned.remove(&id)
+        {
+            self.pinned.insert(id);
+        }
+        if !self.pinned.is_empty()
+            && ui
+                .small_button(tf!(
+                    "Снять все метки карт ({})",
+                    "Clear card marks ({})",
+                    self.pinned.len()
+                ))
+                .clicked()
+        {
+            self.pinned.clear();
+        }
+    }
+    fn preferences(&mut self, ui: &mut egui::Ui) {
+        let catalogue = self.art.catalogue.as_ref();
+        let version = env!("CARGO_PKG_VERSION");
+        let label = match self.log.game.pick.build {
+            Some(build) if catalogue.is_some_and(|c| !c.pool.is_empty()) => {
+                tf!(
+                    "База карт · сборка {build}",
+                    "Card database · build {build}"
+                )
+            }
+            Some(build) => tf!(
+                "Ожидаем базу карт для сборки {build}",
+                "Waiting for card database for build {build}"
+            ),
+            None => tr!(
+                "Версия игры появится при подключении к матчу",
+                "Game version appears when connected to a match"
+            )
+            .into(),
+        };
+        hud::small(ui, format!("HS BG Overlay {version}   ·   {label}"));
+        let cfg = &mut self.settings;
+        companion::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(tr!("Профиль панели", "Panel profile"));
+            cfg.profiles(ui);
+            ui.horizontal(|ui| {
+                ui.label(tr!("Язык","Language"));
+                ui.selectable_value(&mut cfg.language, crate::i18n::Language::Russian, "Русский");
+                ui.selectable_value(&mut cfg.language, crate::i18n::Language::English, "English");
+            });
+            ui.checkbox(&mut cfg.practice,tr!("Самопроверка · скрывать совет до нажатия 3", "Practice · hide tips until you press 3"));
+            use crate::settings::Help;
+            ui.horizontal_wrapped(|ui|{
+                ui.label(tr!("Помощь", "Guidance"));for (p,label) in [(Help::Beginner,tr!("Новичок", "Beginner")),(Help::Experienced,tr!("Опытный", "Experienced")),(Help::Minimal,tr!("Минималист", "Minimal"))]{ui.selectable_value(&mut cfg.help,p,label);}
+            });
+            ui.checkbox(&mut cfg.show_odds,tr!("Шансы боя сверху экрана и в окне матча", "Combat odds at the top of the screen and in the match window"));
+            hud::small(ui,tr!("Положение, масштаб и виджеты сохраняются отдельно для каждого профиля.", "Each profile saves its position, scale and widgets separately."));
+            ui.checkbox(&mut cfg.strategy,tr!("Показывать стратегию на вкладке «План»", "Show strategy on the Plan tab"));
+            ui.checkbox(&mut cfg.detailed_combat,tr!("Показывать подробности эффектов в бою", "Show combat effect details"));
+            ui.separator();
+            ui.checkbox(&mut cfg.enabled, tr!("Показывать панель в игре", "Show in-game panel"));
+            ui.checkbox(&mut cfg.dock_right, tr!("Привязать к правому краю", "Dock to right edge"));
+            ui.add(egui::Slider::new(&mut cfg.opacity, 20..=95).text(tr!("Непрозрачность, %", "Opacity, %")));
+            ui.add(egui::Slider::new(&mut cfg.hud_scale, 85..=130).text(tr!("Масштаб панели, %", "Panel scale, %")));
+            ui.add(egui::Slider::new(&mut cfg.font_size, 13..=19).text(tr!("Размер текста", "Text size")));
+
+            ui.checkbox(&mut cfg.show_opponents, tr!("Столы соперников в бою, при наведении и в истории встреч", "Opponent boards in combat, on hover and in encounter history"));
+            ui.checkbox(&mut cfg.portrait_labels, tr!("Уровень, триплеты и последняя встреча у портретов", "Tier, triples and last encounter by portraits"));
+            ui.small(tr!("! — на последней встрече оценка силы была выше вашей текущей более чем на 40% (до двух ходов назад). Щ — щит, П — провокация, В — возрождение, Я — яд.", "! — over 40% stronger than you are now at the last encounter (up to two turns ago). S — Shield, T — Taunt, R — Reborn, V — Venomous."));
+            ui.checkbox(&mut cfg.counters,tr!("Бонусы и бесплатные роллы", "Bonuses and free refreshes"));
+
+            ui.checkbox(&mut cfg.auto_ocr, tr!("Распознавать расы через OCR", "Detect types with OCR"));
+            ui.checkbox(
+                &mut cfg.show_purchase,
+                tr!("План хода, альтернативы и оценка продажи", "Turn plan, alternatives and sale review"),
+            );
+        });
+        companion::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(tr!("Виджеты в игре", "In-game widgets"));
+            cfg.widgets.editor(ui, false);
+            if let Some(e) = &self.widget_error {
+                ui.colored_label(
+                    WARN,
+                    tf!(
+                        "Не удалось показать виджеты · {e}",
+                        "Could not display widgets · {e}"
+                    ),
+                );
+            }
+        });
+        companion::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(tr!("Метки", "Markers"));
+            ui.checkbox(
+                &mut cfg.hero_labels,
+                tr!("Статистика под героями", "Stats under heroes"),
+            );
+            ui.checkbox(
+                &mut cfg.spatial_labels,
+                tr!("Метки магазина", "Shop markers"),
+            );
+            ui.checkbox(
+                &mut cfg.hover_details,
+                tr!(
+                    "Подробности в панели при наведении на карту",
+                    "Show card details on hover"
+                ),
+            );
+            layout_sliders(ui, &mut cfg.shop_layout);
+            if ui
+                .button(tr!("Сбросить расположение меток", "Reset marker positions"))
+                .clicked()
+            {
+                cfg.shop_layout = RowLayout::default();
+            }
+            ui.checkbox(
+                &mut cfg.timewarp_markers,
+                tr!(
+                    "Метки Timewarp после калибровки",
+                    "Timewarp markers after calibration"
+                ),
+            );
+            if cfg.timewarp_markers {
+                layout_sliders(ui, &mut cfg.timewarp_layout);
+            }
+        });
+        ui.add_space(3.);
+        hud::small(
+            ui,
+            tr!(
+                "Ctrl+Shift+E — перемещение и настройка, O — скрыть, R — сброс, M — окно, Q — выход",
+                "Ctrl+Shift+E — move and edit, O — hide, R — reset, M — window, Q — quit"
+            ),
+        );
+        hud::small(ui, hud_help());
+        if let Some(error) = &self.marker_error {
+            ui.colored_label(
+                WARN,
+                tf!("Метки отключены: {error}", "Markers disabled: {error}"),
+            );
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(WARN, error);
+        }
+    }
+    fn show_main(&mut self, ctx: &egui::Context, active: bool) {
+        if !self.main_open {
+            return;
+        }
+        let viewport = egui::ViewportBuilder::default()
+            .with_title(MAIN_TITLE)
+            .with_inner_size([1080., 740.])
+            .with_min_inner_size([520., 420.]);
+        ctx.show_viewport_immediate(main_id(), viewport, |ctx, _| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.main_open = false;
+                return;
+            }
+            if self.main_focus {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.main_focus = false;
+            }
+            companion::sidebar(
+                ctx,
+                &mut self.main_tab,
+                &mut self.settings.nav_collapsed,
+                active,
+                self.settings.enabled,
+            );
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(hud::BACKGROUND)
+                        .inner_margin(egui::Margin::symmetric(22, 18)),
+                )
+                .show(ctx, |ui| {
+                    hud::style(ui, &self.settings, 1.);
+                    ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                    if self.main_tab == MainTab::Builds {
+                        self.companion_meta(ui);
+                        return;
+                    }
+                    companion::heading(ui, self.main_tab.title());
+                    egui::ScrollArea::vertical()
+                        .id_salt(self.main_tab as usize)
+                        .show(ui, |ui| match self.main_tab {
+                            MainTab::Match => {
+                                if self.usable()
+                                    && !self.log.game.pick.visible()
+                                    && self.log.game.hud_view().is_none()
+                                    && self.log.game.hud_result().is_none()
+                                {
+                                    companion::waiting(ui);
+                                } else {
+                                    companion::surface().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        self.draw_match(ui, false);
+                                        self.pins(ui);
+                                        if self.settings.show_opponents {
+                                            ui.collapsing(
+                                                tr!("История встреч", "Encounter history"),
+                                                |ui| self.draw_opponents(ui),
+                                            );
+                                        }
+                                    });
+                                }
+                                companion::surface().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    self.draw_tribes(ui);
+                                });
+                            }
+                            MainTab::History => self.history.show(ui, &self.art),
+                            MainTab::Builds => unreachable!(),
+                            MainTab::Settings => self.preferences(ui),
+                        });
+                });
+        });
+    }
+}
+fn yield_to_scout(markers: &mut Vec<MarkerSpec>, popup: &MarkerSpec) -> bool {
+    let mut inline = false;
+    markers.retain(|m| {
+        let overlaps = m.x + m.width > popup.x
+            && m.y + m.height > popup.y
+            && m.x < popup.x + popup.width
+            && m.y < popup.y + popup.height;
+        if overlaps && matches!(m.kind, crate::native_markers::Kind::Odds { .. }) {
+            inline = true;
+        }
+        !overlaps
+    });
+    inline
+}
+
+impl eframe::App for Overlay {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::i18n::set(self.settings.language);
+        let was_editing = self.editing;
+        let bounds = self
+            .game
+            .client_bounds(self.editing.then_some(self.window.handle()));
+        self.handle_hotkeys(ctx, bounds.is_some());
+        let visible = bounds.filter(|_| self.settings.enabled);
+        if visible.is_none() {
+            self.editing = false;
+        }
+        let sample = (visible.is_some() && !self.editing && self.game.capture_identity().is_some())
+            .then(hud_digits);
+        ctx.request_repaint_after(if sample.is_some() {
+            Duration::from_millis(16)
+        } else if self.main_open || visible.is_some() {
+            POLL
+        } else {
+            Duration::from_millis(180)
+        });
+        let requested = self.keys.update(sample);
+        if let Some((path, started)) = self.game.log_location() {
+            self.log.poll(path, started);
+            if self.usable()
+                && (self.log.game.pick.visible()
+                    || self.main_open
+                    || self.log.game.hud_view().is_some())
+                && let Some(build) = self.log.game.pick.build
+            {
+                self.stats.poll(build);
+            }
+            if self.usable()
+                && (self.log.game.pick.visible()
+                    || matches!(self.log.game.hud_view(), Some(RecruitView::Tavern(_))))
+            {
+                self.minion_meta.poll();
+            }
+            if self.usable() && (self.log.game.pick.visible() || self.log.game.hud_view().is_some())
+            {
+                self.timewarp_meta.poll();
+            }
+        } else if self.log.source().is_some() {
+            self.log = Default::default();
+        }
+        self.log.game.recruit.expire_playback(Instant::now());
+        self.history.poll(
+            &mut self.log,
+            self.builds
+                .snapshot()
+                .map(|b| b.rows.as_slice())
+                .unwrap_or_default(),
+        );
+        let build = self.log.game.pick.build;
+        if self.main_open
+            && matches!(self.main_tab, MainTab::Builds | MainTab::History)
+            && build.is_none()
+        {
+            self.stats.poll(0);
+        }
+        self.art.catalogue = self.stats.catalogue(build);
+        self.art.russian = !crate::i18n::english();
+        crate::i18n::catalogue(self.art.catalogue.as_ref());
+        let selected = if self.usable() && self.log.game.hud_view().is_some() {
+            self.log
+                .game
+                .hero_id()
+                .and_then(|id| self.stats.hero(self.log.game.pick.build, id))
+        } else {
+            None
+        };
+        self.hero_advice.poll(selected);
+        let pick = self.log.game.pick.visible();
+        let match_active = self.log.game.hud_view().is_some();
+        let ocr_active = self.usable() && (pick || match_active);
+        let capture = if self.settings.auto_ocr && ocr_active && !self.editing {
+            bounds.and_then(|b| {
+                if pick || (match_active && screen_cursor().is_some_and(|c| b.cursor_near_deck(c)))
+                {
+                    self.game
+                        .capture_identity()
+                        .map(|(hwnd, pid)| CaptureRequest {
+                            hwnd,
+                            pid,
+                            mode: if pick { "hero" } else { "deck" },
+                        })
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        self.ocr.poll(
+            self.settings.auto_ocr,
+            self.log.game.id,
+            ocr_active,
+            capture,
+            &mut self.log.game.recruit,
+        );
+        if (self.main_open && matches!(self.main_tab, MainTab::Builds | MainTab::History))
+            || (visible.is_some() && (self.hud.tab == Tab::Meta || pick || match_active))
+        {
+            self.builds.poll();
+        }
+        if self.match_id != self.log.game.id {
+            if !self.pins_for_next_game {
+                self.pinned.clear();
+            }
+            self.pins_for_next_game = false;
+            self.match_id = self.log.game.id;
+            self.last_odds = None;
+            self.odds_key = None;
+            self.odds_failed = false;
+            self.result_since = None;
+            self.hero_plates = false;
+        }
+        self.library
+            .sync(self.match_id, self.usable() && (pick || match_active));
+        self.pinned_build
+            .sync(self.match_id, self.usable() && (pick || match_active));
+        self.track_search();
+        self.update_practice();
+        if let Some(tab) = requested {
+            self.hud.select(tab, self.build_count());
+            if tab == Tab::Action {
+                self.practice.revealed = true;
+            }
+        }
+        self.refresh_plan();
+        let enabled = self.usable()
+            && match_active
+            && (self.settings.show_opponents || self.settings.show_odds);
+        // The plan key includes log offset, OCR/manual tribes and catalogue identity.
+        let key = (
+            self.planned.map_or(0, |(key, _)| key) ^ u64::from(self.hidden()),
+            enabled,
+        );
+        if self.battle_key != Some(key) {
+            self.battle_key = Some(key);
+            let mut opening = enabled
+                .then(|| self.log.game.recruit.hud_battle())
+                .flatten();
+            if let Some(o) = opening.as_mut().filter(|o| !o.live && !self.hidden())
+                && self.settings.show_purchase
+                && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+            {
+                let hero = self.hero_context();
+                let advice = self.advice(hero.as_ref());
+                let first = self.turn.first(s, advice);
+                o.inputs[0].preview = crate::purchase::Preview::new(s, &first).or_else(|| {
+                    self.turn
+                        .options(s, advice)
+                        .iter()
+                        .find_map(|h| crate::purchase::Preview::new(s, h))
+                });
+            }
+            self.battle
+                .refresh(opening, self.art.catalogue.as_deref(), |id| {
+                    self.art.face(Some(id))
+                });
+        }
+        self.battle.poll();
+        if self.usable() && self.settings.show_odds {
+            let fight = self.log.game.recruit.strip_opening();
+            let turn = fight.map(|o| o.turn);
+            // A completed fight can be replayed before the catalogue worker finishes.
+            let key = fight.map(|o| {
+                (
+                    o.turn,
+                    o.player,
+                    self.art
+                        .catalogue
+                        .as_ref()
+                        .map(|db| std::sync::Arc::as_ptr(db) as usize),
+                )
+            });
+            if key != self.odds_key {
+                self.odds_key = key;
+                self.odds_failed = false;
+                self.last_odds = fight.and_then(|o| {
+                    if let Some(odds) = self.battle.live_odds().filter(|b| b.turn == o.turn) {
+                        return Some(odds);
+                    }
+                    let mut replay = crate::battle::Cache::default();
+                    replay.refresh(Some(o.clone()), self.art.catalogue.as_deref(), |id| {
+                        self.art.face(Some(id))
+                    });
+                    replay.live_odds()
+                });
+            } else if let Some(odds) = self.battle.live_odds().filter(|b| Some(b.turn) == turn) {
+                self.last_odds = Some(odds);
+            }
+        }
+        let show_result = if self.usable() && self.log.game.hud_result().is_some() {
+            self.result_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(15)
+        } else {
+            self.result_since = None;
+            false
+        };
+        let show_bar = self.settings.show_odds
+            && self.usable()
+            && !pick
+            && (match_active || show_result)
+            && self.last_odds.is_some();
+        self.inline_odds &= show_bar;
+        self.odds_failed &= show_bar;
+        let painted_inline = self.inline_odds;
+        self.hovered = None;
+        let mut marker_specs = Vec::new();
+        let bounds = visible
+            .filter(|_| {
+                self.editing
+                    || self.hud.tab != Tab::Match
+                    || pick
+                    || match_active
+                    || show_result
+                    || !self.usable()
+            })
+            .map(|b| {
+                let scale = ctx.pixels_per_point();
+                let [w, h] = b.size();
+                let [x, y] = b.origin();
+                let game =
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32 / scale, h as f32 / scale));
+                if !self.hidden()
+                    && self.settings.hover_details
+                    && self.usable()
+                    && !self.editing
+                    && self.log.game.recruit.spatial_shop_ready()
+                    && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+                    && let Some(rects) = self.settings.shop_layout.placements(game, &s.shop)
+                    && let Some([cx, cy]) = screen_cursor()
+                {
+                    let cursor = Pos2::new((cx - x) as f32 / scale, (cy - y) as f32 / scale);
+                    self.hovered = s.shop.iter().zip(rects).find_map(|(c, rect)| {
+                        let area = Rect::from_min_max(
+                            rect.min,
+                            rect.max + Vec2::new(0., game.height() * 0.135),
+                        );
+                        area.contains(cursor).then_some(c.entity_id)
+                    });
+                }
+                if self.usable() {
+                    let regions = if pick {
+                        self.hero_markers(game)
+                    } else if !self.hidden() && self.settings.spatial_labels {
+                        self.shop_markers(game)
+                    } else {
+                        vec![]
+                    };
+                    marker_specs = regions
+                        .into_iter()
+                        .filter_map(|(rect, marker)| {
+                            let [left, top, right, bottom] =
+                                pixel_region(rect, game, scale, [w, h])?;
+                            let (width, height) = (right - left, bottom - top);
+                            let spec = MarkerSpec {
+                                kind: crate::native_markers::Kind::Standard,
+                                x: x + left,
+                                y: y + top,
+                                width,
+                                height,
+                                marker,
+                                icons: Vec::new(),
+                            };
+                            spec.valid().then_some(spec)
+                        })
+                        .collect();
+                }
+                let max_scale = ((w as f32 / 2.).min(640.) / scale - 22.) / WIDTH;
+                let ui_scale = (self.settings.hud_scale as f32 / 100.)
+                    .min(max_scale)
+                    .max(0.65);
+                let available = b.fit_hud([0, 0], [w, h]).size()[1] as f32 / scale;
+                self.hud
+                    .fit(available, self.settings.font_size as f32 * ui_scale);
+                self.hud.clamp(self.build_count());
+                let panel = self.draw_panel(
+                    ctx,
+                    ctx.screen_rect().min,
+                    ui_scale,
+                    WIDTH * ui_scale.min(max_scale).max(0.1),
+                );
+                let offset = Vec2::from(self.settings.panel_offset) * scale;
+                let size = panel.size() * scale;
+                let bounds = b.place_hud(
+                    [offset.x.round() as i32, offset.y.round() as i32],
+                    [size.x.ceil() as i32, size.y.ceil() as i32],
+                    self.settings.dock_right,
+                );
+                let [px, py] = bounds.origin();
+                let [pw, ph] = bounds.size();
+                marker_specs.retain(|m| {
+                    m.x + m.width <= px || m.y + m.height <= py || m.x >= px + pw || m.y >= py + ph
+                });
+                bounds
+            });
+        // Use the last complete set to decide whether the next frame needs the
+        // side list. A clipped or covered plate must never drop just one hero.
+        self.hero_plates = pick
+            && !marker_specs.is_empty()
+            && marker_specs.len() == self.log.game.pick.offers.len();
+        if pick && !self.hero_plates {
+            marker_specs.clear();
+        }
+        if let Err(e) = self.window.sync(bounds, !self.editing) {
+            eprintln!("Overlay positioning failed: {e}");
+            self.native_markers.hide();
+            self.widgets.hide();
+            let _ = self.window.sync(None, true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let preview = self.editing && self.layout_editor;
+        let extra = if let (Some(game), Some(panel)) = (visible, bounds)
+            && (preview || (self.usable() && !pick && match_active) || show_bar)
+        {
+            let recruit = &self.log.game.recruit;
+            if !preview
+                && show_bar
+                && !self.odds_failed
+                && let Some(odds) = self.last_odds
+            {
+                if let Some(bar) = crate::widgets::combat_bar(game, panel, odds) {
+                    self.inline_odds = false;
+                    marker_specs.push(bar);
+                } else {
+                    self.inline_odds = true;
+                }
+            }
+            let cursor = if self.editing { None } else { screen_cursor() };
+            let show_opponents = match_active
+                && self.settings.show_opponents
+                && self.settings.widgets.opponent_enabled();
+            let opponent = cursor
+                .filter(|_| show_opponents)
+                .and_then(|point| game.leaderboard_place(point))
+                .and_then(|place| recruit.opponent_at(place))
+                .map(|preview| {
+                    crate::widgets::opponent_strip(&self.art, preview, |c| self.name(c))
+                });
+            let enemy = if show_opponents
+                && matches!(self.log.game.hud_view(), Some(RecruitView::Combat(_)))
+            {
+                recruit
+                    .hud_opponent()
+                    .map(|o| (o, recruit.encounters(o.player).len()))
+            } else {
+                None
+            };
+            let mut effective = self
+                .settings
+                .widgets
+                .for_help((self.minimal() || self.hidden()) && !preview);
+            if self.hidden() && !preview {
+                effective.hide_plan();
+            }
+            let mut specs = crate::widgets::Scene {
+                layout: &effective,
+                plan: &self.plan,
+                art: &self.art,
+                enemy,
+                preview,
+            }
+            .place(game, panel, &marker_specs, cursor, opponent);
+            if !preview
+                && self.settings.spatial_labels
+                && recruit.spatial_shop_ready()
+                && let Some(tip) = &self.plan.position
+                && effective.position_enabled()
+            {
+                crate::widgets::order_widget(game, panel, &marker_specs, &mut specs, tip);
+            }
+            if show_opponents && !preview && self.settings.portrait_labels {
+                crate::widgets::portrait_labels(game, panel, recruit, &marker_specs, &mut specs);
+            }
+            specs
+        } else {
+            vec![]
+        };
+        if let Some(popup) = extra
+            .iter()
+            .find(|m| m.kind == crate::native_markers::Kind::Scout)
+        {
+            self.inline_odds |= yield_to_scout(&mut marker_specs, popup);
+        }
+        let is_bar = |m: &MarkerSpec| matches!(m.kind, crate::native_markers::Kind::Odds { .. });
+        if painted_inline {
+            marker_specs.retain(|m| !is_bar(m));
+        }
+        if let Err(e) = self.native_markers.sync(&marker_specs) {
+            eprintln!("Native markers failed: {e}");
+            if marker_specs.iter().any(is_bar) {
+                self.odds_failed = true;
+                self.inline_odds = true;
+                marker_specs.retain(|m| !is_bar(m));
+                let _ = self.native_markers.sync(&marker_specs);
+            } else {
+                self.marker_error = Some(e.to_string());
+                if pick {
+                    self.settings.hero_labels = false;
+                } else {
+                    self.settings.spatial_labels = false;
+                }
+            }
+        } else if !marker_specs.is_empty() {
+            self.marker_error = None;
+        }
+        if painted_inline != self.inline_odds {
+            ctx.request_repaint();
+        }
+        if let Err(e) = self.widgets.sync(&extra) {
+            self.widget_error = Some(e.to_string());
+        } else if !extra.is_empty() {
+            self.widget_error = None;
+        }
+        if !self.editing {
+            self.drag = None;
+            if was_editing {
+                self.game.return_focus(self.window.handle());
+            }
+        }
+        self.art.poll(ctx);
+        self.show_main(ctx, self.game.log_location().is_some());
+        self.track_search();
+        if self.drag.is_none()
+            && self
+                .save_attempt
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(1))
+        {
+            self.save();
+        }
+    }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save();
+    }
+}
+
+impl Overlay {
+    fn track_search(&mut self) {
+        if self.pinned_build.title().is_none() && self.pinned.is_empty() {
+            self.search_start = None;
+        } else if self
+            .search_start
+            .as_ref()
+            .is_none_or(|(game, title, pins, _)| {
+                *game != self.match_id
+                    || title.as_deref() != self.pinned_build.title()
+                    || pins != &self.pinned
+            })
+        {
+            self.search_start = Some((
+                self.match_id,
+                self.pinned_build.title().map(str::to_owned),
+                self.pinned.clone(),
+                self.log.game.recruit.spending,
+            ));
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scout_keeps_priority_and_moves_only_colliding_odds_inline() {
+        use crate::native_markers::Kind;
+        let mut popup = MarkerSpec {
+            kind: Kind::Scout,
+            x: 100,
+            y: 62,
+            width: 520,
+            height: 180,
+            icons: vec![],
+            marker: Marker {
+                title: "Стол".into(),
+                detail: String::new(),
+                accent: Accent::Neutral,
+            },
+        };
+        let bar = MarkerSpec {
+            kind: Kind::Odds {
+                values: [35, 5, 60],
+                partial: false,
+                impact: Default::default(),
+            },
+            x: 140,
+            y: 12,
+            width: 420,
+            height: 50,
+            ..popup.clone()
+        };
+        let mut markers = vec![bar];
+        assert!(!yield_to_scout(&mut markers, &popup));
+        assert_eq!(markers.len(), 1);
+        popup.y -= 1;
+        assert!(yield_to_scout(&mut markers, &popup));
+        assert!(markers.is_empty());
+    }
+
+    #[test]
+    fn hud_digits_follow_visible_tabs_without_gaps() {
+        for (i, expected) in Tab::ALL.into_iter().enumerate() {
+            let mut keys = HudKeys::default();
+            keys.update(Some(([false; 4], false)));
+            let mut pressed = [false; 4];
+            pressed[i] = true;
+            assert_eq!(keys.update(Some((pressed, false))), Some(expected));
+            assert_eq!(expected.key().0, i + 1);
+        }
+    }
+    #[test]
+    fn plan_and_sales_are_independent() {
+        let mut h = HudPages::default();
+        for tab in [Tab::Sales, Tab::Sales, Tab::Action, Tab::Action, Tab::Sales] {
+            h.select(tab, 0);
+            assert_eq!(h.tab, tab);
+        }
+        assert_eq!(Tab::Action.key().0, 3);
+        assert_eq!(Tab::Sales.key().0, 4);
+    }
+    #[test]
+    fn practice_reveals_only_the_current_decision() {
+        let mut p = Practice::default();
+        assert!(!p.hidden());
+        p.sync(Some(1));
+        assert!(p.hidden());
+        p.revealed = true;
+        p.sync(Some(1));
+        assert!(!p.hidden());
+        p.sync(Some(2));
+        assert!(p.hidden());
+        p.sync(None);
+        assert!(!p.hidden());
+        p.sync(Some(2));
+        assert!(p.hidden());
+    }
+    #[test]
+    fn hud_digits_ignore_keys_held_when_focus_returns() {
+        let mut k = HudKeys::default();
+        assert_eq!(k.update(Some(([true, false, false, false], false))), None);
+        assert_eq!(k.update(None), None);
+        assert_eq!(k.update(Some(([true, false, false, false], false))), None);
+        k.update(Some(([false; 4], false)));
+        assert_eq!(
+            k.update(Some(([true, false, false, false], false))),
+            Some(Tab::Match)
+        );
+    }
+    #[test]
+    fn hud_digits_switch_once_per_unmodified_press() {
+        let mut k = HudKeys::default();
+        k.update(Some(([false; 4], false)));
+        assert_eq!(k.update(Some(([false, true, false, false], true))), None);
+        assert_eq!(k.update(Some(([false, true, false, false], false))), None);
+        k.update(Some(([false; 4], false)));
+        assert_eq!(
+            k.update(Some(([false, true, false, false], false))),
+            Some(Tab::Meta)
+        );
+        assert_eq!(k.update(Some(([false, true, false, false], false))), None);
+    }
+    #[test]
+    fn meta_pages_fit_small_screens_and_retain_the_selected_tab() {
+        let mut h = HudPages::default();
+        h.fit(540., 15.);
+        assert!((2..=4).contains(&h.page_size()));
+        h.select(Tab::Meta, 6);
+        h.select(Tab::Meta, 6);
+        assert_eq!(h.meta_page, 1);
+        h.fit(1200., 15.);
+        h.clamp(6);
+        assert_eq!((h.tab, h.meta_page), (Tab::Meta, 0));
+        h.fit(140., 20.);
+        assert_eq!(h.page_size(), 1);
+    }
+
+    #[test]
+    fn meta_pages_cycle_and_clamp_after_lobby_filter_changes() {
+        let mut h = HudPages::default();
+        h.select(Tab::Meta, 14);
+        assert_eq!(h.meta_page, 0);
+        h.select(Tab::Meta, 14);
+        assert_eq!(h.meta_page, 1);
+        h.select(Tab::Meta, 14);
+        assert_eq!(h.meta_page, 2);
+        h.clamp(7);
+        assert_eq!(h.meta_page, 1);
+        h.select(Tab::Meta, 7);
+        assert_eq!(h.meta_page, 0);
+    }
+}

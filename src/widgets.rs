@@ -1,0 +1,1252 @@
+//! Independent click-through windows. Editing happens only on the schematic.
+use crate::{
+    art::Art,
+    hud::{BLUE, GOLD, GREEN, MUTED, TEXT},
+    native_markers::{Icon, Kind, MarkerSpec},
+    planner::{Plan, State},
+    recruit::{OpponentBoard, OpponentPreview, RecruitCard},
+    spatial::{Accent, Marker},
+    windows::ClientBounds,
+};
+use eframe::egui::{self, Pos2, Rect, vec2};
+use serde::{Deserialize, Serialize};
+
+fn names() -> [&'static str; 4] {
+    [
+        tr!("Сборка", "Build"),
+        tr!("Переход", "Pivot"),
+        tr!("Позиция", "Position"),
+        tr!("Соперник", "Opponent"),
+    ]
+}
+const ANCHORS: [[f32; 2]; 4] = [
+    [0.012, 0.015],
+    [0.012, 0.985],
+    [0.988, 0.985],
+    [0.012, 0.82],
+];
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Layout {
+    enabled: [bool; 4],
+    widths: [u8; 4],
+    anchors: [[f32; 2]; 4],
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            enabled: [true; 4],
+            widths: [100; 4],
+            anchors: ANCHORS,
+        }
+    }
+}
+impl Layout {
+    pub(crate) fn minimal() -> Self {
+        Self {
+            enabled: [true, false, false, true],
+            ..Default::default()
+        }
+    }
+    pub fn for_help(&self, minimal: bool) -> Self {
+        let mut l = self.clone();
+        if minimal {
+            l.enabled[1] = false;
+            l.enabled[2] = false;
+        }
+        l
+    }
+    pub fn hide_plan(&mut self) {
+        self.enabled[..3].fill(false);
+    }
+    pub fn position_enabled(&self) -> bool {
+        self.enabled[2]
+    }
+    pub fn opponent_enabled(&self) -> bool {
+        self.enabled[3]
+    }
+    pub fn reset(&mut self) {
+        self.anchors = ANCHORS;
+        self.widths = [100; 4];
+    }
+    pub fn normalize(&mut self) {
+        for v in &mut self.widths {
+            *v = (*v).clamp(90, 125);
+        }
+        for (a, default) in self.anchors.iter_mut().zip(ANCHORS) {
+            for (v, fallback) in a.iter_mut().zip(default) {
+                *v = if v.is_finite() {
+                    v.clamp(0., 1.)
+                } else {
+                    fallback
+                };
+            }
+        }
+    }
+    pub fn editor(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let key = ui.id().with("selected-widget");
+        let mut active = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in names().iter().enumerate() {
+                if ui.selectable_label(active == i, *label).clicked() {
+                    active = i;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(key, active));
+        ui.add(
+            egui::Slider::new(&mut self.widths[active], 90..=125)
+                .text(tr!("Ширина, %", "Width, %")),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.enabled[active], tr!("Показывать", "Show"));
+            if ui
+                .small_button(tr!("Сбросить позицию", "Reset position"))
+                .clicked()
+            {
+                self.anchors[active] = ANCHORS[active];
+                self.widths[active] = 100;
+            }
+        });
+        ui.small(tr!(
+            "Выбери виджет и перетащи его на схеме поля.",
+            "Select a widget and drag it on the board diagram."
+        ));
+        let w = ui.available_width().clamp(120., 620.);
+        let h = (w * 0.5625).clamp(115., if compact { 170. } else { 340. });
+        let (map, r) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click_and_drag());
+        let footprint = |i: usize| {
+            if i == 0 {
+                vec2((w * 0.35).max(76.), (h * 0.18).max(24.))
+            } else {
+                vec2((w * 0.21).clamp(62., 114.), (h * 0.1).clamp(19., 32.))
+            }
+        };
+        let size = footprint(active);
+        let travel = map.size() - size;
+        if (r.dragged() || r.clicked())
+            && let Some(pos) = r.interact_pointer_pos()
+        {
+            let offset = pos - map.min - size * 0.5;
+            self.anchors[active] = [
+                (offset.x / travel.x).clamp(0., 1.),
+                (offset.y / travel.y).clamp(0., 1.),
+            ];
+        }
+        let p = ui.painter();
+        p.rect_filled(map, 6, egui::Color32::from_rgb(11, 17, 29));
+        for (fraction, label) in [(0.33, tr!("Магазин", "Shop")), (0.62, tr!("Стол", "Board"))]
+        {
+            let center = Pos2::new(map.center().x, map.min.y + h * fraction);
+            p.rect_filled(
+                Rect::from_center_size(center, vec2(w * 0.44, h * 0.16)),
+                5,
+                egui::Color32::from_rgb(30, 40, 56),
+            );
+            p.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(12.),
+                MUTED,
+            );
+        }
+        for i in (0..4).filter(|i| *i != active).chain([active]) {
+            let size = footprint(i);
+            let travel = map.size() - size;
+            let [x, y] = self.anchors[i];
+            let tile = Rect::from_min_size(map.min + vec2(x * travel.x, y * travel.y), size);
+            let color = if self.enabled[i] {
+                [GOLD, GREEN, BLUE, TEXT][i]
+            } else {
+                MUTED
+            };
+            p.rect_filled(
+                tile,
+                4,
+                if i == active {
+                    color
+                } else {
+                    egui::Color32::from_rgb(42, 55, 77)
+                },
+            );
+            p.text(
+                tile.center(),
+                egui::Align2::CENTER_CENTER,
+                names()[i],
+                egui::FontId::proportional(12.),
+                if i == active {
+                    egui::Color32::BLACK
+                } else {
+                    color
+                },
+            );
+        }
+        if !compact {
+            ui.small(tr!("При пересечении с панелью или метками виджет временно сдвигается. Наведи курсор на портрет слева, чтобы увидеть последний известный стол соперника.", "Widgets move temporarily to avoid the panel or markers. Hover a portrait on the left to see the opponent’s last known board."));
+        }
+    }
+}
+
+fn rect([x, y]: [i32; 2], [w, h]: [i32; 2]) -> Rect {
+    Rect::from_min_size(Pos2::new(x as f32, y as f32), vec2(w as f32, h as f32))
+}
+// A live combat result belongs to the game window, independent of the selected HUD tab.
+pub fn combat_bar(
+    game: ClientBounds,
+    panel: ClientBounds,
+    odds: crate::battle::CombatOdds,
+) -> Option<MarkerSpec> {
+    let mut spec = odds_rect(
+        rect(game.origin(), game.size()),
+        rect(panel.origin(), panel.size()),
+        odds.values,
+        odds.partial,
+        odds.impact,
+    )?;
+    spec.marker.title = tf!("Бой {}", "Fight {}", odds.turn);
+    Some(spec)
+}
+fn odds_rect(
+    game: Rect,
+    panel: Rect,
+    values: [u32; 3],
+    partial: bool,
+    impact: [crate::battle::Impact; 2],
+) -> Option<MarkerSpec> {
+    let y = game.top() + (game.height() * 0.012).round();
+    let height = (game.height() / 16.).round().clamp(52., 82.);
+    let left = game.left() + 6.;
+    let right = game.right() - 6.;
+    let top = if y + height > game.bottom() {
+        return None;
+    } else {
+        y
+    };
+    let options = if panel.bottom() + 6. > y && panel.top() - 6. < y + height {
+        [(left, panel.left() - 6.), (panel.right() + 6., right)]
+    } else {
+        [(left, right), (left, right)]
+    };
+    let (a, b) = options.into_iter().max_by_key(|(l, r)| (r - l) as i32)?;
+    let width = (game.width() * 0.36).clamp(420., 660.).min(b - a).floor();
+    if width < 300. {
+        return None;
+    }
+    let x = (game.center().x - width / 2.).clamp(a, b - width).round();
+    let spec = MarkerSpec {
+        kind: Kind::Odds {
+            values,
+            partial,
+            impact,
+        },
+        x: x as i32,
+        y: top as i32,
+        width: width as i32,
+        height: height as i32,
+        icons: vec![],
+        marker: Marker {
+            title: tr!("Бой", "Combat").into(),
+            detail: String::new(),
+            accent: Accent::Neutral,
+        },
+    };
+    spec.valid().then_some(spec)
+}
+fn free_position(game: Rect, blocked: &[Rect], anchor: [f32; 2], size: [i32; 2]) -> Option<Rect> {
+    let size = vec2(size[0] as f32, size[1] as f32);
+    let travel = game.size() - size;
+    if travel.x < 0. || travel.y < 0. {
+        return None;
+    }
+    let x = game.min.x + (travel.x * anchor[0]).round();
+    let y = game.min.y + (travel.y * anchor[1]).round();
+    // Keep the center of the board clear when relocating a covered widget.
+    let edges = blocked
+        .iter()
+        .flat_map(|b| [b.right() + 4., b.left() - size.x - 4.]);
+    for left in [x, game.left(), game.right() - size.x]
+        .into_iter()
+        .chain(edges)
+    {
+        if left < game.left() || left + size.x > game.right() {
+            continue;
+        }
+        for shift in [0., -1., 1., -2., 2.] {
+            let top = (y + shift * (size.y + 6.)).clamp(game.top(), game.bottom() - size.y);
+            let candidate = Rect::from_min_size(Pos2::new(left, top), size);
+            if blocked.iter().all(|b| !candidate.expand(3.).intersects(*b)) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+fn icon(art: &Art, name: &str, id: Option<&str>, accent: Accent) -> Icon {
+    Icon {
+        id: id.map(str::to_owned),
+        face: None,
+        name: name.to_owned(),
+        status: String::new(),
+        finish: None,
+        effects: vec![],
+        initials: name
+            .split_whitespace()
+            .filter_map(|s| s.chars().next())
+            .take(2)
+            .collect(),
+        bitmap: id.and_then(|id| art.bitmap(id)),
+        accent,
+    }
+}
+fn piece_color(state: State) -> Accent {
+    match state {
+        State::Board | State::Substitute => Accent::Buy,
+        State::Hand => Accent::Synergy,
+        State::Shop(_) => Accent::Bundle,
+        State::Missing => Accent::Fit,
+    }
+}
+fn pin_size([w, h]: [i32; 2], count: usize) -> [i32; 2] {
+    let width = (count as i32 * 110 + 16).clamp(334, 786).min(w * 56 / 100);
+    let side = ((width - 14) / count.max(1) as i32 - 8)
+        .min(h / 11)
+        .clamp(54, 98);
+    [width, side + 103]
+}
+
+fn zoom_at(
+    art: &Art,
+    area: Rect,
+    blocked: &[Rect],
+    pin: &MarkerSpec,
+    cursor: [i32; 2],
+) -> Option<MarkerSpec> {
+    let card = pin.hovered(cursor)?;
+    let base = rect([pin.x, pin.y], [pin.width, pin.height]);
+    let sizes: &[[i32; 2]] = if art.face(card.id.as_deref()).is_some() {
+        &[[296, 428], [260, 376], [230, 334], [220, 282], [220, 244]]
+    } else {
+        &[[256, 334], [222, 282], [220, 244]]
+    };
+    for &[width, height] in sizes {
+        let size = vec2(width as f32, height as f32);
+        let max = area.max - size;
+        if max.x < area.left() || max.y < area.top() {
+            continue;
+        }
+        let top = base.top().min(max.y);
+        let left = (cursor[0] as f32 - size.x / 2.).clamp(area.left(), max.x);
+        for pos in [
+            Pos2::new(base.right() + 8., top),
+            Pos2::new(base.left() - size.x - 8., top),
+            Pos2::new(left, base.bottom() + 8.),
+            Pos2::new(left, base.top() - size.y - 8.),
+            area.min,
+            Pos2::new(max.x, area.top()),
+            Pos2::new(area.left(), max.y),
+            max,
+        ] {
+            let candidate = Rect::from_min_size(pos, size);
+            if area.contains_rect(candidate)
+                && blocked.iter().all(|r| !r.intersects(candidate.expand(3.)))
+            {
+                let mut card = card.clone();
+                card.face = art.preview(card.id.as_deref());
+                return Some(MarkerSpec {
+                    kind: Kind::Zoom,
+                    x: pos.x as i32,
+                    y: pos.y as i32,
+                    width,
+                    height,
+                    marker: Marker {
+                        title: card.name.clone(),
+                        detail: card.status.clone(),
+                        accent: card.accent,
+                    },
+                    icons: vec![card],
+                });
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn order_widget(
+    game: ClientBounds,
+    panel: ClientBounds,
+    labels: &[MarkerSpec],
+    specs: &mut Vec<MarkerSpec>,
+    tip: &crate::planner::Tip,
+) {
+    let area = rect(game.origin(), game.size());
+    let panel = rect(panel.origin(), panel.size());
+    let hints = move_labels(area, tip, |slot| {
+        panel.intersects(slot)
+            || labels
+                .iter()
+                .chain(specs.iter())
+                .any(|m| slot.intersects(rect([m.x, m.y], [m.width, m.height])))
+    });
+    specs.extend(hints);
+}
+
+// The target is an insertion gap in the original row. A rightward move
+// drops AFTER the destination card, a leftward one BEFORE it.
+fn move_labels(
+    area: Rect,
+    tip: &crate::planner::Tip,
+    blocked: impl Fn(Rect) -> bool,
+) -> Vec<MarkerSpec> {
+    let field = area.height().min(area.width() * 0.75);
+    if field < 600.
+        || !(2..=7).contains(&tip.count)
+        || tip.from == tip.to
+        || !(1..=tip.count).contains(&tip.from)
+        || !(1..=tip.count).contains(&tip.to)
+    {
+        return Vec::new();
+    }
+    let left = tip.to < tip.from;
+    let pitch = field * 0.1296;
+    let center = area.center();
+    let x = |slot: u32| center.x + (slot as f32 - (tip.count + 1) as f32 * 0.5) * pitch;
+    let gap = x(tip.to) + if left { -pitch / 2. } else { pitch / 2. };
+    let height = (field * 0.028).clamp(22., 32.).round() as i32;
+    let y = (center.y - field * 0.05).round() as i32 - height / 2;
+    let label = |cx: f32, width: i32, title: String, accent: Accent| MarkerSpec {
+        kind: Kind::Standard,
+        x: cx.round() as i32 - width / 2,
+        y,
+        width,
+        height,
+        marker: Marker {
+            title,
+            detail: String::new(),
+            accent,
+        },
+        icons: vec![],
+    };
+    let unit = match tip.stats {
+        Some((a, h)) if (0..=999).contains(&a) && (1..=999).contains(&h) && field >= 850. => {
+            format!("{a}/{h}")
+        }
+        Some((a, h)) if (0..=9).contains(&a) && (1..=9).contains(&h) => format!("{a}/{h}"),
+        _ => format!("№{}", tip.from),
+    };
+    let drag = if left {
+        tf!("← Тяни {unit}", "← Drag {unit}")
+    } else {
+        tf!("Тяни {unit} →", "Drag {unit} →")
+    };
+    let source = label(x(tip.from), (height * 5).clamp(96, 160), drag, Accent::Fit);
+    let target = label(
+        gap,
+        height * 3,
+        tr!("Сюда ↓", "Here ↓").into(),
+        Accent::Bundle,
+    );
+    let bounds = |m: &MarkerSpec| rect([m.x, m.y], [m.width, m.height]).expand(2.);
+    let clear = |m: &MarkerSpec| area.contains_rect(bounds(m)) && !blocked(bounds(m));
+    if clear(&source) && clear(&target) && !bounds(&source).intersects(bounds(&target)) {
+        return vec![source, target];
+    }
+    // Never leave a detached arrow when the HUD covers the matching label.
+    let fallback = label(
+        center.x,
+        (height * 12).min(360),
+        tip.instruction(),
+        Accent::Bundle,
+    );
+    if clear(&fallback) {
+        vec![fallback]
+    } else {
+        Vec::new()
+    }
+}
+
+fn portrait_label(p: &OpponentPreview<'_>) -> Marker {
+    let mut parts = Vec::new();
+    if p.next {
+        parts.push(tr!("Далее", "Next").into());
+    }
+    if let Some(t) = p.tier {
+        parts.push(tf!("Т{t}", "T{t}"));
+    }
+    if let Some(n) = p.triples.filter(|n| *n > 0) {
+        parts.push(tf!("Триплеты {n}", "Triples {n}"));
+    }
+    if p.stronger {
+        parts.push("!".into());
+    }
+    let detail = if let Some(b) = p.board {
+        let mut counts = std::collections::BTreeMap::new();
+        for race in b
+            .cards
+            .iter()
+            .filter_map(|c| c.race.as_deref())
+            .filter(|r| crate::tribes::name(r).is_some())
+        {
+            *counts.entry(race).or_insert(0) += 1;
+        }
+        let best = counts.values().max().copied().unwrap_or(0);
+        let mut leaders = counts.into_iter().filter(|(_, n)| *n == best);
+        let group = match (leaders.next(), leaders.next()) {
+            (Some((r, n)), None) => format!("{} {n}", crate::hud::tribe(r)),
+            _ => tf!("Карт {}", "Cards {}", b.cards.len()),
+        };
+        tf!("{group} · ход {}", "{group} · turn {}", b.turn)
+    } else {
+        tr!("Нет встречи", "Not seen").into()
+    };
+    Marker {
+        title: parts.join(" · "),
+        detail,
+        accent: if p.next {
+            Accent::Fit
+        } else if p.stronger {
+            Accent::Synergy
+        } else {
+            Accent::Neutral
+        },
+    }
+}
+
+pub(crate) fn portrait_labels(
+    game: ClientBounds,
+    panel: ClientBounds,
+    log: &crate::recruit::RecruitLog,
+    labels: &[MarkerSpec],
+    specs: &mut Vec<MarkerSpec>,
+) {
+    let area = rect(game.origin(), game.size());
+    let h = area.height().min(area.width() * 0.75);
+    if h < 560. {
+        return;
+    }
+    let width = (h * 0.21).clamp(154., 208.).round();
+    let height = (h * 0.055).clamp(34., 46.).round();
+    for row in 1..=8 {
+        let Some(p) = log.opponent_at(row) else {
+            continue;
+        };
+        let marker = portrait_label(&p);
+        if marker.title.is_empty() {
+            continue;
+        }
+        let y =
+            (area.center().y + h * (-0.315 + 0.089 * f32::from(row - 1)) - height * 0.5).round();
+        let x = area.center().x;
+        let Some(slot) = [x - h * 0.694 - width, x - h * 0.536]
+            .into_iter()
+            .map(|x| Rect::from_min_size(Pos2::new(x.round(), y), vec2(width, height)))
+            .find(|r| {
+                area.contains_rect(*r)
+                    && !r.intersects(rect(panel.origin(), panel.size()))
+                    && !labels.iter().chain(specs.iter()).any(|m| {
+                        r.expand(2.)
+                            .intersects(rect([m.x, m.y], [m.width, m.height]))
+                    })
+            })
+        else {
+            continue;
+        };
+        specs.push(MarkerSpec {
+            kind: Kind::Standard,
+            x: slot.left() as i32,
+            y: slot.top() as i32,
+            width: width as i32,
+            height: height as i32,
+            marker,
+            icons: vec![],
+        });
+    }
+}
+
+pub(crate) fn opponent_strip<'a>(
+    art: &Art,
+    preview: OpponentPreview<'a>,
+    name: impl Fn(&'a RecruitCard) -> &'a str,
+) -> (Marker, Vec<Icon>) {
+    let hero = preview
+        .hero
+        .map(crate::i18n::name)
+        .unwrap_or_else(|| tf!("Соперник №{}", "Opponent #{}", preview.player));
+    let mut marker = Marker {
+        title: hero,
+        detail: String::new(),
+        accent: Accent::Fit,
+    };
+    if preview.next {
+        marker.title = tf!("Далее · {}", "Next · {}", marker.title);
+    }
+    let Some(board) = preview.board else {
+        marker.detail = tr!("Стол ещё не видели", "Board not seen yet").into();
+        marker.accent = Accent::Neutral;
+        return (marker, vec![]);
+    };
+    marker.title = tf!("Ход {}  ·  {}", "Turn {}  ·  {}", board.turn, marker.title);
+    if preview.stronger {
+        marker
+            .title
+            .push_str(tr!(" · выше по статам", " · higher stats"));
+    }
+    if board.cards.is_empty() {
+        marker.detail = tr!("Пустой стол", "Empty board").into();
+    }
+    let stat = |v: Option<i32>| v.map_or_else(|| "?".to_owned(), |n| n.to_string());
+    let icons = board
+        .cards
+        .iter()
+        .take(7)
+        .map(|card| {
+            let finish = card.finish();
+            let accent = if finish.is_some() {
+                Accent::Fit
+            } else {
+                Accent::Neutral
+            };
+            let mut tile = icon(art, name(card), card.card_id.as_deref(), accent);
+            tile.finish = finish;
+            tile.effects = card.effects().collect();
+            tile.status = format!("{} / {}", stat(card.attack), stat(card.health));
+            tile
+        })
+        .collect();
+    (marker, icons)
+}
+
+fn opponent_popup(
+    area: Rect,
+    blocked: &[Rect],
+    (marker, icons): (Marker, Vec<Icon>),
+) -> Option<MarkerSpec> {
+    let w = area.width() as i32;
+    let anchor = [0.5, 0.01];
+    let (kind, slot) = if icons.is_empty() {
+        (
+            Kind::Standard,
+            free_position(area, blocked, anchor, [w.clamp(248, 334), 52])?,
+        )
+    } else {
+        let ideal = (icons.len() as i32 * 158 + 14).clamp(334, 1120).min(w);
+        let slot = (320..=ideal).rev().step_by(16).find_map(|width| {
+            let height = crate::native_markers::scout_height(width, &icons);
+            free_position(area, blocked, anchor, [width, height])
+        })?;
+        (Kind::Scout, slot)
+    };
+    Some(MarkerSpec {
+        kind,
+        marker,
+        icons,
+        x: slot.left() as i32,
+        y: slot.top() as i32,
+        width: slot.width() as i32,
+        height: slot.height() as i32,
+    })
+}
+
+pub(crate) struct Scene<'a> {
+    pub layout: &'a Layout,
+    pub plan: &'a Plan,
+    pub art: &'a Art,
+    pub enemy: Option<(&'a OpponentBoard, usize)>,
+    pub preview: bool,
+}
+impl Scene<'_> {
+    pub fn place(
+        &self,
+        game: ClientBounds,
+        panel: ClientBounds,
+        labels: &[MarkerSpec],
+        cursor: Option<[i32; 2]>,
+        opponent: Option<(Marker, Vec<Icon>)>,
+    ) -> Vec<MarkerSpec> {
+        let [w, h] = game.size();
+        if w < 680 || h < 420 {
+            return vec![];
+        }
+        let area = rect(game.origin(), game.size());
+        let tray = game.resource_tray();
+        let panel_rect = rect(panel.origin(), panel.size());
+        let tray_rect = rect(tray.origin(), tray.size());
+        let mut blocked = vec![panel_rect, tray_rect];
+        let bounds = |m: &MarkerSpec| rect([m.x, m.y], [m.width, m.height]);
+        let odds = |m: &&MarkerSpec| matches!(m.kind, Kind::Odds { .. });
+        blocked.extend(labels.iter().filter(odds).map(bounds));
+        let reserved = blocked.len();
+        blocked.extend(labels.iter().filter(|m| !odds(m)).map(bounds));
+        let mut specs = vec![];
+        // Give the temporary board priority over ordinary widgets, without
+        // moving the pinned build around while the cursor crosses portraits.
+        let popup = opponent.and_then(|strip| {
+            let [x, y] = cursor?;
+            let cursor = rect([x - 4, y - 4], [8, 8]);
+            blocked.push(cursor);
+            let popup = opponent_popup(area, &blocked, strip.clone())
+                .or_else(|| {
+                    // On a small client the scout can temporarily replace shop tags.
+                    let mut required = blocked[..reserved].to_vec();
+                    required.push(cursor);
+                    opponent_popup(area, &required, strip.clone())
+                })
+                .or_else(|| {
+                    // The full board wins on very small clients. The odds move into the HUD.
+                    if strip.1.is_empty() {
+                        return None;
+                    }
+                    opponent_popup(area, &[panel_rect, tray_rect, cursor], strip)
+                });
+            blocked.pop();
+            popup
+        });
+        let standard_width = (w / 5).clamp(248, 344);
+        for (i, &anchor) in self.layout.anchors.iter().enumerate() {
+            if !self.layout.enabled[i] || (i == 3 && popup.is_some()) {
+                continue;
+            }
+            let Some((marker, icons)) = self.content(i) else {
+                continue;
+            };
+            let (kind, [width, height]) = if i == 0 {
+                (
+                    Kind::Pinned,
+                    pin_size([w, h], if icons.is_empty() { 5 } else { icons.len() }),
+                )
+            } else {
+                let strip = !icons.is_empty() || (self.preview && i == 3);
+                (
+                    Kind::Standard,
+                    [standard_width, if strip { 92 } else { 48 }],
+                )
+            };
+            let width = (width * i32::from(self.layout.widths[i]) / 100).min(w * 65 / 100);
+            let Some(slot) = free_position(area, &blocked, anchor, [width, height]).or_else(|| {
+                if kind != Kind::Pinned {
+                    return None;
+                }
+                let narrow = w * 46 / 100;
+                if narrow >= width {
+                    return None;
+                }
+                free_position(area, &blocked, anchor, [narrow, height.min(170)])
+            }) else {
+                continue;
+            };
+            blocked.push(slot);
+            specs.push(MarkerSpec {
+                kind,
+                x: slot.min.x as i32,
+                y: slot.min.y as i32,
+                width: slot.width() as i32,
+                height: slot.height() as i32,
+                marker,
+                icons,
+            });
+        }
+        if let Some(popup) = popup {
+            let cover = rect([popup.x, popup.y], [popup.width, popup.height]).expand(3.);
+            specs.retain(|spec| {
+                let bounds = rect([spec.x, spec.y], [spec.width, spec.height]);
+                !bounds.intersects(cover)
+                    && !cursor.is_some_and(|[x, y]| bounds.contains(Pos2::new(x as f32, y as f32)))
+            });
+            specs.push(popup);
+        } else if !self.preview
+            && let Some(cursor) = cursor
+            && let Some(pin) = specs.iter().find(|s| s.kind == Kind::Pinned)
+            && let Some(zoom) = zoom_at(self.art, area, &blocked, pin, cursor)
+        {
+            specs.push(zoom);
+        }
+        specs
+    }
+    fn content(&self, i: usize) -> Option<(Marker, Vec<Icon>)> {
+        let mut icons = Vec::new();
+        let (title, detail, accent) = match i {
+            0 if self.plan.pinned.is_some() => {
+                let p = self.plan.pinned.as_ref()?;
+                let mut pieces: Vec<_> = p.pieces.iter().collect();
+                if pieces.len() > 7 {
+                    pieces.sort_by_key(|p| match p.state {
+                        State::Shop(_) => 0,
+                        State::Missing => 1,
+                        State::Hand => 2,
+                        State::Board | State::Substitute => 3,
+                    });
+                }
+                icons = pieces
+                    .into_iter()
+                    .take(7)
+                    .map(|c| {
+                        let mut card = icon(
+                            self.art,
+                            self.art
+                                .display(c.id.as_deref())
+                                .map_or(c.name.as_str(), |f| f.name.as_str()),
+                            c.id.as_deref(),
+                            piece_color(c.state),
+                        );
+                        card.status = c.state.label();
+                        card
+                    })
+                    .collect();
+                let mut title = p.summary();
+                if p.pieces.len() > 7 {
+                    title = format!("+{}  ·  {title}", p.pieces.len() - 7);
+                }
+                (title, p.target(), Accent::Fit)
+            }
+            1 if self.plan.pivot.is_some() => {
+                let p = self.plan.pivot.as_ref()?;
+                let label = if self.plan.pinned.is_some() {
+                    tr!("Переход", "Pivot")
+                } else {
+                    tr!("Направление", "Direction")
+                };
+                (
+                    format!("{label} · {}", crate::i18n::build(&p.title)),
+                    p.reason.clone(),
+                    Accent::Synergy,
+                )
+            }
+            2 if self.plan.position.is_some() => {
+                let t = self.plan.position.as_ref()?;
+                (t.instruction(), t.reason.clone(), Accent::Bundle)
+            }
+            3 if self.enemy.is_some() => {
+                let (o, n) = self.enemy?;
+                icons = o
+                    .cards
+                    .iter()
+                    .take(7)
+                    .map(|c| {
+                        icon(
+                            self.art,
+                            &c.slot.to_string(),
+                            c.card_id.as_deref(),
+                            Accent::Neutral,
+                        )
+                    })
+                    .collect();
+                (
+                    tf!(
+                        "Соперник №{} · ход {}",
+                        "Opponent #{} · turn {}",
+                        o.player,
+                        o.turn
+                    ),
+                    tf!(
+                        "Встреча №{n} · {} на столе",
+                        "Encounter #{n} · {} on board",
+                        o.cards.len()
+                    ),
+                    Accent::Neutral,
+                )
+            }
+            _ if self.preview => (
+                names()[i].into(),
+                tr!("Настройка расположения", "Edit layout").into(),
+                Accent::Neutral,
+            ),
+            _ => return None,
+        };
+        Some((
+            Marker {
+                title,
+                detail,
+                accent,
+            },
+            icons,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn odds_avoid_hud_and_stay_within_game() {
+        for w in [800, 1280, 1920, 3440] {
+            let area = rect([-800, 22], [w, 810]);
+            for x in [-800, -800 + w - 332] {
+                let panel = rect([x, 22], [332, 520]);
+                let spec = odds_rect(area, panel, [51, 3, 46], true, Default::default()).unwrap();
+                let bar = rect([spec.x, spec.y], [spec.width, spec.height]);
+                assert!(!panel.intersects(bar) && area.contains_rect(bar));
+                if w >= 1280 {
+                    assert!((bar.center().x - area.center().x).abs() <= 1.);
+                }
+            }
+        }
+        assert!(
+            odds_rect(
+                rect([0, 0], [640, 480]),
+                rect([10, 0], [620, 240]),
+                [100, 0, 0],
+                false,
+                Default::default()
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn movement_labels_track_source_and_gap_across_displays() {
+        for [w, h] in [
+            [800, 600],
+            [1366, 768],
+            [1920, 1080],
+            [3440, 1440],
+            [3840, 2160],
+        ] {
+            let area = rect([-w, 20], [w, h]);
+            for count in 2..=7 {
+                for from in 1..=count {
+                    for to in 1..=count {
+                        let tip = crate::planner::Tip {
+                            from,
+                            to,
+                            count,
+                            stats: Some((1, 1)),
+                            reason: String::new(),
+                        };
+                        let markers = move_labels(area, &tip, |_| false);
+                        if from == to {
+                            assert!(markers.is_empty());
+                            continue;
+                        }
+                        assert_eq!(markers.len(), 2);
+                        assert!(markers.iter().all(|m| m.valid()
+                            && area.contains_rect(rect([m.x, m.y], [m.width, m.height]))));
+                        let src = &markers[0];
+                        let dst = &markers[1];
+                        assert!(src.marker.title.contains("1/1"));
+                        assert_eq!(dst.marker.title, "Сюда ↓");
+                        let a = src.x + src.width / 2;
+                        let b = dst.x + dst.width / 2;
+                        assert_eq!(a > b, from > to);
+                        let expected = (from.abs_diff(to) as f32 + 0.5) * 0.1296 * h as f32;
+                        assert!(((a - b).abs() as f32 - expected).abs() < 1.1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn movement_never_shows_only_half_a_hint() {
+        let tip = crate::planner::Tip {
+            from: 7,
+            to: 1,
+            count: 7,
+            stats: None,
+            reason: String::new(),
+        };
+        let area = rect([0, 0], [1920, 1080]);
+        let fallback = move_labels(area, &tip, |r| r.center().x < 600.);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].marker.title, "Поставь №7 в начало");
+        assert!(move_labels(area, &tip, |_| true).is_empty());
+        assert!(move_labels(rect([0, 0], [640, 480]), &tip, |_| false).is_empty());
+    }
+
+    #[test]
+    fn opponent_popup_has_last_stats_in_slot_order_and_distinct_empty_states() {
+        let art = Art::new(None);
+        let board = OpponentBoard {
+            undead_bonus: 0,
+            player: 6,
+            turn: 9,
+            cards: (1..=7)
+                .map(|slot| RecruitCard {
+                    slot,
+                    attack: Some(slot as i32),
+                    health: (slot != 7).then_some(12),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let strip = |board| {
+            opponent_strip(
+                &art,
+                OpponentPreview {
+                    player: 6,
+                    hero: Some("Hero"),
+                    board,
+                    ..Default::default()
+                },
+                |_| "Minion",
+            )
+        };
+        for [w, h] in [[800, 600], [1366, 768], [1920, 1080], [3440, 1440]] {
+            let area = rect([-w, 20], [w, h]);
+            let blocked = [rect([-315, 30], [305, 320]), rect([-w / 2, 190], [130, 35])];
+            let spec = opponent_popup(area, &blocked, strip(Some(&board))).unwrap();
+            assert!(spec.valid());
+            let slot = rect([spec.x, spec.y], [spec.width, spec.height]);
+            assert!(area.contains_rect(slot) && blocked.iter().all(|b| !b.intersects(slot)));
+            assert_eq!(spec.marker.title, "Ход 9  ·  Hero");
+            assert_eq!(spec.icons.len(), 7);
+            assert_eq!(spec.icons[0].status, "1 / 12");
+            assert_eq!(spec.icons[6].status, "7 / ?");
+            assert_eq!(spec.icons[6].name, "Minion");
+        }
+        let unseen = opponent_popup(rect([0, 0], [1280, 720]), &[], strip(None)).unwrap();
+        assert!(unseen.valid() && unseen.icons.is_empty());
+        assert_eq!(unseen.marker.detail, "Стол ещё не видели");
+        let empty = OpponentBoard {
+            undead_bonus: 0,
+            cards: vec![],
+            player: 6,
+            turn: 9,
+        };
+        assert_eq!(strip(Some(&empty)).0.detail, "Пустой стол");
+    }
+
+    #[test]
+    fn scout_separates_combat_traits_and_actual_golden_cards() {
+        use crate::recruit::CombatTraits;
+        let art = Art::new(None);
+        let board = OpponentBoard {
+            player: 1,
+            turn: 10,
+            undead_bonus: 0,
+            cards: [
+                "BG26_817",
+                "BG37_318",
+                "BG37_318",
+                "BG36_640_G",
+                "TB_BaconUps_093",
+                "BG32_236",
+                "BG26_ICC_901",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| RecruitCard {
+                card_id: Some(id.into()),
+                slot: i as u32 + 1,
+                attack: Some(237),
+                health: Some(207),
+                triple_id: (i == 1 || i == 2).then_some(123),
+                combat: CombatTraits {
+                    divine_shield: matches!(i, 0 | 3),
+                    taunt: i == 3,
+                    venomous: i == 4,
+                    poisonous: i == 4,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect(),
+        };
+        let strip = opponent_strip(
+            &art,
+            OpponentPreview {
+                board: Some(&board),
+                ..Default::default()
+            },
+            |_| "Creature",
+        );
+        let icons = &strip.1;
+        assert_eq!(icons[0].effects, ["Божественный щит"]);
+        assert!(
+            icons[1..3]
+                .iter()
+                .all(|i| i.finish.is_none() && i.effects.is_empty())
+        );
+        assert_eq!(icons[3].status, "237 / 207");
+        assert_eq!(icons[3].effects, ["Божественный щит", "Провокация"]);
+        assert_eq!(icons[3].finish, Some("Триплет"));
+        assert_eq!(icons[4].finish, Some("Триплет"));
+        assert_eq!(icons[4].effects, ["Ядовитость"]);
+        assert_eq!(icons[5].finish, Some("Золотая"));
+        assert_eq!(icons[6].finish, None);
+        for (w, h) in [(800, 600), (1280, 720), (1920, 1080), (3440, 1440)] {
+            let area = rect([-w, 0], [w, h]);
+            let blocked = [rect([-335, 12], [330, 420]), rect([-w + 38, 115], [8, 8])];
+            let popup = opponent_popup(area, &blocked, strip.clone()).unwrap();
+            assert!(popup.valid());
+            assert_eq!(popup.kind, Kind::Scout);
+            assert!(popup.hovered([popup.x + 18, popup.y + 40]).is_none());
+        }
+    }
+    #[test]
+    fn placements_fit_negative_origin_and_avoid_other_windows() {
+        for [w, h] in [[800, 600], [1366, 768], [1920, 1080], [3840, 2160]] {
+            let game = rect([-w, 0], [w, h]);
+            let mut blocked = vec![rect([-310, 10], [300, 400]), rect([-w / 2, 190], [160, 36])];
+            for (i, anchor) in ANCHORS.into_iter().enumerate() {
+                let r = free_position(
+                    game,
+                    &blocked,
+                    anchor,
+                    [
+                        (w / 5).clamp(248, 344),
+                        if matches!(i, 0 | 3) { 92 } else { 48 },
+                    ],
+                )
+                .unwrap();
+                assert!(game.contains_rect(r));
+                assert!(blocked.iter().all(|b| !r.intersects(*b)));
+                blocked.push(r);
+            }
+            assert!(free_position(game, &[game], ANCHORS[0], [248, 92]).is_none());
+        }
+    }
+    #[test]
+    fn staged_windows_show_progress_or_enemy_and_clear_on_empty_data() {
+        use crate::planner::{Piece, Progress};
+        let art = Art::new(None);
+        let layout = Layout::default();
+        let empty = Plan::default();
+        let plan = Plan {
+            pinned: Some(Progress {
+                title: "Pirates".into(),
+                pieces: [State::Board, State::Shop(2), State::Missing]
+                    .into_iter()
+                    .map(|state| Piece {
+                        name: "Test Card".into(),
+                        state,
+                        id: None,
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        };
+        let mut scene = Scene {
+            layout: &layout,
+            plan: &plan,
+            enemy: None,
+            art: &art,
+            preview: false,
+        };
+        let (marker, icons) = scene.content(0).unwrap();
+        assert!(marker.title.starts_with("1/3") && marker.detail.contains("№2"));
+        assert_eq!(icons.len(), 3);
+        assert_eq!(icons[0].status, "На столе");
+        assert_eq!(icons[1].status, "Лавка №2");
+        assert_eq!(icons[2].status, "Ищем");
+        assert!(
+            icons
+                .iter()
+                .all(|i| i.initials == "TC" && i.bitmap.is_none())
+        );
+        assert!(scene.content(3).is_none());
+        scene.plan = &empty;
+        assert!((0..4).all(|i| scene.content(i).is_none()));
+        let enemy = OpponentBoard {
+            undead_bonus: 0,
+            player: 2,
+            turn: 7,
+            cards: vec![crate::recruit::RecruitCard {
+                slot: 1,
+                ..Default::default()
+            }],
+        };
+        scene.enemy = Some((&enemy, 2));
+        assert_eq!(scene.content(3).unwrap().1[0].initials, "1");
+        assert!(scene.content(0).is_none());
+    }
+    #[test]
+    fn pinned_tiles_match_cursor_and_zoom_stays_clear_of_other_windows() {
+        let art = Art::new(None);
+        for [w, h] in [
+            [680, 420],
+            [800, 600],
+            [1366, 768],
+            [1920, 1080],
+            [3840, 2160],
+        ] {
+            for n in 1..=7 {
+                let area = rect([-w, -20], [w, h]);
+                let [width, height] = pin_size([w, h], n);
+                let pin = MarkerSpec {
+                    kind: Kind::Pinned,
+                    x: -width,
+                    y: -20,
+                    width,
+                    height,
+                    icons: (0..n)
+                        .map(|i| icon(&art, &i.to_string(), None, Accent::Fit))
+                        .collect(),
+                    marker: Marker {
+                        title: "Test".into(),
+                        detail: String::new(),
+                        accent: Accent::Fit,
+                    },
+                };
+                assert!(pin.valid());
+                let panel = rect([-w, h - 180], [w / 3, 160]);
+                let blocked = [rect([pin.x, pin.y], [width, height]), panel];
+                assert!(pin.hovered([pin.x + 10, pin.y + 15]).is_none());
+                assert!(pin.hovered([pin.x + 7, pin.y + 40]).is_none());
+                assert!(pin.hovered([pin.x + 10, pin.y + height]).is_none());
+                for (i, card) in pin.icons.iter().enumerate() {
+                    let x = pin.x + 7 + (width - 14) * (2 * i as i32 + 1) / (2 * n as i32);
+                    let cursor = [x, pin.y + 45];
+                    assert_eq!(pin.hovered(cursor), Some(card));
+                    assert_eq!(pin.hovered([x, pin.y + height - 10]), Some(card));
+                    let zoom = zoom_at(&art, area, &blocked, &pin, cursor).unwrap();
+                    assert!(zoom.valid() && zoom.kind == Kind::Zoom);
+                    assert_eq!(&zoom.icons[0], card);
+                    let r = rect([zoom.x, zoom.y], [zoom.width, zoom.height]);
+                    assert!(area.contains_rect(r));
+                    assert!(blocked.iter().all(|b| !b.intersects(r)));
+                    assert!(zoom_at(&art, area, &[area], &pin, cursor).is_none());
+                    assert!(zoom.hovered([zoom.x + 20, zoom.y + 55]).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_cores_keep_shop_and_missing_cards_visible() {
+        use crate::planner::{Piece, Progress};
+        let plan = Plan {
+            pinned: Some(Progress {
+                title: "Test".into(),
+                pieces: (0..9)
+                    .map(|i| Piece {
+                        name: i.to_string(),
+                        id: None,
+                        state: match i {
+                            7 => State::Missing,
+                            8 => State::Shop(4),
+                            _ => State::Board,
+                        },
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        };
+        let scene = Scene {
+            plan: &plan,
+            layout: &Layout::default(),
+            art: &Art::new(None),
+            enemy: None,
+            preview: false,
+        };
+        let (marker, icons) = scene.content(0).unwrap();
+        assert_eq!(icons.len(), 7);
+        assert!(marker.title.contains("7/9"));
+        assert_eq!(icons[0].status, "Лавка №4");
+        assert_eq!(icons[1].status, "Ищем");
+    }
+
+    #[test]
+    fn layout_round_trip_and_bad_offsets() {
+        let mut l = Layout::default();
+        l.anchors[1] = [f32::NAN, 1.5];
+        l.enabled[2] = false;
+        l.normalize();
+        assert_eq!(l.anchors[1], [ANCHORS[1][0], 1.]);
+        let json = serde_json::to_string(&l).unwrap();
+        assert_eq!(l, serde_json::from_str(&json).unwrap());
+        l.reset();
+        assert_eq!(l.anchors, ANCHORS);
+        assert!(!l.enabled[2]);
+        assert_ne!(piece_color(State::Board), piece_color(State::Shop(1)));
+        assert_ne!(piece_color(State::Missing), piece_color(State::Shop(1)));
+    }
+}

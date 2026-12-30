@@ -1,0 +1,343 @@
+//! Off-screen design checks. No input, screen capture or game session needed.
+use super::*;
+use crate::hud;
+use eframe::egui::{self, pos2, vec2};
+use image::RgbImage;
+use std::collections::HashMap;
+
+pub(super) fn example_odds() -> MarkerSpec {
+    MarkerSpec {
+        kind: Kind::Odds {
+            values: [68, 9, 23],
+            partial: true,
+            impact: [
+                crate::battle::Impact {
+                    damage_tenths: Some(84),
+                    lethal_pct: Some(21),
+                },
+                crate::battle::Impact {
+                    damage_tenths: Some(22),
+                    lethal_pct: Some(5),
+                },
+            ],
+        },
+        x: 0,
+        y: 0,
+        width: 660,
+        height: 68,
+        icons: vec![],
+        marker: Marker {
+            title: tr!("Бой 10", "Fight 10").into(),
+            detail: String::new(),
+            accent: Accent::Neutral,
+        },
+    }
+}
+pub(super) fn marker_image(spec: &MarkerSpec) -> RgbImage {
+    use windows_sys::Win32::Graphics::Gdi::GetPixel;
+    let (dc, key) = MarkerWindow::paint(spec).unwrap();
+    image::RgbImage::from_fn(spec.width as u32, spec.height as u32, |x, y| {
+        // SAFETY: Read only our own compatible bitmap inside its allocated bounds.
+        let mut pixel = unsafe { GetPixel(dc.mem, x as i32, y as i32) };
+        if pixel == key {
+            pixel = ink(crate::hud::BACKGROUND);
+        }
+        image::Rgb([pixel as u8, (pixel >> 8) as u8, (pixel >> 16) as u8])
+    })
+}
+
+pub(super) fn save(image: &RgbImage, path: &str) {
+    let out = std::fs::File::create(path).unwrap();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(out, 100)
+        .encode_image(image)
+        .unwrap();
+}
+
+// Rasterize egui's actual clipped meshes on a headless test runner.
+fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
+    use egui::epaint::{ImageData, Primitive};
+    let mut bounds = egui::Rect::NOTHING;
+    let output = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                ui.set_width(332.);
+                bounds = ui
+                    .vertical(|ui| {
+                        hud::panel(ui, 90, |ui| {
+                            ui.set_width(310.);
+                            hud::style(ui, &Default::default(), 1.);
+                            hud::tabs(
+                                ui,
+                                [
+                                    (1, tr!("Матч", "Match")),
+                                    (2, tr!("Сборки", "Builds")),
+                                    (3, tr!("План", "Plan")),
+                                    (4, tr!("Продажа", "Sell")),
+                                ],
+                                1,
+                                false,
+                                1.,
+                            );
+                            hud::metrics(ui, 11, "5".into(), "8".into(), "24".into());
+                            hud::bonuses(
+                                ui,
+                                &[
+                                    tr!("Бесплатных роллов 2", "Free refreshes 2").into(),
+                                    tr!("След. ход +1 зол.", "Next turn +1 gold").into(),
+                                ],
+                            );
+                            hud::Action {
+                                label: tr!("Купить №3", "Buy #3").into(),
+                                title: crate::i18n::card("BGS_071", "Deflect-o-Bot"),
+                                budget: Some((3, 5)),
+                                card_id: Some("BGS_071".into()),
+                                reasons: vec![
+                                    tr!(
+                                        "Ключевое существо для закреплённой сборки.",
+                                        "Core minion for your pinned build."
+                                    )
+                                    .into(),
+                                ],
+                                color: hud::GREEN,
+                            }
+                            .show(ui, art);
+                        })
+                    })
+                    .response
+                    .rect;
+            });
+    });
+    assert!(bounds.width() <= 333.);
+    let textures = output
+        .textures_delta
+        .set
+        .into_iter()
+        .map(|(id, t)| {
+            assert!(t.pos.is_none());
+            let [w, h] = t.image.size();
+            let pixels = match t.image {
+                ImageData::Color(c) => c.pixels.clone(),
+                ImageData::Font(f) => f.srgba_pixels(None).collect(),
+            };
+            (id, (w, h, pixels))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut img = RgbImage::from_pixel(
+        bounds.width().ceil() as u32,
+        bounds.height().ceil() as u32,
+        image::Rgb([13, 14, 17]),
+    );
+    for cp in ctx.tessellate(output.shapes, output.pixels_per_point) {
+        let Primitive::Mesh(m) = cp.primitive else {
+            continue;
+        };
+        let (w, h, tex) = &textures[&m.texture_id];
+        for idx in m.triangles() {
+            let [a, b, c] = idx.map(|i| m.vertices[i as usize]);
+            let r = egui::Rect::from_two_pos(a.pos, b.pos)
+                .union(egui::Rect::from_pos(c.pos))
+                .intersect(cp.clip_rect)
+                .intersect(bounds);
+            let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+            let area = cross(b.pos - a.pos, c.pos - a.pos);
+            if area.abs() < 0.00001 {
+                continue;
+            }
+            for y in r.top().floor() as u32..r.bottom().ceil() as u32 {
+                for x in r.left().floor() as u32..r.right().ceil() as u32 {
+                    let p = pos2(x as f32, y as f32) + vec2(0.5, 0.5);
+                    let u = cross(b.pos - p, c.pos - p) / area;
+                    let v = cross(c.pos - p, a.pos - p) / area;
+                    let z = 1. - u - v;
+                    if u.min(v).min(z) < -0.00001 {
+                        continue;
+                    }
+                    let uv = a.uv.to_vec2() * u + b.uv.to_vec2() * v + c.uv.to_vec2() * z;
+                    let tx = (uv.x * *w as f32) as usize;
+                    let ty = (uv.y * *h as f32) as usize;
+                    let t = tex[ty.min(h - 1) * w + tx.min(w - 1)];
+                    let channel = |i: usize| {
+                        (a.color[i] as f32 * u + b.color[i] as f32 * v + c.color[i] as f32 * z)
+                            * t[i] as f32
+                            / 255.
+                    };
+                    let pixel = img.get_pixel_mut(x, y);
+                    for i in 0..3 {
+                        pixel[i] = (channel(i) + pixel[i] as f32 * (1. - channel(3) / 255.)) as u8;
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
+#[test]
+#[ignore = "needs cached Mech portraits in HS_BG_TEST_PORTRAITS"]
+fn export_overlay_preview() {
+    let db: crate::hero_stats::Aliases = serde_json::from_slice(
+        &std::fs::read(std::env::var_os("HS_BG_TEST_NAMES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let db = std::sync::Arc::new(db);
+    crate::i18n::catalogue(Some(&db));
+    for language in [
+        crate::i18n::Language::English,
+        crate::i18n::Language::Russian,
+    ] {
+        crate::i18n::set(language);
+        assert_eq!(
+            crate::i18n::name("Deflect-o-Bot"),
+            tr!("Блокобот", "Deflect-o-Bot")
+        );
+        assert_eq!(
+            crate::i18n::card("BG20_HERO_280", ""),
+            tr!("Куртрус Ливень Пепла", "Kurtrus Ashfallen")
+        );
+        draw_preview();
+    }
+}
+fn draw_preview() {
+    let ctx = egui::Context::default();
+    hud::install(&ctx);
+    let ids = [
+        (
+            "BG37_Giant_171",
+            "Timewarped Sanctifier",
+            tr!("Замена", "Substitute"),
+            Accent::Buy,
+        ),
+        (
+            "BG35_883",
+            "Balinda Stonehearth",
+            tr!("В руке", "In hand"),
+            Accent::Synergy,
+        ),
+        (
+            "BG37_182",
+            "Defense Mechanism",
+            tr!("На столе", "On board"),
+            Accent::Buy,
+        ),
+        (
+            "BGS_071",
+            "Deflect-o-Bot",
+            tr!("Лавка №3", "Shop #3"),
+            Accent::Bundle,
+        ),
+        (
+            "BG37_178",
+            "Light Generator",
+            tr!("Ищем", "Looking"),
+            Accent::Fit,
+        ),
+    ];
+    let dir = std::path::PathBuf::from(std::env::var_os("HS_BG_TEST_PORTRAITS").unwrap());
+    let mut art = crate::art::Art::new(Some(dir.clone()));
+    for (id, ..) in ids {
+        assert!(dir.join(format!("card-{id}.jpg")).is_file());
+        art.texture(id);
+    }
+    for _ in 0..100 {
+        art.poll(&ctx);
+        if ids.iter().all(|(id, ..)| art.texture(id).is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let icons = ids
+        .into_iter()
+        .map(|(id, name, status, accent)| Icon {
+            id: Some(id.into()),
+            face: None,
+            name: crate::i18n::card(id, name),
+            status: status.into(),
+            accent,
+            initials: String::new(),
+            effects: vec![],
+            finish: None,
+            bitmap: Some(art.bitmap(id).unwrap()),
+        })
+        .collect();
+    let pinned = MarkerSpec {
+        kind: Kind::Pinned,
+        x: 0,
+        y: 0,
+        width: 660,
+        height: 200,
+        icons,
+        marker: Marker {
+            title: tr!(
+                "2/5  ·  в руке 1  ·  Механизмы — Божественный щит",
+                "2/5  ·  in hand 1  ·  Mechs — Divine Shield"
+            )
+            .into(),
+            detail: String::new(),
+            accent: Accent::Fit,
+        },
+    };
+    let panel = panel_image(&art, &ctx);
+    let mut img = RgbImage::from_pixel(1052, 384, image::Rgb([13, 14, 17]));
+    let mut stamp =
+        |x, y, s: &MarkerSpec| image::imageops::replace(&mut img, &marker_image(s), x, y);
+    stamp(20, 20, &example_odds());
+    stamp(20, 104, &pinned);
+    for (x, w, title, detail, accent) in [
+        (
+            20,
+            148,
+            tr!("КУПИТЬ", "BUY"),
+            tr!("3 зол. · сборка", "3 gold · core"),
+            Accent::Buy,
+        ),
+        (
+            184,
+            172,
+            tr!("СИНЕРГИЯ", "SYNERGY"),
+            tr!("Механизмы", "Mechs"),
+            Accent::Synergy,
+        ),
+        (
+            372,
+            145,
+            tr!("ПАРА", "PAIR"),
+            tr!("До триплета 1", "1 to triple"),
+            Accent::Pair,
+        ),
+        (
+            533,
+            147,
+            tr!("Далее · Т5", "Next · T5"),
+            tr!("Пираты 4", "Pirates 4"),
+            Accent::Fit,
+        ),
+    ] {
+        stamp(
+            x,
+            320,
+            &MarkerSpec {
+                kind: Kind::Standard,
+                x: 0,
+                y: 0,
+                width: w,
+                height: 44,
+                icons: vec![],
+                marker: Marker {
+                    title: title.into(),
+                    detail: detail.into(),
+                    accent,
+                },
+            },
+        );
+    }
+    assert!(panel.height() < 384);
+    image::imageops::replace(&mut img, &panel, 700, i64::from(384 - panel.height()) / 2);
+    save(
+        &img,
+        tr!(
+            "target/overlay-preview.jpg",
+            "target/overlay-preview-en.jpg"
+        ),
+    );
+}

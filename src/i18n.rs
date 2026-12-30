@@ -1,0 +1,253 @@
+//! UI locale. Worker threads use canonical Russian for saved reviews and logs.
+//! Card IDs, matching keys and untrusted player input are never translated here.
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Language {
+    #[default]
+    Russian,
+    English,
+}
+
+thread_local! {
+    static LANGUAGE: Cell<Language> = const { Cell::new(Language::Russian) };
+}
+
+pub(crate) fn set(language: Language) {
+    LANGUAGE.set(language);
+}
+pub(crate) fn current() -> Language {
+    LANGUAGE.get()
+}
+pub(crate) fn english() -> bool {
+    current() == Language::English
+}
+
+macro_rules! tr {
+    ($ru:literal, $en:literal $(,)?) => {
+        if $crate::i18n::english() { $en } else { $ru }
+    };
+}
+use crate::hero_stats::Aliases;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+
+#[derive(Default)]
+struct Index {
+    source: Weak<Aliases>,
+    en: HashMap<String, String>,
+    ru: HashMap<String, String>,
+}
+
+thread_local! {
+    static INDEX: RefCell<Index> = RefCell::default();
+}
+
+// Older matches contain only the printed card name for some actions.
+// Build their reverse index once per catalogue, never per frame.
+pub fn catalogue(source: Option<&Arc<Aliases>>) {
+    INDEX.with_borrow_mut(|index| {
+        let Some(a) = source else {
+            if !index.ru.is_empty() {
+                *index = Index::default();
+            }
+            return;
+        };
+        if index.source.as_ptr() == Arc::as_ptr(a) {
+            return;
+        }
+        *index = Index {
+            source: Arc::downgrade(a),
+            ..Default::default()
+        };
+        let mut add = |id: &str, ru: &str| {
+            if let Some(en) = a.names.get(id) {
+                index.en.insert(ru.to_owned(), en.clone());
+                index.ru.insert(en.clone(), ru.to_owned());
+            }
+        };
+        for (id, ru) in &a.ru_names {
+            add(id, ru);
+        }
+        for (id, face) in &a.ru {
+            add(id, &face.name);
+        }
+    });
+}
+
+pub fn name(value: &str) -> String {
+    if let Some(label) = match value {
+        "карту" => Some(tr!("карту", "a card")),
+        "существо" => Some(tr!("существо", "a minion")),
+        "Неизвестная карта" => Some(tr!("Неизвестная карта", "Unknown card")),
+        "Выбранный герой" => Some(tr!("Выбранный герой", "Selected hero")),
+        _ => None,
+    } {
+        return label.to_owned();
+    }
+    INDEX.with_borrow(|index| {
+        let names = if english() { &index.en } else { &index.ru };
+        names
+            .get(value)
+            .cloned()
+            .unwrap_or_else(|| value.to_owned())
+    })
+}
+
+pub fn card(id: &str, fallback: &str) -> String {
+    INDEX
+        .with_borrow(|index| {
+            index
+                .source
+                .upgrade()?
+                .localized_name(id)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| name(fallback))
+}
+
+pub fn tribe(tribe: &str) -> String {
+    tribe
+        .split(" / ")
+        .map(|t| match t {
+            "" | "Minion" => tr!("Существо", "Minion"),
+            "Tavern Spell" => tr!("Заклинание таверны", "Tavern Spell"),
+            "All" => tr!("Все", "All"),
+            "Pirate" => tr!("Пират", "Pirate"),
+            "Quilboar" => tr!("Свинобраз", "Quilboar"),
+            "Mech" => tr!("Механизм", "Mech"),
+            "Dragon" => tr!("Дракон", "Dragon"),
+            "Murloc" => tr!("Мурлок", "Murloc"),
+            "Beast" => tr!("Зверь", "Beast"),
+            "Elemental" => tr!("Элементаль", "Elemental"),
+            "Demon" => tr!("Демон", "Demon"),
+            "Undead" => tr!("Нежить", "Undead"),
+            "Naga" => tr!("Нага", "Naga"),
+            "Aberration" => tr!("Аберрация", "Aberration"),
+            _ => t,
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+pub fn build_key(title: &str) -> &str {
+    match title {
+        "No direction" => "Без направления",
+        "Multiple builds" => "Несколько сборок",
+        "Menagerie" => "Солянка",
+        _ => crate::tribes::TRIBES
+            .iter()
+            .find_map(|&(key, en)| (title == en || title == key).then(|| crate::hud::tribe_ru(key)))
+            .unwrap_or(title),
+    }
+}
+pub fn build(title: &str) -> String {
+    let key = build_key(title);
+    if !english() {
+        return build_ru(key);
+    }
+    match key {
+        "Несколько сборок" => "Multiple builds",
+        "Без направления" => "No direction",
+        "Солянка" => "Menagerie",
+        _ => crate::tribes::TRIBES
+            .iter()
+            .find_map(|&(id, en)| (crate::hud::tribe_ru(id) == key).then_some(en))
+            .unwrap_or(title),
+    }
+    .to_owned()
+}
+pub fn build_ru(title: &str) -> String {
+    let title = build_key(title);
+    if title == "Eclectic Lightfang" {
+        return "Солянка · Клыки Света".into();
+    }
+    let Some((family, style)) = title.split_once(" - ") else {
+        return title.to_owned();
+    };
+    let style = match style {
+        "Spells/Shop Buff" => "заклинания и усиление лавки",
+        "APM" => "быстрый розыгрыш",
+        "Keywords" | "Keyword" => "ключевые эффекты",
+        "Damage" | "Self Damage" => "урон герою",
+        "APM Undead" => "быстрый розыгрыш",
+        "Deathrattle" => "предсмертные хрипы",
+        "Living Azerite" => "Живой азерит",
+        "Ooze" => "слизь",
+        "Overflow" => "переполнение стола",
+        "Battlecries" => "боевые кличи",
+        "Dragonstorm" => "драконий шторм",
+        "Goldrinn" => "Голдринн",
+        "Moonbeast" => "Лунный зверь",
+        "Nether Drake" => "Дракон Пустоты",
+        "Quilboars - End of Turn" | "End of Turn" => "конец хода",
+        "Squirky Scholar" => "учёный мурлок",
+        "APM Bounties" => "быстрый розыгрыш наград",
+        "APM Evoker" => "Огневой пробудитель",
+        "Divine Shield" => "Божественный щит",
+        "Magnetic" => "магнетизм",
+        _ => return title.to_owned(),
+    };
+    format!("{} · {style}", build_key(family))
+}
+
+// Expand both literals so Rust checks both sets of format arguments.
+macro_rules! tf {
+    ($ru:literal, $en:literal $(, $($args:tt)*)?) => {
+        if $crate::i18n::english() {
+            format!($en $(, $($args)*)?)
+        } else {
+            format!($ru $(, $($args)*)?)
+        }
+    };
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    #[test]
+    fn language_migration_and_roundtrip() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"english_names":true,"font_size":17}"#).unwrap();
+        assert_eq!(settings.language, Language::Russian);
+        settings.language = Language::English;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(!saved.contains("english_names"));
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.language, Language::English);
+        assert_eq!(loaded.font_size, 17);
+    }
+
+    #[test]
+    fn switching_changes_titles_and_effects_but_keeps_custom_labels() {
+        let key = "Mechs - Divine Shield";
+        for language in [Language::Russian, Language::English, Language::Russian] {
+            set(language);
+            assert_eq!(
+                build(key),
+                if english() {
+                    key
+                } else {
+                    "Механизмы · Божественный щит"
+                }
+            );
+            assert_eq!(build("Солянка"), tr!("Солянка", "Menagerie"));
+            assert_eq!(
+                tribe("Mech / Beast"),
+                tr!("Механизм / Зверь", "Mech / Beast")
+            );
+            assert_eq!(
+                crate::planner::State::Hand.label(),
+                tr!("В руке", "In hand")
+            );
+            assert_eq!(build_key("Mechs"), build_key("Механизмы"));
+            assert_eq!(build_key("No direction"), build_key("Без направления"));
+            assert_eq!(build("My deck #1"), "My deck #1");
+        }
+    }
+}
