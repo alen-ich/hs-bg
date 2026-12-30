@@ -75,8 +75,12 @@ pub(crate) fn refresh_for_patch<T>(
 }
 
 pub(crate) fn agent() -> Agent {
+    agent_with_timeout(Duration::from_secs(10))
+}
+
+pub(crate) fn agent_with_timeout(timeout: Duration) -> Agent {
     Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .https_only(true)
         .tls_config(
             TlsConfig::builder()
