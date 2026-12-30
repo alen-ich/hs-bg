@@ -48,6 +48,10 @@ impl Progress {
             .filter(|p| matches!(p.state, State::Board | State::Substitute))
             .count()
     }
+    pub fn complete(&self) -> bool {
+        !self.pieces.is_empty() && self.count() == self.pieces.len()
+    }
+
     pub fn summary(&self) -> String {
         let hand = self
             .pieces
@@ -67,12 +71,28 @@ impl Progress {
         )
     }
     pub fn target(&self) -> String {
-        if let Some((name, slot)) = self.pieces.iter().find_map(|p| match p.state {
-            State::Shop(slot) => Some((&p.name, slot)),
-            _ => None,
-        }) {
-            let name = crate::i18n::name(name);
-            tf!("В магазине №{slot}  ·  {name}", "Shop #{slot}  ·  {name}")
+        if self.pieces.is_empty() {
+            return tr!("Нет данных об основе", "Core unavailable").into();
+        }
+        let mut offers: Vec<_> = self
+            .pieces
+            .iter()
+            .filter_map(|p| match p.state {
+                State::Shop(slot) => Some((slot, &p.name)),
+                _ => None,
+            })
+            .collect();
+        if !offers.is_empty() {
+            offers.sort_by_key(|(slot, _)| *slot);
+            let cards = offers
+                .into_iter()
+                .map(|(slot, name)| {
+                    let name = crate::i18n::name(name);
+                    tf!("№{slot} · {name}", "#{slot} · {name}")
+                })
+                .collect::<Vec<_>>()
+                .join("   /   ");
+            tf!("В магазине {cards}", "Shop {cards}")
         } else if let Some(p) = self.pieces.iter().find(|p| p.state == State::Missing) {
             tf!(
                 "Ищем  ·  {}",
@@ -1241,6 +1261,37 @@ mod tests {
         assert!(checks > 0);
         println!("Verified pinned Mechs on {checks} decisions");
     }
+    #[test]
+    fn pinned_shop_targets_follow_slot_order_and_do_not_count_as_played() {
+        let mut p = Progress {
+            title: "Test".into(),
+            pieces: vec![],
+        };
+        assert!(!p.complete());
+        assert!(!p.target().contains("собрана"));
+        for (name, state) in [
+            ("AA", State::Shop(4)),
+            ("BB", State::Shop(1)),
+            ("CC", State::Hand),
+        ] {
+            p.pieces.push(Piece {
+                name: name.into(),
+                id: None,
+                state,
+            });
+        }
+        assert_eq!(p.count(), 0);
+        let target = p.target();
+        assert!(target.find("№1").unwrap() < target.find("№4").unwrap());
+        assert!(target.contains("AA") && target.contains("BB") && !target.contains("CC"));
+        for piece in &mut p.pieces {
+            piece.state = State::Board;
+        }
+        p.pieces[0].state = State::Substitute;
+        assert!(p.complete());
+        assert!(p.target().contains("заменой"));
+    }
+
     #[test]
     fn progress_counts_distinct_board_cards_and_marks_shop_separately() {
         let mut s = snapshot();

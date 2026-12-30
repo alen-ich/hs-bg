@@ -27,6 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod context;
+use context::Phase;
+
 const MAIN_TITLE: &str = "HS BG Companion";
 const WIDTH: f32 = 310.0;
 const PAGE_SIZE: usize = 6;
@@ -65,6 +68,7 @@ pub(crate) fn hud_help() -> String {
 }
 #[derive(Default)]
 struct HudPages {
+    last_phase: Option<(u64, Phase)>,
     tab: Tab,
     meta_page: usize,
     rows_per_page: Option<usize>,
@@ -272,7 +276,7 @@ fn layout_sliders(ui: &mut egui::Ui, layout: &mut RowLayout) {
             .fixed_decimals(3),
     );
     ui.add(
-        egui::Slider::new(&mut layout.step_h, 0.065..=0.32)
+        egui::Slider::new(&mut layout.step_h, 0.065..=0.42)
             .text(tr!("Шаг", "Spacing"))
             .fixed_decimals(3),
     );
@@ -405,6 +409,7 @@ impl Overlay {
                 self.settings.hud_scale = 100;
                 self.settings.font_size = 15;
                 self.settings.shop_layout = RowLayout::default();
+                self.settings.discover_layout = RowLayout::discover_default();
                 self.settings.timewarp_layout = RowLayout::timewarp_default();
             } else if e.id == self.hotkeys.main.id() {
                 let focused = ctx.input(|i| {
@@ -553,7 +558,11 @@ impl Overlay {
             .unwrap_or_default()
     }
     fn draw_hero_stats(&self, ui: &mut egui::Ui, compact: bool) {
-        ui.heading(tr!("Выбор героя", "Hero selection"));
+        let auto = compact && self.settings.contextual_hud && self.hud.tab == Tab::Match;
+        if !auto {
+            ui.heading(tr!("Выбор героя", "Hero selection"));
+        }
+        let plates = self.hero_plates && (!self.settings.contextual_hud || auto);
         let pick = &self.log.game.pick;
         let best = self.best_slot();
         if self.stats.patch_unverified() {
@@ -590,7 +599,7 @@ impl Overlay {
             };
             let label = crate::i18n::card(&s.hero_id, hud::hero_name(s, crate::i18n::english()));
             let best = best == Some(slot);
-            if !compact || !self.hero_plates || best {
+            if !compact || !plates || best {
                 ui.separator();
                 let title = format!(
                     "{slot}. {label}{}",
@@ -615,7 +624,7 @@ impl Overlay {
                         hud::line(ui, title, col);
                     });
                 }
-                if !compact || !self.hero_plates {
+                if !compact || !plates {
                     ui.label(tf!(
                         "{}  ·  {}  ·  Топ-4 {}  ·  Топ-1 {}",
                         "{}  ·  {}  ·  Top 4 {}  ·  1st {}",
@@ -1193,11 +1202,10 @@ impl Overlay {
         }
         if let Some(p) = &self.plan.pinned {
             ui.separator();
-            hud::line(ui, p.summary(), GOLD);
+            hud::build_progress(ui, p);
             if !compact {
                 crate::companion::progress(ui, &self.art, p);
             }
-            hud::small(ui, p.target());
         }
         if let Some((_, _, _, start)) = &self.search_start {
             hud::small(ui, self.log.game.recruit.spending.since(*start));
@@ -2360,7 +2368,7 @@ impl Overlay {
                 .sum();
             let left = shop
                 .chronum
-                .map(|n| tf!("  →  останется {}", "  →  {} left", n - cost))
+                .map(|n| tf!("  ·  останется {}", "  ·  {} left", n - cost))
                 .unwrap_or_default();
             ui.colored_label(
                 GREEN,
@@ -2491,6 +2499,16 @@ impl Overlay {
             return;
         }
         let game = &self.log.game;
+        if self.settings.contextual_hud
+            && self.usable()
+            && matches!(
+                Phase::current(game),
+                Some(Phase::Heroes | Phase::Combat | Phase::Result)
+            )
+        {
+            self.draw_match(ui, true);
+            return;
+        }
         if !self.usable() || game.pick.visible() || game.hud_result().is_some() {
             hud::small(
                 ui,
@@ -2593,13 +2611,17 @@ impl Overlay {
                 tr!("Какой ход ты выберешь?", "What would you do?"),
                 GOLD,
             );
-            hud::small(
-                ui,
-                tr!(
-                    "3 План · открыть подсказку для этого выбора",
-                    "3 Plan · show advice for this choice"
-                ),
-            );
+            if compact && self.settings.contextual_hud {
+                hud::phase_keys(ui, &[("3", tr!("Показать совет", "Reveal advice"))]);
+            } else {
+                hud::small(
+                    ui,
+                    tr!(
+                        "3 План · открыть подсказку для этого выбора",
+                        "3 Plan · show advice for this choice"
+                    ),
+                );
+            }
             return;
         }
         if !compact {
@@ -2610,15 +2632,7 @@ impl Overlay {
             if offers.is_empty() {
                 hud::small(ui, tr!("Ожидаем варианты…", "Waiting for options…"));
             }
-            let pick = context.and_then(|s| {
-                crate::purchase::discover(
-                    offers,
-                    s,
-                    &self.plan.focus,
-                    self.minion_meta.current(),
-                    self.hero_context().as_ref(),
-                )
-            });
+            let pick = context.and_then(|s| self.discover_pick(offers, s));
             if let Some((card, reason)) = &pick {
                 ui.colored_label(
                     GREEN,
@@ -2757,6 +2771,53 @@ impl Overlay {
             }
         }
     }
+    fn discover_pick<'a>(
+        &self,
+        offers: &'a [RecruitCard],
+        snapshot: &RecruitSnapshot,
+    ) -> Option<(&'a RecruitCard, String)> {
+        crate::purchase::discover(
+            offers,
+            snapshot,
+            &self.plan.focus,
+            self.minion_meta.current(),
+            self.hero_context().as_ref(),
+        )
+    }
+
+    fn discover_markers(
+        &self,
+        game: Rect,
+        offers: &[RecruitCard],
+        context: Option<&RecruitSnapshot>,
+    ) -> Vec<(Rect, Marker)> {
+        if !self.settings.discover_labels || !(2..=4).contains(&offers.len()) {
+            return vec![];
+        }
+        let Some(snapshot) = context else {
+            return vec![];
+        };
+        let Some(rects) = self.settings.discover_layout.placements(game, offers) else {
+            return vec![];
+        };
+        let Some((best, _)) = self.discover_pick(offers, snapshot) else {
+            return vec![];
+        };
+        let hero = self.hero_context();
+        offers
+            .iter()
+            .zip(rects)
+            .filter_map(|(card, rect)| {
+                let fit = offer_fit(card, snapshot, hero.as_ref(), &self.plan.focus);
+                let mut marker = hud::discover_tag(fit, card.slot == best.slot, card.slot)?;
+                if rect.height() < 36. {
+                    marker.detail.clear();
+                }
+                Some((rect, marker))
+            })
+            .collect()
+    }
+
     fn shop_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
         let mut regions = Vec::new();
         let hero = self.hero_context();
@@ -2869,42 +2930,41 @@ impl Overlay {
                         {
                             continue;
                         }
-                        let mut r = rect;
-                        if marker.detail.is_empty() {
-                            let height = (rect.height() * 0.7).max(22.);
-                            r.min.y = r.max.y - height;
-                            r = Rect::from_center_size(
-                                r.center(),
-                                Vec2::new(r.width().min(106.), height),
-                            );
-                        }
+                        // Single line in the narrow gap between buttons and tier stars.
+                        let mut marker = marker;
+                        marker.detail.clear();
+                        let height = rect
+                            .height()
+                            .min((crate::spatial::field_height(game) * 0.02).clamp(20., 32.));
+                        let r = Rect::from_center_size(
+                            rect.center(),
+                            Vec2::new(rect.width().min(126.), height),
+                        );
                         regions.push((r, marker));
                     }
                 }
                 if self.settings.show_purchase && !self.minimal() {
                     let action = match &hint {
                         PurchaseHint::Upgrade { tier, cost, .. } => Some((
-                            0.412,
-                            0.102,
+                            -0.158,
                             tf!("УРОВЕНЬ {tier}", "TIER {tier}"),
                             tf!("{cost} зол.", "{cost} gold"),
                         )),
                         PurchaseHint::Roll { cost, .. } => Some((
-                            0.586,
-                            0.102,
+                            0.155,
                             tr!("РОЛЛ", "REFRESH").into(),
                             tf!("{cost} зол.", "{cost} gold"),
                         )),
                         // Hero power positions vary between heroes and multiple-power states.
                         _ => None,
                     };
-                    if let Some((x, y, title, detail)) = action {
+                    if let Some((x, title, detail)) = action {
                         let rect = Rect::from_center_size(
                             Pos2::new(
-                                game.left() + game.width() * x,
-                                game.top() + game.height() * y,
+                                game.center().x + x * crate::spatial::field_height(game),
+                                game.center().y - 0.463 * crate::spatial::field_height(game),
                             ),
-                            Vec2::new(120., 38.),
+                            Vec2::new(120., 36.),
                         );
                         if game.contains_rect(rect) {
                             regions.push((
@@ -2975,6 +3035,24 @@ impl Overlay {
         }
         regions
     }
+    fn inline_combat(&self, ui: &mut egui::Ui) {
+        if self.inline_odds
+            && let Some(b) = self.last_odds
+        {
+            let detail = if b.partial {
+                tr!(
+                    " · ≈ часть эффектов неизвестна",
+                    " · ≈ some effects unknown"
+                )
+            } else {
+                ""
+            };
+            hud::small(ui, tf!("Бой {}{detail}", "Combat {}{detail}", b.turn));
+            hud::odds(ui, b.values);
+            hud::small(ui, b.impact[0].label(tr!("Врагу", "To them"), false));
+            hud::small(ui, b.impact[1].label(tr!("Нам", "To us"), false));
+        }
+    }
     fn draw_panel(&mut self, ctx: &egui::Context, pos: Pos2, scale: f32, width: f32) -> Rect {
         egui::Area::new(egui::Id::new("hud"))
             .fixed_pos(pos)
@@ -2984,13 +3062,30 @@ impl Overlay {
                 hud::panel(ui, self.settings.opacity, |ui| {
                     ui.set_width(width);
                     hud::style(ui, &self.settings, scale);
-                    if let Some(next) = hud::tabs(
-                        ui,
-                        Tab::ALL.map(Tab::key),
-                        self.hud.tab.key().0,
-                        self.editing,
-                        scale,
-                    ) {
+                    if !self.editing
+                        && self.settings.contextual_hud
+                        && self.hud.tab == Tab::Match
+                        && self.usable()
+                        && let Some(phase) = Phase::current(&self.log.game)
+                    {
+                        self.draw_context(ui, phase);
+                        return;
+                    }
+                    let mut tabs = Tab::ALL.map(Tab::key);
+                    if self.settings.contextual_hud
+                        && !self.editing
+                        && matches!(
+                            Phase::current(&self.log.game),
+                            Some(
+                                Phase::Heroes | Phase::Combat | Phase::Discover(_) | Phase::Result
+                            )
+                        )
+                    {
+                        tabs[2].1 = tr!("Обзор", "Details");
+                    }
+                    if let Some(next) =
+                        hud::tabs(ui, tabs, self.hud.tab.key().0, self.editing, scale)
+                    {
                         self.hud.select(Tab::ALL[next], self.build_count());
                         if self.hud.tab == Tab::Action {
                             self.practice.revealed = true;
@@ -3074,7 +3169,15 @@ impl Overlay {
                             egui::Slider::new(&mut self.settings.font_size, 13..=19)
                                 .text(tr!("Шрифт", "Font")),
                         );
-                        layout_sliders(ui, &mut self.settings.shop_layout);
+                        if self.log.game.recruit.hud_choices().is_some() {
+                            ui.checkbox(
+                                &mut self.settings.discover_labels,
+                                tr!("Советы под картами раскопки", "Discover tips under cards"),
+                            );
+                            layout_sliders(ui, &mut self.settings.discover_layout);
+                        } else {
+                            layout_sliders(ui, &mut self.settings.shop_layout);
+                        }
                         ui.checkbox(
                             &mut self.settings.timewarp_markers,
                             tr!(
@@ -3093,22 +3196,7 @@ impl Overlay {
                         }
                         return;
                     }
-                    if self.inline_odds
-                        && let Some(b) = self.last_odds
-                    {
-                        let detail = if b.partial {
-                            tr!(
-                                " · ≈ часть эффектов неизвестна",
-                                " · ≈ some effects unknown"
-                            )
-                        } else {
-                            ""
-                        };
-                        hud::small(ui, tf!("Бой {}{detail}", "Combat {}{detail}", b.turn));
-                        hud::odds(ui, b.values);
-                        hud::small(ui, b.impact[0].label(tr!("Врагу", "To them"), false));
-                        hud::small(ui, b.impact[1].label(tr!("Нам", "To us"), false));
-                    }
+                    self.inline_combat(ui);
                     match self.hud.tab {
                         Tab::Meta => self.hud_meta(ui),
                         Tab::Sales => self.draw_sales(ui),
@@ -3225,6 +3313,7 @@ impl Overlay {
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::Russian, "Русский");
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::English, "English");
             });
+            ui.checkbox(&mut cfg.contextual_hud, tr!("Контекстный HUD · возвращаться к матчу при смене этапа", "Contextual HUD · return to Match when the phase changes"));
             ui.checkbox(&mut cfg.practice,tr!("Самопроверка · скрывать совет до нажатия 3", "Practice · hide tips until you press 3"));
             use crate::settings::Help;
             ui.horizontal_wrapped(|ui|{
@@ -3291,6 +3380,21 @@ impl Overlay {
             {
                 cfg.shop_layout = RowLayout::default();
             }
+            ui.separator();
+            ui.checkbox(
+                &mut cfg.discover_labels,
+                tr!("Советы под картами раскопки", "Discover tips under cards"),
+            );
+            if cfg.discover_labels {
+                layout_sliders(ui, &mut cfg.discover_layout);
+                if ui
+                    .button(tr!("Сбросить метки раскопки", "Reset Discover positions"))
+                    .clicked()
+                {
+                    cfg.discover_layout = RowLayout::discover_default();
+                }
+            }
+            ui.separator();
             ui.checkbox(
                 &mut cfg.timewarp_markers,
                 tr!(
@@ -3534,6 +3638,13 @@ impl eframe::App for Overlay {
             .sync(self.match_id, self.usable() && (pick || match_active));
         self.track_search();
         self.update_practice();
+        if self.usable() && !self.editing {
+            self.hud.follow(
+                self.settings.contextual_hud,
+                self.log.game.id,
+                Phase::current(&self.log.game),
+            );
+        }
         if let Some(tab) = requested {
             self.hud.select(tab, self.build_count());
             if tab == Tab::Action {
@@ -3614,6 +3725,7 @@ impl eframe::App for Overlay {
         let show_bar = self.settings.show_odds
             && self.usable()
             && !pick
+            && matches!(self.log.game.hud_view(), Some(RecruitView::Combat(_)))
             && (match_active || show_result)
             && self.last_odds.is_some();
         self.inline_odds &= show_bar;
@@ -3621,6 +3733,14 @@ impl eframe::App for Overlay {
         let painted_inline = self.inline_odds;
         self.hovered = None;
         let mut marker_specs = Vec::new();
+        let phase = Phase::current(&self.log.game);
+        let adaptive = !self.editing && (pick || match_active || show_result || phase.is_some());
+        let auto =
+            adaptive && self.usable() && self.settings.contextual_hud && self.hud.tab == Tab::Match;
+        let quiet_combat = auto && matches!(phase, Some(Phase::Combat));
+        let mut collapsed = false;
+        let mut summary = None;
+        let mut inspecting = false;
         let bounds = visible
             .filter(|_| {
                 self.editing
@@ -3634,10 +3754,10 @@ impl eframe::App for Overlay {
                 let scale = ctx.pixels_per_point();
                 let [w, h] = b.size();
                 let [x, y] = b.origin();
-                let game =
-                    Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32 / scale, h as f32 / scale));
+                // Native labels and cursor coordinates use client pixels. Applying the
+                // desktop scale twice makes their minimum height obscure the cards.
+                let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
                 if !self.hidden()
-                    && self.settings.hover_details
                     && self.usable()
                     && !self.editing
                     && self.log.game.recruit.spatial_shop_ready()
@@ -3645,19 +3765,23 @@ impl eframe::App for Overlay {
                     && let Some(rects) = self.settings.shop_layout.placements(game, &s.shop)
                     && let Some([cx, cy]) = screen_cursor()
                 {
-                    let cursor = Pos2::new((cx - x) as f32 / scale, (cy - y) as f32 / scale);
-                    self.hovered = s.shop.iter().zip(rects).find_map(|(c, rect)| {
-                        let area = Rect::from_min_max(
-                            rect.min,
-                            rect.max + Vec2::new(0., game.height() * 0.135),
-                        );
-                        area.contains(cursor).then_some(c.entity_id)
+                    let cursor = Pos2::new((cx - x) as f32, (cy - y) as f32);
+                    let hit = s.shop.iter().zip(rects).find_map(|(c, rect)| {
+                        crate::spatial::shop_hover(game, rect, cursor).then_some(c.entity_id)
                     });
+                    inspecting = hit.is_some();
+                    if self.settings.hover_details {
+                        self.hovered = hit;
+                    }
                 }
                 if self.usable() {
                     let regions = if pick {
                         self.hero_markers(game)
-                    } else if !self.hidden() && self.settings.spatial_labels {
+                    } else if self.hidden() {
+                        vec![]
+                    } else if let Some((offers, context)) = self.log.game.recruit.hud_choices() {
+                        self.discover_markers(game, offers, context)
+                    } else if self.settings.spatial_labels && !inspecting {
                         self.shop_markers(game)
                     } else {
                         vec![]
@@ -3665,8 +3789,7 @@ impl eframe::App for Overlay {
                     marker_specs = regions
                         .into_iter()
                         .filter_map(|(rect, marker)| {
-                            let [left, top, right, bottom] =
-                                pixel_region(rect, game, scale, [w, h])?;
+                            let [left, top, right, bottom] = pixel_region(rect, game, 1., [w, h])?;
                             let (width, height) = (right - left, bottom - top);
                             let spec = MarkerSpec {
                                 kind: crate::native_markers::Kind::Standard,
@@ -3681,10 +3804,48 @@ impl eframe::App for Overlay {
                         })
                         .collect();
                 }
-                let max_scale = ((w as f32 / 2.).min(640.) / scale - 22.) / WIDTH;
+                // The egui panel uses logical points.
+                let game = Rect::from_min_size(Pos2::ZERO, game.size() / scale);
+                let gutter = crate::spatial::gutter(
+                    game,
+                    self.settings.dock_right,
+                    if auto { 190. } else { 148. },
+                );
+                let has_pick = marker_specs.iter().any(|m| m.marker.accent == Accent::Buy);
+                let redundant = match phase {
+                    Some(Phase::Heroes) => {
+                        !marker_specs.is_empty()
+                            && marker_specs.len() == self.log.game.pick.offers.len()
+                    }
+                    Some(Phase::Discover(_)) => has_pick,
+                    Some(Phase::Combat) => show_bar && !self.inline_odds && !self.odds_failed,
+                    _ => false,
+                };
+                // Keep the native hint windows alive even with the egui surface hidden.
+                if (auto && redundant) || (adaptive && gutter.is_none()) {
+                    collapsed = true;
+                    if gutter.is_none() && !(auto && redundant) && (!show_bar || self.odds_failed) {
+                        let height = ((h as f32 * 0.066) as i32).clamp(20, 46);
+                        if height + 4 < h / 12 && w >= 360 {
+                            summary = Some(MarkerSpec {
+                                kind: crate::native_markers::Kind::Standard,
+                                x: x + (w - 350) / 2,
+                                y: y + 3,
+                                width: 350,
+                                height,
+                                marker: self.compact_hint(phase.filter(|_| self.usable())),
+                                icons: vec![],
+                            });
+                        }
+                    }
+                    return b.fit_panel([0, 0], [1, 1]);
+                }
+                let rail = gutter.filter(|_| adaptive);
+                let limit = rail.map_or(w as f32 / 2., |r| r.width() * scale);
+                let max_scale = (limit.min(w as f32 / 2.).min(640.) / scale - 22.) / WIDTH;
                 let ui_scale = (self.settings.hud_scale as f32 / 100.)
                     .min(max_scale)
-                    .max(0.65);
+                    .max(if adaptive { 0.8 } else { 0.65 });
                 let available = b.fit_hud([0, 0], [w, h]).size()[1] as f32 / scale;
                 self.hud
                     .fit(available, self.settings.font_size as f32 * ui_scale);
@@ -3697,11 +3858,29 @@ impl eframe::App for Overlay {
                 );
                 let offset = Vec2::from(self.settings.panel_offset) * scale;
                 let size = panel.size() * scale;
-                let bounds = b.place_hud(
-                    [offset.x.round() as i32, offset.y.round() as i32],
-                    [size.x.ceil() as i32, size.y.ceil() as i32],
-                    self.settings.dock_right,
-                );
+                let bounds = if let Some(rail) = rail {
+                    let left = (rail.left() * scale).ceil() as i32;
+                    let right = (rail.right() * scale).floor() as i32;
+                    let width = (size.x.ceil() as i32).min(right - left);
+                    let preferred = if rail.center().x > game.center().x {
+                        w - width - offset.x.round() as i32
+                    } else {
+                        offset.x.round() as i32
+                    };
+                    b.fit_hud(
+                        [
+                            preferred.clamp(left, right - width),
+                            offset.y.round() as i32,
+                        ],
+                        [width, size.y.ceil() as i32],
+                    )
+                } else {
+                    b.place_hud(
+                        [offset.x.round() as i32, offset.y.round() as i32],
+                        [size.x.ceil() as i32, size.y.ceil() as i32],
+                        self.settings.dock_right,
+                    )
+                };
                 let [px, py] = bounds.origin();
                 let [pw, ph] = bounds.size();
                 marker_specs.retain(|m| {
@@ -3717,7 +3896,19 @@ impl eframe::App for Overlay {
         if pick && !self.hero_plates {
             marker_specs.clear();
         }
-        if let Err(e) = self.window.sync(bounds, !self.editing) {
+        if let Some(summary) = summary {
+            marker_specs.retain(|m| {
+                m.y >= summary.y + summary.height
+                    || m.y + m.height <= summary.y
+                    || m.x >= summary.x + summary.width
+                    || m.x + m.width <= summary.x
+            });
+            marker_specs.push(summary);
+        }
+        if let Err(e) = self
+            .window
+            .sync(bounds.filter(|_| !collapsed), !self.editing)
+        {
             eprintln!("Overlay positioning failed: {e}");
             self.native_markers.hide();
             self.widgets.hide();
@@ -3754,6 +3945,7 @@ impl eframe::App for Overlay {
                     crate::widgets::opponent_strip(&self.art, preview, |c| self.name(c))
                 });
             let enemy = if show_opponents
+                && !quiet_combat
                 && matches!(self.log.game.hud_view(), Some(RecruitView::Combat(_)))
             {
                 recruit
@@ -3766,7 +3958,7 @@ impl eframe::App for Overlay {
                 .settings
                 .widgets
                 .for_help((self.minimal() || self.hidden()) && !preview);
-            if self.hidden() && !preview {
+            if (self.hidden() || inspecting || quiet_combat) && !preview {
                 effective.hide_plan();
             }
             let mut specs = crate::widgets::Scene {
@@ -3778,6 +3970,7 @@ impl eframe::App for Overlay {
             }
             .place(game, panel, &marker_specs, cursor, opponent);
             if !preview
+                && !inspecting
                 && self.settings.spatial_labels
                 && recruit.spatial_shop_ready()
                 && let Some(tip) = &self.plan.position
@@ -3785,8 +3978,11 @@ impl eframe::App for Overlay {
             {
                 crate::widgets::order_widget(game, panel, &marker_specs, &mut specs, tip);
             }
-            if show_opponents && !preview && self.settings.portrait_labels {
+            if show_opponents && !quiet_combat && !preview && self.settings.portrait_labels {
                 crate::widgets::portrait_labels(game, panel, recruit, &marker_specs, &mut specs);
+            }
+            if !preview && (pick || matches!(phase, Some(Phase::Discover(_) | Phase::Result))) {
+                specs.clear();
             }
             specs
         } else {
@@ -3813,6 +4009,8 @@ impl eframe::App for Overlay {
                 self.marker_error = Some(e.to_string());
                 if pick {
                     self.settings.hero_labels = false;
+                } else if self.log.game.recruit.hud_choices().is_some() {
+                    self.settings.discover_labels = false;
                 } else {
                     self.settings.spatial_labels = false;
                 }

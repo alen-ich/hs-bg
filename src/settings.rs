@@ -20,6 +20,7 @@ pub(crate) struct Settings {
     pub help: Help,
     pub show_odds: bool,
     pub practice: bool,
+    pub contextual_hud: bool,
     pub templates: Vec<crate::library::Template>,
     pub(crate) profile: usize,
     pub(crate) layouts: [Option<Profile>; 3],
@@ -32,6 +33,8 @@ pub(crate) struct Settings {
     pub(crate) font_size: u8,
     pub(crate) hud_scale: u8,
     pub(crate) hero_labels: bool,
+    pub(crate) discover_labels: bool,
+    pub(crate) discover_layout: RowLayout,
     pub(crate) language: crate::i18n::Language,
     pub(crate) hover_details: bool,
     pub(crate) opacity: u8,
@@ -55,6 +58,7 @@ impl Default for Settings {
             help: Help::default(),
             show_odds: true,
             practice: false,
+            contextual_hud: true,
             templates: vec![],
             strategy: true,
             detailed_combat: true,
@@ -67,6 +71,8 @@ impl Default for Settings {
             font_size: 15,
             hud_scale: 100,
             hero_labels: true,
+            discover_labels: true,
+            discover_layout: RowLayout::discover_default(),
             language: Default::default(),
             hover_details: true,
             opacity: 90,
@@ -101,6 +107,8 @@ pub(crate) struct Profile {
     strategy: bool,
     detailed_combat: bool,
     shop_layout: RowLayout,
+    #[serde(default = "RowLayout::discover_default")]
+    discover_layout: RowLayout,
     timewarp_layout: RowLayout,
     timewarp_markers: bool,
 }
@@ -120,6 +128,7 @@ impl Profile {
             strategy: s.strategy,
             detailed_combat: s.detailed_combat,
             shop_layout: s.shop_layout,
+            discover_layout: s.discover_layout,
             timewarp_layout: s.timewarp_layout,
             timewarp_markers: s.timewarp_markers,
         }
@@ -138,6 +147,7 @@ impl Profile {
         s.strategy = self.strategy;
         s.detailed_combat = self.detailed_combat;
         s.shop_layout = self.shop_layout;
+        s.discover_layout = self.discover_layout;
         s.timewarp_layout = self.timewarp_layout;
         s.timewarp_markers = self.timewarp_markers;
     }
@@ -243,6 +253,27 @@ impl Settings {
         self.font_size = self.font_size.clamp(13, 19);
         self.hud_scale = self.hud_scale.clamp(85, 130);
         self.opacity = self.opacity.clamp(20, 95);
+        // Migrate the previous uncalibrated default only. Keep custom profiles.
+        if self.discover_layout
+            == (RowLayout {
+                center_x: 0.5,
+                label_y: 0.705,
+                step_h: 0.245,
+            })
+        {
+            self.discover_layout = RowLayout::discover_default();
+        }
+        self.discover_layout = self
+            .discover_layout
+            .normalized(RowLayout::discover_default());
+        if self.shop_layout
+            == (RowLayout {
+                label_y: 0.263,
+                ..RowLayout::default()
+            })
+        {
+            self.shop_layout = RowLayout::default();
+        }
         self.shop_layout = self.shop_layout.normalized(RowLayout::default());
         self.timewarp_layout = self
             .timewarp_layout
@@ -273,6 +304,19 @@ impl Settings {
 mod tests {
     use super::*;
 
+    #[test]
+    fn old_default_positions_are_migrated_without_overwriting_calibration() {
+        let mut settings = Settings::default();
+        settings.discover_layout.label_y = 0.705;
+        settings.discover_layout.step_h = 0.245;
+        settings.shop_layout.label_y = 0.263;
+        settings.normalize();
+        assert_eq!(settings.discover_layout, RowLayout::discover_default());
+        assert_eq!(settings.shop_layout, RowLayout::default());
+        settings.discover_layout.label_y = 0.777;
+        settings.normalize();
+        assert_eq!(settings.discover_layout.label_y, 0.777);
+    }
     #[test]
     fn settings_defaults_and_clamps_invalid_values() {
         let settings: Settings =
@@ -329,17 +373,22 @@ mod tests {
         .normalized();
         s.switch(1);
         assert!(!s.detailed_combat);
+        assert!(s.discover_labels);
+        assert!(s.contextual_hud);
+        s.discover_layout.label_y = 0.73;
         s.panel_offset = [6., 5.];
         s.switch(2);
         assert!(s.detailed_combat);
         s.switch(0);
         assert_eq!(s.panel_offset, [43., 72.]);
+        assert_eq!(s.discover_layout, RowLayout::discover_default());
         assert_eq!(s.opacity, 65);
         assert!(!s.auto_ocr);
         let mut restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
         restored.switch(1);
         assert_eq!(restored.panel_offset, [6., 5.]);
+        assert_eq!(restored.discover_layout.label_y, 0.73);
         assert_eq!(restored.hud_scale, 90);
     }
 }

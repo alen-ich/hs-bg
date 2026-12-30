@@ -77,7 +77,7 @@ pub(super) fn wash(p: &Painter, r: Rect, left: Color32, right: Color32) {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Glyph {
+pub(crate) enum Glyph {
     Swords,
     Cards,
     Route,

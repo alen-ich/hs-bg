@@ -302,7 +302,7 @@ fn icon(art: &Art, name: &str, id: Option<&str>, accent: Accent) -> Icon {
 fn piece_color(state: State) -> Accent {
     match state {
         State::Board | State::Substitute => Accent::Buy,
-        State::Hand => Accent::Synergy,
+        State::Hand => Accent::Pair,
         State::Shop(_) => Accent::Bundle,
         State::Missing => Accent::Fit,
     }
@@ -312,7 +312,7 @@ fn pin_size([w, h]: [i32; 2], count: usize) -> [i32; 2] {
     let side = ((width - 14) / count.max(1) as i32 - 8)
         .min(h / 11)
         .clamp(54, 98);
-    [width, side + 103]
+    [width, side + 109]
 }
 
 fn zoom_at(
@@ -413,7 +413,7 @@ fn move_labels(
     let x = |slot: u32| center.x + (slot as f32 - (tip.count + 1) as f32 * 0.5) * pitch;
     let gap = x(tip.to) + if left { -pitch / 2. } else { pitch / 2. };
     let height = (field * 0.028).clamp(22., 32.).round() as i32;
-    let y = (center.y - field * 0.05).round() as i32 - height / 2;
+    let y = (center.y - field * 0.041).round() as i32 - height / 2;
     let label = |cx: f32, width: i32, title: String, accent: Accent| MarkerSpec {
         kind: Kind::Standard,
         x: cx.round() as i32 - width / 2,
@@ -542,6 +542,9 @@ pub(crate) fn portrait_labels(
             .map(|x| Rect::from_min_size(Pos2::new(x.round(), y), vec2(width, height)))
             .find(|r| {
                 area.contains_rect(*r)
+                    && !crate::spatial::protected(area)
+                        .iter()
+                        .any(|zone| zone.intersects(*r))
                     && !r.intersects(rect(panel.origin(), panel.size()))
                     && !labels.iter().chain(specs.iter()).any(|m| {
                         r.expand(2.)
@@ -672,6 +675,10 @@ impl Scene<'_> {
         let panel_rect = rect(panel.origin(), panel.size());
         let tray_rect = rect(tray.origin(), tray.size());
         let mut blocked = vec![panel_rect, tray_rect];
+        if !self.preview {
+            blocked.extend(crate::spatial::protected(area));
+        }
+        let required_count = blocked.len();
         let bounds = |m: &MarkerSpec| rect([m.x, m.y], [m.width, m.height]);
         let odds = |m: &&MarkerSpec| matches!(m.kind, Kind::Odds { .. });
         blocked.extend(labels.iter().filter(odds).map(bounds));
@@ -696,7 +703,21 @@ impl Scene<'_> {
                     if strip.1.is_empty() {
                         return None;
                     }
-                    opponent_popup(area, &[panel_rect, tray_rect, cursor], strip)
+                    let mut safe = blocked[..required_count].to_vec();
+                    safe.push(cursor);
+                    opponent_popup(area, &safe, strip.clone()).or_else(|| {
+                        let slot =
+                            free_position(area, &blocked, [0.5, 0.], [w.clamp(210, 344), 76])?;
+                        Some(MarkerSpec {
+                            kind: Kind::Standard,
+                            marker: strip.0,
+                            icons: strip.1,
+                            x: slot.left() as i32,
+                            y: slot.top() as i32,
+                            width: slot.width() as i32,
+                            height: 76,
+                        })
+                    })
                 });
             blocked.pop();
             popup
@@ -711,7 +732,10 @@ impl Scene<'_> {
             };
             let (kind, [width, height]) = if i == 0 {
                 (
-                    Kind::Pinned,
+                    Kind::Pinned {
+                        filled: self.plan.pinned.as_ref().map_or(0, |p| p.count()),
+                        total: self.plan.pinned.as_ref().map_or(0, |p| p.pieces.len()),
+                    },
                     pin_size([w, h], if icons.is_empty() { 5 } else { icons.len() }),
                 )
             } else {
@@ -722,17 +746,34 @@ impl Scene<'_> {
                 )
             };
             let width = (width * i32::from(self.layout.widths[i]) / 100).min(w * 65 / 100);
-            let Some(slot) = free_position(area, &blocked, anchor, [width, height]).or_else(|| {
-                if kind != Kind::Pinned {
+            let slot = free_position(area, &blocked, anchor, [width, height]).or_else(|| {
+                if !matches!(kind, Kind::Pinned { .. }) {
                     return None;
                 }
                 let narrow = w * 46 / 100;
                 if narrow >= width {
                     return None;
                 }
-                free_position(area, &blocked, anchor, [narrow, height.min(170)])
-            }) else {
-                continue;
+                (narrow >= 300)
+                    .then(|| free_position(area, &blocked, anchor, [narrow, height.min(170)]))
+                    .flatten()
+            });
+            let (kind, slot) = if let Some(slot) = slot {
+                (kind, slot)
+            } else {
+                // Preserve the summary in a free margin if a full strip is too large.
+                let min = if icons.is_empty() { 160 } else { 210 };
+                let Some(slot) = (min..=344).rev().step_by(8).find_map(|width| {
+                    free_position(
+                        area,
+                        &blocked,
+                        anchor,
+                        [width, if icons.is_empty() { 48 } else { 76 }],
+                    )
+                }) else {
+                    continue;
+                };
+                (Kind::Standard, slot)
             };
             blocked.push(slot);
             specs.push(MarkerSpec {
@@ -755,7 +796,7 @@ impl Scene<'_> {
             specs.push(popup);
         } else if !self.preview
             && let Some(cursor) = cursor
-            && let Some(pin) = specs.iter().find(|s| s.kind == Kind::Pinned)
+            && let Some(pin) = specs.iter().find(|s| matches!(s.kind, Kind::Pinned { .. }))
             && let Some(zoom) = zoom_at(self.art, area, &blocked, pin, cursor)
         {
             specs.push(zoom);
@@ -796,7 +837,15 @@ impl Scene<'_> {
                 if p.pieces.len() > 7 {
                     title = format!("+{}  ·  {title}", p.pieces.len() - 7);
                 }
-                (title, p.target(), Accent::Fit)
+                (
+                    title,
+                    p.target(),
+                    if p.complete() {
+                        Accent::Buy
+                    } else {
+                        Accent::Fit
+                    },
+                )
             }
             1 if self.plan.pivot.is_some() => {
                 let p = self.plan.pivot.as_ref()?;
@@ -866,6 +915,22 @@ impl Scene<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extra_windows_never_use_the_active_board() {
+        for [w, h] in [[1024, 768], [1280, 720], [1920, 1080], [3440, 1440]] {
+            let area = rect([-w, 42], [w, h]);
+            let zones = crate::spatial::protected(area);
+            for size in [[344, 48], [344, 76], [786, 190], [210, 92], [320, 330]] {
+                for anchor in ANCHORS {
+                    if let Some(r) = free_position(area, &zones, anchor, size) {
+                        assert!(area.contains_rect(r));
+                        assert!(zones.iter().all(|z| !z.intersects(r)));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn odds_avoid_hud_and_stay_within_game() {
         for w in [800, 1280, 1920, 3440] {
@@ -1162,7 +1227,10 @@ mod tests {
                 let area = rect([-w, -20], [w, h]);
                 let [width, height] = pin_size([w, h], n);
                 let pin = MarkerSpec {
-                    kind: Kind::Pinned,
+                    kind: Kind::Pinned {
+                        filled: 1,
+                        total: n,
+                    },
                     x: -width,
                     y: -20,
                     width,

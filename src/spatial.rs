@@ -27,6 +27,53 @@ pub(crate) fn pixel_region(
     (right > left && bottom > top).then_some([left, top, right, bottom])
 }
 
+/// Client-local geometry in egui points or physical pixels. The board stays
+/// centred when the client has side margins or letterboxing.
+pub(crate) fn field_height(game: Rect) -> f32 {
+    game.height().min(game.width() * 0.75)
+}
+
+/// Keep panels outside the leaderboard, tavern controls, card rows, timer
+/// and resource tray. Prefer the requested side, then the wider gutter.
+pub(crate) fn gutter(game: Rect, right: bool, min_width: f32) -> Option<Rect> {
+    let h = field_height(game);
+    let mid = game.center().x;
+    [right, !right].into_iter().find_map(|side| {
+        let mut r = game.shrink(5.);
+        if side {
+            r.min.x = (mid + h * 0.67).ceil();
+        } else {
+            r.max.x = (mid - h * 0.695).floor();
+        }
+        (r.width() >= min_width && r.height() >= 160.).then_some(r)
+    })
+}
+
+pub(crate) fn protected(game: Rect) -> [Rect; 3] {
+    let h = field_height(game);
+    let center = game.center();
+    let at = |x, y| center + Vec2::new(x, y) * h;
+    [
+        // Active field including shop, portraits, refresh and turn timer.
+        Rect::from_min_max(at(-0.695, -0.415), at(0.67, 0.345)),
+        // Hand, gold, hero and settings.
+        Rect::from_min_max(at(-0.32, 0.345), at(0.67, 0.5)),
+        // Friends and chat.
+        Rect::from_min_max(at(-0.695, 0.425), at(-0.32, 0.5)),
+    ]
+}
+
+/// Cursor hit testing is independent of the visual height of a shop label.
+pub(crate) fn shop_hover(game: Rect, slot: Rect, cursor: Pos2) -> bool {
+    let h = field_height(game);
+    let y = game.center().y - h * 0.5;
+    Rect::from_min_max(
+        Pos2::new(slot.left() - 3., y + h * 0.26),
+        Pos2::new(slot.right() + 3., y + h * 0.452),
+    )
+    .contains(cursor)
+}
+
 /// Relative to the game client, measured against a 1920x1080 recruit view.
 /// Spacing is proportional to height so the row stays centered at wider aspect ratios.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -41,13 +88,22 @@ impl Default for RowLayout {
     fn default() -> Self {
         Self {
             center_x: 0.5,
-            label_y: 0.263,
+            label_y: 0.266,
             step_h: 0.1296,
         }
     }
 }
 
 impl RowLayout {
+    // Estimated centered Discover row. Independent of the tavern and Timewarp rows.
+    pub(crate) fn discover_default() -> Self {
+        Self {
+            center_x: 0.5,
+            label_y: 0.789,
+            step_h: 0.382,
+        }
+    }
+
     pub(crate) fn timewarp_default() -> Self {
         // Unverified starting estimate. Spatial Timewarp labels are opt-in until calibrated.
         Self {
@@ -68,7 +124,7 @@ impl RowLayout {
         Self {
             center_x: clamp(self.center_x, defaults.center_x, 0.25, 0.75),
             label_y: clamp(self.label_y, defaults.label_y, 0.06, 0.88),
-            step_h: clamp(self.step_h, defaults.step_h, 0.065, 0.32),
+            step_h: clamp(self.step_h, defaults.step_h, 0.065, 0.42),
         }
     }
 
@@ -87,18 +143,44 @@ impl RowLayout {
             return None;
         }
         // Cap by width for narrow windows; never overlap neighboring labels.
-        let step = (game.height() * self.step_h).min(game.width() * 0.8 / n as f32);
+        let h = field_height(game);
+        let discover = self == Self::discover_default();
+        let pitch = if discover && n == 4 {
+            0.29
+        } else {
+            self.step_h
+        };
+        let step = (h * pitch).min(
+            if discover {
+                h * 1.18
+            } else {
+                game.width() * 0.8
+            } / n as f32,
+        );
         let width = (step - 6.0).min(156.0 * (game.height() / 1080.0).clamp(0.8, 1.3));
         if width < 44.0 {
             return None;
         }
-        let height = (game.height() * 0.036).clamp(30.0, 44.0);
+        let height = if self == Self::default() {
+            (h * 0.020).clamp(20., 32.)
+        } else {
+            (h * 0.040).clamp(40., 54.)
+        };
         let center_x = game.left() + game.width() * self.center_x;
-        let y = game.top() + game.height() * self.label_y;
+        let y = game.center().y + h * (self.label_y - 0.5);
         let rects: Vec<_> = (0..n)
             .map(|i| {
                 let x = center_x + (i as f32 - (n - 1) as f32 / 2.0) * step;
-                Rect::from_center_size(Pos2::new(x, y), Vec2::new(width, height))
+                // The left Discover option has a Hide button below it.
+                // Use the thin gap between the button and the hand.
+                if discover && x < center_x - h * 0.28 {
+                    Rect::from_center_size(
+                        Pos2::new(x, game.center().y + h * 0.338),
+                        Vec2::new(width, (h * 0.026).clamp(20., 32.)),
+                    )
+                } else {
+                    Rect::from_center_size(Pos2::new(x, y), Vec2::new(width, height))
+                }
             })
             .collect();
         rects
@@ -153,6 +235,72 @@ mod tests {
             .collect()
     }
     #[test]
+    fn rails_clear_playfield_including_negative_origins_and_high_dpi() {
+        for (w, h) in [
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+        ] {
+            for dpi in [1., 1.25, 1.5, 2.] {
+                let game = Rect::from_min_size(
+                    Pos2::new(-1700., 120.),
+                    Vec2::new(w as f32, h as f32) / dpi,
+                );
+                for right in [true, false] {
+                    if let Some(rail) = gutter(game, right, 190.) {
+                        assert!(game.contains_rect(rail));
+                        assert!(
+                            protected(game)
+                                .iter()
+                                .all(|r| !rail.shrink(0.1).intersects(*r))
+                        );
+                    } else {
+                        assert!(w <= 1366 || dpi > 1.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shop_gap_and_hover_match_full_hd_reference() {
+        let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920., 1080.));
+        let slots = RowLayout::default().placements(game, &cards(5)).unwrap();
+        assert!(shop_hover(game, slots[1], Pos2::new(821., 455.)));
+        assert!(!shop_hover(game, slots[1], Pos2::new(820., 215.)));
+        assert!(!shop_hover(game, slots[1], Pos2::new(820., 595.)));
+        assert!(!shop_hover(game, slots[1], Pos2::new(960., 410.)));
+        assert!(slots[1].top() > 275. && slots[1].bottom() < 300.);
+    }
+
+    #[test]
+    fn discover_labels_follow_centered_slots_and_reject_gaps() {
+        let layout = RowLayout::discover_default();
+        for size in [
+            Vec2::new(1280., 720.),
+            Vec2::new(1920., 1080.),
+            Vec2::new(3440., 1440.),
+        ] {
+            let game = Rect::from_min_size(Pos2::ZERO, size);
+            let rects = layout.placements(game, &cards(3)).unwrap();
+            assert_eq!(rects[1].center().x, game.center().x);
+            assert!(
+                rects
+                    .iter()
+                    .all(|r| r.top() > size.y * 0.75 && r.bottom() < size.y * 0.855)
+            );
+            assert!(rects.windows(2).all(|r| r[0].right() < r[1].left()));
+            let mut incomplete = cards(3);
+            incomplete.remove(1);
+            assert!(layout.placements(game, &incomplete).is_none());
+        }
+    }
+    #[test]
     fn matches_measured_five_slot_row_and_scales() {
         let layout = RowLayout::default();
         let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
@@ -175,6 +323,7 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].right() < pair[1].left())
         );
+        assert_eq!(small[3].height(), 20.0);
         assert!((small[3].center().x - 640.0).abs() < 0.1);
     }
     #[test]
