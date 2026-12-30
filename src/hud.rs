@@ -261,8 +261,8 @@ pub(crate) fn hero_name(hero: &HeroStats, english: bool) -> &str {
     .unwrap_or(&hero.hero_id)
 }
 
-// Anchors from the player's four-hero 602x339 screenshot. Fail closed on
-// non-contiguous slots. The two-slot layout is centered at the same pitch.
+// Keep the ratings between the header and the portraits, above reroll buttons.
+// The two-slot layout is centered at the same pitch.
 pub(crate) fn hero_rects(game: Rect, slots: &[u32]) -> Option<Vec<Rect>> {
     if !matches!(slots.len(), 2 | 4)
         || !slots.iter().copied().eq(1..=slots.len() as u32)
@@ -271,13 +271,15 @@ pub(crate) fn hero_rects(game: Rect, slots: &[u32]) -> Option<Vec<Rect>> {
     {
         return None;
     }
-    let h = game.height();
-    let pitch = h * 0.315;
-    let size = Vec2::new((pitch - 8.).min(208.), (h * 0.048).clamp(38., 56.));
+    let h = crate::spatial::field_height(game);
+    let narrow = game.width() / h < 1.5;
+    let pitch = h * if narrow { 0.315 } else { 0.293 };
+    let y = game.center().y - h * if narrow { 0.235 } else { 0.217 };
+    let size = Vec2::new((pitch - 8.).min(208.), (h * 0.036).clamp(36., 56.));
     let rects: Vec<_> = (0..slots.len())
         .map(|i| {
             let x = game.center().x + (i as f32 - (slots.len() - 1) as f32 / 2.) * pitch;
-            Rect::from_center_size(Pos2::new(x, game.top() + h * 0.677), size)
+            Rect::from_center_size(Pos2::new(x, y), size)
         })
         .collect();
     rects
@@ -315,6 +317,18 @@ pub(crate) fn tag(fit: Option<&str>, buy: bool, core: bool, pin: bool) -> Option
     })
 }
 
+pub(crate) fn discover_tag(fit: Option<&str>, recommended: bool, slot: u32) -> Option<Marker> {
+    let tag = tag(fit, false, false, false);
+    if !recommended {
+        return tag;
+    }
+    Some(Marker {
+        title: tf!("БЕРИ №{slot}", "PICK #{slot}"),
+        detail: tag.map_or_else(String::new, |m| m.title),
+        accent: Accent::Buy,
+    })
+}
+
 pub(crate) fn panel(ui: &mut egui::Ui, opacity: u8, body: impl FnOnce(&mut egui::Ui)) {
     let alpha = (opacity as f32 * 2.55).round() as u8;
     let response = egui::Frame::new()
@@ -329,6 +343,58 @@ pub(crate) fn panel(ui: &mut egui::Ui, opacity: u8, body: impl FnOnce(&mut egui:
         .corner_radius(15)
         .show(ui, body);
     ornament::filigree(ui.painter(), response.response.rect, opacity);
+}
+
+pub(crate) fn phase_keys(ui: &mut egui::Ui, keys: &[(&str, &str)]) {
+    ui.add_space(3.);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        let size = egui::TextStyle::Small.resolve(ui.style()).size;
+        ui.spacing_mut().item_spacing.x = 12.;
+        for &(key, label) in keys {
+            let font = semibold(size);
+            let key = ui.painter().layout_no_wrap(key.to_owned(), font, LIGHT);
+            let label = ui.painter().layout_no_wrap(
+                label.to_owned(),
+                egui::FontId::proportional(size),
+                MUTED,
+            );
+            let w = (key.size().x + 10.).max(size * 1.6);
+            let h = key.size().y.max(label.size().y) + 5.;
+            let (row, _) = ui
+                .allocate_exact_size(egui::vec2(w + 5. + label.size().x, h), egui::Sense::hover());
+            let cap = row.with_max_x(row.left() + w);
+            let p = ui.painter();
+            p.rect_filled(cap, 5, tint(INDIGO, GOLD, 11));
+            p.galley(cap.center() - key.size() / 2., key, LIGHT);
+            p.galley(
+                cap.right_center() + egui::vec2(5., -label.size().y / 2.),
+                label,
+                MUTED,
+            );
+        }
+    });
+}
+
+pub(crate) fn phase_heading(ui: &mut egui::Ui, title: &str, icon: Glyph, accent: Color32) {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size.max(12.);
+    let (r, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), size * 2.4),
+        egui::Sense::hover(),
+    );
+    let p = ui.painter();
+    let center = r.left_center() + egui::vec2(size, 0.);
+    p.circle_filled(center, size * 0.94, tint(INDIGO, accent, 12));
+    ornament::glyph(p, icon, center, size * 0.64, accent);
+    p.text(
+        center + egui::vec2(size * 1.5, 0.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        semibold(size * 1.16),
+        TEXT,
+    );
+    ornament::gem(p, r.right_center() - egui::vec2(8., 0.), 5., accent);
+    ui.add_space(2.);
 }
 
 pub(crate) fn tabs(
@@ -526,6 +592,37 @@ pub(crate) fn metrics(ui: &mut egui::Ui, turn: u32, tier: String, gold: String, 
         );
     }
 }
+pub(crate) fn build_progress(ui: &mut egui::Ui, p: &crate::planner::Progress) {
+    let complete = p.complete();
+    line(ui, p.summary(), if complete { GREEN } else { GOLD });
+    let total = p.pieces.len();
+    if total > 0 {
+        let (track, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.), egui::Sense::hover());
+        ui.painter().rect_filled(track, 3, BORDER);
+        let filled = track.width() * p.count() as f32 / total as f32;
+        if filled > 0. {
+            ui.painter()
+                .rect_filled(track.with_max_x(track.left() + filled), 3, GREEN);
+        }
+    }
+    let shop = p
+        .pieces
+        .iter()
+        .any(|c| matches!(c.state, crate::planner::State::Shop(_)));
+    ui.label(
+        RichText::new(p.target())
+            .color(if complete {
+                GREEN
+            } else if shop {
+                BLUE
+            } else {
+                MUTED
+            })
+            .small(),
+    );
+}
+
 pub(crate) fn build_height(size: f32) -> f32 {
     1.55 * size + (size * 2.45).clamp(26., 40.) + size * 2.7 + size * 1.6
 }
@@ -673,7 +770,7 @@ impl Action {
                         });
                     }
                 });
-                ui.add_space(3.);
+                ui.add_space(7.);
             }
             ui.horizontal(|ui| {
                 if let Some(id) = &self.card_id {
@@ -958,12 +1055,25 @@ mod tests {
     fn hero_slots_match_reference_and_avoid_confirm() {
         let g = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920., 1080.));
         let r = hero_rects(g, &[1, 2, 3, 4]).unwrap();
-        for (rect, x) in r.iter().zip([142., 250., 356., 464.]) {
+        for (rect, x) in r.iter().zip([152., 251., 350., 450.]) {
             assert!((rect.center().x / 1920. * 602. - x).abs() < 4.);
-            assert!(rect.top() > 0.62 * 1080. && rect.bottom() < 0.75 * 1080.);
+            assert!(rect.top() > 0.24 * 1080. && rect.bottom() < 0.305 * 1080.);
         }
         assert!(hero_rects(g, &[1, 3]).is_none());
         assert!(hero_rects(g, &[1, 2, 3]).is_none());
+    }
+    #[test]
+    fn discover_recommends_one_slot_without_buy_or_price_text() {
+        let best = discover_tag(Some("Tribe fit"), true, 2).unwrap();
+        assert_eq!(best.title, "БЕРИ №2");
+        assert_eq!(best.detail, "СИНЕРГИЯ");
+        assert_eq!(best.accent, Accent::Buy);
+        assert_eq!(discover_tag(None, true, 1).unwrap().title, "БЕРИ №1");
+        assert_eq!(
+            discover_tag(Some("Pair"), false, 3).unwrap().accent,
+            Accent::Pair
+        );
+        assert!(discover_tag(None, false, 3).is_none());
     }
     #[test]
     fn suppress_noise_and_preserve_priority() {

@@ -261,7 +261,10 @@ fn draw_preview() {
         })
         .collect();
     let pinned = MarkerSpec {
-        kind: Kind::Pinned,
+        kind: Kind::Pinned {
+            filled: 2,
+            total: 5,
+        },
         x: 0,
         y: 0,
         width: 660,

@@ -242,6 +242,24 @@ fn toggle(value: &mut Option<String>, title: &str) {
 impl Browser {
     pub(crate) fn show(&mut self, ui: &mut Ui, v: &mut View<'_>) -> Option<String> {
         let mut pin = None;
+        if let Some(title) = v.pin {
+            let label = tf!("Закреплено · {}", "Pinned · {}", crate::i18n::build(title));
+            let (row, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+            ui.painter().rect_filled(row, 8, tint(SURFACE, GOLD, 8));
+            draw_star(ui, row.left_center() + vec2(21., 0.), true, false);
+            let button =
+                Rect::from_center_size(row.right_center() - vec2(60., 0.), vec2(108., 32.));
+            let text = Rect::from_min_max(row.min + vec2(42., 0.), row.max - vec2(120., 0.));
+            text_line(ui, text, &label, semibold(15.), TEXT, false);
+            response.on_hover_text(label);
+            if ui
+                .put(button, egui::Button::new(tr!("Открепить", "Unpin")))
+                .clicked()
+            {
+                pin = Some(title.to_owned());
+            }
+        }
         let Some(data) = v.feed.snapshot() else {
             companion::heading(ui, tr!("Мета сборок", "Builds"));
             companion::surface().show(ui, |ui| {
@@ -256,7 +274,7 @@ impl Browser {
                     hud::small(ui, error);
                 }
             });
-            return None;
+            return pin;
         };
         let hero = v.hero.as_ref();
         let mut rows = ranked_builds(&data.rows, v.lobby, hero);
@@ -513,6 +531,28 @@ impl Browser {
                                 .strong()
                                 .size(18.),
                         );
+                        if v.pin != Some(&b.title) {
+                            let label = if v.pin.is_some() {
+                                tr!("Заменить закреплённую сборку", "Replace pinned build")
+                            } else {
+                                tr!("Закрепить сборку", "Pin build")
+                            };
+                            let button = egui::Button::new(
+                                RichText::new(label).font(semibold(15.)).color(BACKGROUND),
+                            )
+                            .fill(GOLD)
+                            .min_size(vec2(174., 36.));
+                            if ui
+                                .add(button)
+                                .on_hover_text(tr!(
+                                    "Отмечать основу в магазине",
+                                    "Mark core cards in the shop"
+                                ))
+                                .clicked()
+                            {
+                                pin = Some(b.title.clone());
+                            }
+                        }
                         if let Some(tip) = guide(b, &data.patch.patch_version).1 {
                             ui.label(tip);
                         }
@@ -548,16 +588,6 @@ impl Browser {
                                 });
                             }
                         }
-                        if ui
-                            .button(if v.pin == Some(&b.title) {
-                                tr!("Снять метку сборки", "Unmark build")
-                            } else {
-                                tr!("Отмечать основу в магазине", "Mark core cards in the shop")
-                            })
-                            .clicked()
-                        {
-                            pin = Some(b.title.clone());
-                        }
                     });
                 }
             }
@@ -570,16 +600,16 @@ impl Browser {
         let open = self.expanded.as_deref() == Some(&b.title);
 
         let hit = ui
-            .interact(r.with_max_x(r.right() - 39.), id, Sense::click())
+            .interact(r.with_max_x(r.right() - 46.), id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let star = ui
             .interact(
                 Rect::from_center_size(
                     egui::pos2(
-                        r.right() - 21.,
+                        r.right() - 23.,
                         r.top() + if v.grid { 28. } else { r.height() / 2. },
                     ),
-                    vec2(34., 34.),
+                    vec2(44., 44.),
                 ),
                 id.with("pin"),
                 Sense::click(),
@@ -644,9 +674,9 @@ impl Browser {
         let start = if v.grid {
             r.left() + 12.
         } else {
-            r.right() - 42. - (s + 6.) * n as f32
+            r.right() - 46. - (s + 6.) * n as f32
         };
-        let end = if v.grid { r.right() - 39. } else { start - 6. };
+        let end = if v.grid { r.right() - 46. } else { start - 6. };
         let x = badge.right() + 10.;
         let y = badge.center().y;
         let label_rect =
@@ -667,7 +697,7 @@ impl Browser {
         );
         let sub = [
             if favorite {
-                tr!("В магазине", "In shop")
+                tr!("Закреплено", "Pinned")
             } else {
                 b.race.map(hud::tribe).unwrap_or_default()
             },
@@ -809,7 +839,7 @@ mod tests {
                     hero: None,
                     lobby: None,
                     art: &art,
-                    pin: None,
+                    pin: Some("Magnetic engine with a very long build title that should truncate"),
                     grid,
                 };
                 let mut browser = Browser {
@@ -842,6 +872,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unpin_is_available_without_a_loaded_build_list() {
+        let art = Art::new(None);
+        let feed = BuildsFeed::default();
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        hud::install(&ctx);
+        let pos = egui::pos2(448., 28.);
+        let mut frame = |events| {
+            let mut selected = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(520., 420.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        selected = browser.show(
+                            ui,
+                            &mut View {
+                                feed: &feed,
+                                hero: None,
+                                lobby: None,
+                                art: &art,
+                                pin: Some("Test"),
+                                grid: true,
+                            },
+                        );
+                    });
+                },
+            );
+            selected
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert_eq!(frame(vec![]), None);
+        assert_eq!(
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]),
+            None
+        );
+        assert_eq!(frame(vec![button(false)]).as_deref(), Some("Test"));
     }
 
     #[test]

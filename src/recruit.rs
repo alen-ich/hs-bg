@@ -2001,6 +2001,29 @@ mod tests {
     }
 
     #[test]
+    fn discover_slots_clear_only_when_the_active_choice_is_confirmed() {
+        let mut log = RecruitLog {
+            local_player: Some(1),
+            shop_ready: true,
+            ..Default::default()
+        };
+        log.entity_choices("id=77 ChoiceType=GENERAL CountMin=1 CountMax=1");
+        for index in [2, 0, 1] {
+            log.entity_choices(&format!(
+                "Entities[{index}]=[entityName=Test id={} cardId=C{index} player=1]",
+                index + 10
+            ));
+        }
+        log.entities_chosen("id=76");
+        let (offers, _) = log.hud_choices().unwrap();
+        assert_eq!(offers.iter().map(|c| c.slot).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!log.spatial_shop_ready());
+        log.entities_chosen("id=77");
+        assert!(log.hud_choices().is_none());
+        assert!(!log.spatial_shop_ready());
+    }
+
+    #[test]
     #[ignore = "requires a real Solo Battlegrounds Power.log with card choices"]
     fn verifies_live_log_card_choices_suspend_shop_markers()
     -> Result<(), Box<dyn std::error::Error>> {

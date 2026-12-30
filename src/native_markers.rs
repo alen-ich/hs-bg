@@ -51,7 +51,10 @@ pub(crate) enum Kind {
         impact: [crate::battle::Impact; 2],
     },
     Standard,
-    Pinned,
+    Pinned {
+        filled: usize,
+        total: usize,
+    },
     Scout,
     Zoom,
 }
@@ -65,6 +68,56 @@ pub(crate) struct MarkerSpec {
     pub(crate) height: i32,
     pub(crate) marker: Marker,
     pub(crate) icons: Vec<Icon>,
+}
+
+struct Caption {
+    jewels: bool,
+    title: (RECT, i32),
+    detail: Option<(RECT, i32)>,
+}
+
+impl Caption {
+    fn layout(w: i32, h: i32, title: &str, detail: &str) -> Self {
+        let two = !detail.is_empty();
+        let inset = (h / 10).clamp(2, 7);
+        let gap = if two { 2 } else { 0 };
+        let split = if two { h / 2 } else { h - inset };
+        // Negative GDI font heights specify the em, not the full line box.
+        // Leave room for ascenders and descenders in both Segoe UI weights.
+        let title_em = if two {
+            ((split - inset) * 3 / 4).clamp(10, 19)
+        } else {
+            (h * 45 / 100).clamp(11, 18)
+        };
+        let detail_em = ((h - inset - split - gap) * 3 / 4).clamp(10, 17);
+        let estimate = |text: &str, em: i32| text.chars().count() as i32 * em * 3 / 4;
+        let jewels =
+            w >= 132 && estimate(title, title_em).max(estimate(detail, detail_em)) <= w - 32;
+        let pad = if jewels { 16 } else { (w / 12).clamp(5, 10) };
+        let line = |top, bottom, text: &str, em: i32| {
+            // Keep short labels consistent. Allow modest downscaling for long
+            // translations before DrawTextW resorts to an ellipsis.
+            let min = (em - 3).max(10);
+            let size = (min..=em)
+                .rev()
+                .find(|&n| estimate(text, n) <= w - 2 * pad)
+                .unwrap_or(min);
+            (
+                RECT {
+                    left: pad,
+                    top,
+                    right: w - pad,
+                    bottom,
+                },
+                size,
+            )
+        };
+        Self {
+            jewels,
+            title: line(inset, split, title, title_em),
+            detail: two.then(|| line(split + gap, h - inset, detail, detail_em)),
+        }
+    }
 }
 
 impl MarkerSpec {
@@ -83,8 +136,9 @@ impl MarkerSpec {
                     && (self.icons.is_empty()
                         || (self.icons.len() <= 7 && self.height >= 76 && self.width >= 210))
             }
-            Kind::Pinned => {
-                (300..=800).contains(&self.width)
+            Kind::Pinned { filled, total } => {
+                filled <= total
+                    && (300..=800).contains(&self.width)
                     && (150..=210).contains(&self.height)
                     && self.icons.len() <= 7
             }
@@ -102,26 +156,17 @@ impl MarkerSpec {
         }
     }
 
-    // Reserve side jewels only for short captions. Long opponent names and
-    // prices get the full text area even on wide markers.
     fn side_jewels(&self) -> bool {
-        if self.kind != Kind::Standard || !self.icons.is_empty() || self.width < 132 {
-            return false;
-        }
-        let title = if self.marker.detail.is_empty() {
-            56
-        } else {
-            36
-        };
-        [
-            (self.marker.title.as_str(), title),
-            (self.marker.detail.as_str(), 32),
-        ]
-        .into_iter()
-        .all(|(s, pct)| {
-            let em = (self.height * pct / 100).clamp(12, 22);
-            s.chars().count() * em as usize * 3 <= (self.width as usize - 22) * 4
-        })
+        self.kind == Kind::Standard && self.icons.is_empty() && self.caption().jewels
+    }
+
+    fn caption(&self) -> Caption {
+        Caption::layout(
+            self.width,
+            self.height,
+            &self.marker.title,
+            &self.marker.detail,
+        )
     }
 
     // GDI and cursor hit testing share the same integer pixel boundaries.
@@ -130,13 +175,13 @@ impl MarkerSpec {
         RECT {
             left: edge(i) + 1,
             right: edge(i + 1) - 1,
-            top: 32,
+            top: 38,
             bottom: self.height - 5,
         }
     }
 
     pub(crate) fn hovered(&self, [x, y]: [i32; 2]) -> Option<&Icon> {
-        if self.kind != Kind::Pinned {
+        if !matches!(self.kind, Kind::Pinned { .. }) {
             return None;
         }
         let (x, y) = (x - self.x, y - self.y);
@@ -364,49 +409,33 @@ impl MarkerWindow {
             }
         } else if spec.kind == Kind::Scout {
             paint_scout(dc.mem, spec)?;
-        } else if spec.kind == Kind::Zoom || (spec.kind == Kind::Pinned && !spec.icons.is_empty()) {
+        } else if spec.kind == Kind::Zoom
+            || (matches!(spec.kind, Kind::Pinned { .. }) && !spec.icons.is_empty())
+        {
             paint_cards(dc.mem, spec)?;
         } else if !spec.icons.is_empty() {
             paint_strip(dc.mem, spec)?;
         } else {
-            let mid = spec.height / 2;
-            let pad = if spec.side_jewels() { 11 } else { 4 };
-            let title_rect = RECT {
-                left: pad,
-                top: 2,
-                right: spec.width - pad,
-                bottom: if spec.marker.detail.is_empty() {
-                    spec.height - 2
-                } else {
-                    mid + 1
-                },
-            };
-            let detail_rect = RECT {
-                left: pad,
-                top: mid,
-                right: spec.width - pad,
-                bottom: spec.height - 2,
-            };
+            let caption = spec.caption();
+            let (rect, em) = caption.title;
             draw_text(
                 dc.mem,
                 &spec.marker.title,
-                title_rect,
-                if spec.marker.detail.is_empty() {
-                    (spec.height * 56 / 100).clamp(12, 21)
-                } else {
-                    (spec.height * 36 / 100).clamp(11, 22)
-                },
+                rect,
+                em,
                 FW_SEMIBOLD,
                 ink(title),
             )?;
-            draw_text(
-                dc.mem,
-                &spec.marker.detail,
-                detail_rect,
-                (spec.height * 32 / 100).clamp(10, 22),
-                FW_NORMAL,
-                ink(detail),
-            )?;
+            if let Some((rect, em)) = caption.detail {
+                draw_text(
+                    dc.mem,
+                    &spec.marker.detail,
+                    rect,
+                    em,
+                    FW_NORMAL,
+                    ink(detail),
+                )?;
+            }
         }
         Ok((dc, key))
     }
@@ -667,7 +696,10 @@ fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool) -> io::Result<()> {
     };
     let cut = (h / 4).clamp(4, 13);
     let accent = spec.marker.accent.color();
-    let brass = matches!(spec.kind, Kind::Pinned | Kind::Scout | Kind::Odds { .. });
+    let brass = matches!(
+        spec.kind,
+        Kind::Pinned { .. } | Kind::Scout | Kind::Odds { .. }
+    );
     let edge = if brass {
         BRASS
     } else {
@@ -1268,6 +1300,29 @@ fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             );
         }
     }
+    if let Kind::Pinned { filled, total } = spec.kind
+        && total > 0
+    {
+        // Keep the denominator of the complete checklist even when only seven icons fit.
+        let track = RECT {
+            left: 10,
+            right: spec.width - 10,
+            top: 29,
+            bottom: 33,
+        };
+        fill(dc, &track, ink(crate::hud::BORDER))?;
+        let width = (track.right - track.left) as usize * filled / total;
+        if width > 0 {
+            fill(
+                dc,
+                &RECT {
+                    right: track.left + width as i32,
+                    ..track
+                },
+                ink(crate::hud::GREEN),
+            )?;
+        }
+    }
     if !zoom {
         draw_text(
             dc,
@@ -1276,7 +1331,7 @@ fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
                 left: 9,
                 top: 1,
                 right: spec.width - 9,
-                bottom: 30,
+                bottom: 28,
             },
             18,
             FW_SEMIBOLD,
@@ -1445,6 +1500,38 @@ fn draw_label(
 }
 
 #[cfg(test)]
+mod caption_tests {
+    use super::Caption;
+
+    #[test]
+    fn two_lines_leave_padding_and_a_clear_gap() {
+        for (w, h) in [(87, 40), (134, 44), (156, 44), (208, 52), (312, 78)] {
+            let c = Caption::layout(w, h, "БЕРИ №2", "СИНЕРГИЯ");
+            let (title, em) = c.title;
+            let (detail, small) = c.detail.unwrap();
+            assert!(title.left >= 7 && title.left == w - title.right);
+            assert!(title.top >= 4 && h - detail.bottom >= 4);
+            assert!(detail.top - title.bottom >= 2);
+            assert!(em * 4 <= (title.bottom - title.top) * 3);
+            assert!(small * 4 <= (detail.bottom - detail.top) * 3);
+        }
+    }
+
+    #[test]
+    fn short_labels_stay_centered_and_long_labels_get_the_jewel_space() {
+        let compact = Caption::layout(90, 30, "ПАРА", "");
+        assert_eq!(compact.title.1, 13);
+        let short = Caption::layout(134, 44, "ПАРА", "");
+        let long = Caption::layout(134, 44, "ЗАМОРОЖЕНО", "");
+        assert!(short.jewels && !long.jewels);
+        assert!(short.detail.is_none());
+        assert_eq!(short.title.0.top, 44 - short.title.0.bottom);
+        assert!(long.title.0.left < short.title.0.left);
+        assert!(long.title.1 < short.title.1);
+    }
+}
+
+#[cfg(test)]
 mod preview;
 
 #[cfg(test)]
@@ -1552,7 +1639,10 @@ mod tests {
         window.render(&spec).unwrap();
         spec.icons.push(spec.icons[0].clone());
         assert!(window.render(&spec).is_err());
-        spec.kind = Kind::Pinned;
+        spec.kind = Kind::Pinned {
+            filled: 2,
+            total: 7,
+        };
         spec.width = 780;
         spec.height = 190;
         assert!(!spec.valid());
@@ -1582,7 +1672,10 @@ mod tests {
         window.render(&spec).unwrap();
         spec.icons.clear();
         assert!(!spec.valid());
-        spec.kind = Kind::Pinned;
+        spec.kind = Kind::Pinned {
+            filled: 2,
+            total: 7,
+        };
         spec.width = 1920;
         spec.height = 190;
         assert!(window.render(&spec).is_err());
