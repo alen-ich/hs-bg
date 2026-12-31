@@ -149,10 +149,11 @@ def publish(tag, commit, digest, installer_digest, previews=""):
                        name=f"Rollbert {tag[1:]}",
                        body="Windows x64 · [Installation / Установка](https://alen-ich.github.io/hs-bg/#install)\n\n"
                             "HS BG Overlay теперь называется Rollbert. Настройки и история сохраняются. "
-                            "Старый ярлык работает после автообновления. Чтобы обновить ярлык, закройте клиент "
-                            "и запустите Setup.exe из распакованного архива.\n\n"
-                            "HS BG Overlay is now Rollbert. Your settings, history and existing shortcut still work. "
-                            "To refresh the shortcut, close the app and run Setup.exe from the extracted ZIP.\n\n"
+                            "При запуске Rollbert автоматически обновит имя и значок старого ярлыка. "
+                            "Крестик сворачивает окно в трей. Для выхода нажмите правой кнопкой на значок Rollbert и выберите «Выйти».\n\n"
+                            "HS BG Overlay is now Rollbert. Your settings and history are preserved. "
+                            "Rollbert updates the old desktop shortcut and icon on launch. "
+                            "Closing the window hides it in the system tray. Right-click the Rollbert icon and select Quit to exit.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"

@@ -46,6 +46,8 @@ mod recruit;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod shortcut;
+#[cfg(windows)]
 mod spatial;
 #[cfg(windows)]
 mod stats_http;
@@ -58,6 +60,8 @@ mod tavern_compass;
 #[cfg(windows)]
 mod timewarp;
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod tribes;
 #[cfg(windows)]
 mod updates;
@@ -68,6 +72,7 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {
+    shortcut::on_startup();
     overlay::run()
 }
 
