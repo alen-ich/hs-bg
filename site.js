@@ -18,7 +18,7 @@ const crop = preview.querySelector('.crop');
 const walkthrough = document.querySelector('#features');
 const views = document.querySelectorAll('.views button');
 const examples = document.querySelectorAll('.examples > div');
-const releaseBase = 'https://github.com/alen-ich/hs-bg/releases/download/';
+const releaseBase = 'https://github.com/alen-ich/rollbert/releases/download/';
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let previewLayout;
 let cropAnimation;
@@ -28,12 +28,11 @@ function updateDownload(data) {
   const current = document.querySelector('[data-release-version]').textContent.slice(1);
   if (version.localeCompare(current, 'en', {numeric: true}) <= 0) return;
 
-  // Existing launchers still look for the original ZIP name on GitHub.
-  const names = ['Rollbert-Windows-x64.zip', 'HS-BG-Overlay-Windows-x64.zip'];
-  const asset = names.map(name => data.assets.find(item => item.name === name &&
+  const name = 'rollbert-setup.exe';
+  const asset = data.assets.find(item => item.name === name &&
     item.browser_download_url === releaseBase + data.tag_name + '/' + name &&
     item.state === 'uploaded' && Number.isSafeInteger(item.size) && item.size > 0 &&
-    /^sha256:[a-f0-9]{64}$/i.test(item.digest))).find(Boolean);
+    /^sha256:[a-f0-9]{64}$/i.test(item.digest));
   if (!asset) return;
 
   const size = (asset.size / 1e6).toLocaleString(language, {maximumFractionDigits: 1});
@@ -44,7 +43,7 @@ function updateDownload(data) {
     node.textContent = data.tag_name;
   }
   for (const link of document.querySelectorAll('[data-download]')) link.href = asset.browser_download_url;
-  document.querySelector('[data-archive]').textContent = asset.name;
+  document.querySelector('[data-installer]').textContent = asset.name;
   document.querySelector('#hash').textContent = asset.digest.slice(7).toUpperCase();
 }
 
@@ -99,7 +98,7 @@ async function updatePreview(data) {
 
 async function refreshRelease() {
   try {
-    const response = await fetch('https://api.github.com/repos/alen-ich/hs-bg/releases/latest', {
+    const response = await fetch('https://api.github.com/repos/alen-ich/rollbert/releases/latest', {
       credentials: 'omit', cache: 'no-cache', signal: AbortSignal.timeout(6000)
     });
     if (!response.ok) return;
@@ -109,7 +108,7 @@ async function refreshRelease() {
     updateDownload(data);
     await updatePreview(data);
   } catch {
-    // The static page has the verified ZIP and preview when GitHub is unavailable.
+    // The static page has the verified installer link and preview when GitHub is unavailable.
   }
 }
 
