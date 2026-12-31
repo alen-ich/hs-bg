@@ -2,6 +2,10 @@ const nav = document.querySelector('nav');
 const menu = document.querySelector('#menu');
 const dialog = document.querySelector('dialog');
 const screenshot = dialog.querySelector('img');
+const preview = document.querySelector('.preview');
+const walkthrough = document.querySelector('#features');
+const views = document.querySelectorAll('.views button');
+const examples = document.querySelectorAll('.examples > div');
 const description = document.querySelector('meta[name="description"]');
 const russianDescription = description.content;
 const translations = Array.from(document.querySelectorAll('[data-en]'), element => ({
@@ -14,8 +18,9 @@ let client = typeof release === 'undefined' ? null : release;
 function renderDownload(language) {
   if (!client) return;
   const size = (client.bytes / 1e6).toLocaleString(language, {maximumFractionDigits: 1});
-  document.querySelector('#version').textContent =
-    size + (language === 'en' ? ' MB' : ' МБ') + ' · v' + client.version;
+  const label = size + (language === 'en' ? ' MB' : ' МБ') + ' · v' + client.version;
+  document.querySelector('#version').textContent = label;
+  document.querySelector('#install-version').textContent = label;
   document.querySelector('#hash').textContent = client.sha256 || (language === 'en'
     ? 'GitHub has not provided a SHA-256 checksum for this file.'
     : 'GitHub не указал SHA-256 для этого файла.');
@@ -69,6 +74,7 @@ function localize(language) {
   menu.setAttribute('aria-label', en ? 'Menu' : 'Меню');
   dialog.querySelector('button').setAttribute('aria-label', en ? 'Close' : 'Закрыть');
   screenshot.src = en ? 'assets/overlay-preview-en.jpg' : 'assets/overlay-preview.jpg';
+  preview.querySelector('img').src = screenshot.src;
   screenshot.alt = en ? 'Combat odds, build progress and purchase advice' : 'Прогноз боя, прогресс сборки и совет по покупке';
   renderDownload(language);
 }
@@ -104,7 +110,20 @@ document.addEventListener('keydown', event => {
     menu.focus();
   }
 });
-document.querySelector('.preview').addEventListener('click', () => dialog.showModal());
+function showExample(view) {
+  walkthrough.dataset.view = view;
+  for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  for (const panel of examples) panel.hidden = panel.dataset.view !== view;
+}
+for (const button of views) {
+  button.addEventListener('click', () => showExample(button.dataset.view));
+}
+document.querySelector('.forecast').addEventListener('click', () => showExample('combat'));
+preview.addEventListener('click', () => {
+  dialog.showModal();
+  const shot = dialog.querySelector('.shot');
+  shot.scrollLeft = walkthrough.dataset.view === 'shop' ? shot.scrollWidth : 0;
+});
 dialog.addEventListener('click', event => {
   if (event.target === dialog && !dialog.matches(':hover')) dialog.close();
 });

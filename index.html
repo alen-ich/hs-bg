@@ -4,20 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d0c14">
-  <title data-en="HS BG Overlay — Free Hearthstone Battlegrounds companion">HS BG Overlay — бесплатный компаньон для Полей сражений</title>
+  <title data-en="HS BG Overlay | Free Hearthstone Battlegrounds companion">HS BG Overlay | бесплатный компаньон для Полей сражений</title>
   <meta name="description" content="Скачай бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, мета-сборки, прогноз боя и разбор партий без подписки." data-description="Download the free Hearthstone Battlegrounds overlay for Windows. Hero picks, meta builds, combat odds and match reviews without a subscription.">
   <link rel="icon" href="assets/crest.svg">
   <link rel="preload" href="assets/tavern.webp" as="image">
-  <link rel="stylesheet" href="style.css?v=privacy">
+  <link rel="stylesheet" href="style.css?v=tavern">
   <script defer src="release.js?v=0.4.1"></script>
-  <script defer src="site.js?v=939219d"></script>
+  <script defer src="site.js?v=tavern"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
     <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 4.2 10 3v8H1zm10.5-1.4L23 1v10H11.5zM1 12.5h9V21l-9-1.3zm10.5 0H23V23l-11.5-1.8z"/></symbol>
-    <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.5v7l6-3.5Z" fill="currentColor" stroke-width="1"/></symbol>
-    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
     <symbol id="swords" viewBox="0 0 24 24"><path d="M15 18 2.5 5.5V2.6l3 .1L18 15m-4 4 5-5m-2 3 4 4m-1 1 2-2M14.5 7.5l5-5h2v3l-5 5M9 18l-3-3 2-2m-3 1 5 5m-3-2-4 4m1 1-2-2"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
   </svg>
@@ -25,10 +24,11 @@
     <div class="wrap bar">
       <a class="brand" href="#home"><img src="assets/crest.svg" width="44" height="44" alt="">HS BG <span>Overlay</span></a>
       <nav id="nav">
-        <a href="#features" data-en="Features">Возможности</a>
+        <a href="#features" data-en="Example match">Пример матча</a>
         <a href="#compare" data-en="Comparison">Сравнение</a>
         <a href="#install" data-en="Installation">Установка</a>
-        <a href="#faq">FAQ</a>
+        <a href="#privacy" data-en="Match data">Данные матчей</a>
+        <a href="#faq" data-en="FAQ">Вопросы</a>
       </nav>
       <div class="actions">
         <div class="languages">
@@ -45,56 +45,65 @@
     <section class="hero">
       <div class="art"></div>
       <div class="wrap">
-        <div class="tag"><svg aria-hidden="true"><use href="#swords"/></svg> Hearthstone Battlegrounds</div>
-        <h1><span data-en="Play smarter.">Играй сильнее.</span><br><em data-en="No paywalls.">Без подписки.</em></h1>
-        <p data-en="A free overlay for Battlegrounds. Compare heroes, find strong builds and check your combat odds without leaving the game.">Бесплатный оверлей для Полей сражений. Сравнивай героев, находи сильные сборки и смотри шансы на победу прямо в игре.</p>
-        <div class="buttons">
-          <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
-          <button type="button" class="button preview" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#play"/></svg><span data-en="How it works">Как это работает</span></button>
-        </div>
+        <div class="tag"><svg aria-hidden="true"><use href="#swords"/></svg> Hearthstone <span>Solo</span></div>
+        <h1><span data-en="Overlay for">Оверлей для</span><br><em data-en="Battlegrounds">Полей сражений</em></h1>
+        <p data-en="Compare heroes by average placement. Pin a build and the overlay marks the minions you need in the Tavern. All tips are free in every match.">Сравни героев по среднему месту. Закрепи сборку, и оверлей отметит нужных существ в таверне. Все подсказки бесплатны в каждой партии.</p>
+        <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
         <div class="notes">
-          <span><svg aria-hidden="true"><use href="#check"/></svg><span data-en="No sign-up">Без регистрации</span></span>
-          <span><svg aria-hidden="true"><use href="#check"/></svg><span data-en="All features free">Все функции бесплатны</span></span>
+          <a href="https://github.com/alen-ich/hs-bg/releases/latest">x64 · ZIP <span id="version"></span></a>
           <a class="privacy-link" href="#privacy" data-en="Match data">Данные матчей</a>
         </div>
+        <a class="forecast" href="#features">
+          <span class="plate">
+            <span class="fight"><i class="item" aria-hidden="true"></i><span data-en="Fight 10">Бой 10</span></span>
+            <span class="odds">
+              <span><span data-en="Win">Победа</span><b>68%</b></span>
+              <span><span data-en="Tie">Ничья</span><b>9%</b></span>
+              <span><span data-en="Loss">Поражение</span><b>23%</b></span>
+            </span>
+          </span>
+          <span class="example"><span data-en="Explore this match">Разобрать пример</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></span>
+        </a>
       </div>
     </section>
-    <section id="features" class="wrap section">
-      <h2 class="center"><span data-en="Overlay features">Возможности оверлея</span></h2>
-      <div class="cards">
-        <article>
-          <div class="item"></div>
-          <h3 data-en="Hero selection">Выбор героя</h3>
-          <p data-en="Compare average placements and see which builds fit each hero and the minion types in your lobby.">Сравни среднее место героев и узнай, какие сборки подходят их способностям и типам существ в лобби.</p>
-        </article>
-        <article>
-          <div class="item"></div>
-          <h3 data-en="Meta builds">Мета-сборки</h3>
-          <p data-en="Pin a build and the overlay will mark its key minions in the Tavern, even after a refresh.">Закрепи сборку, и оверлей отметит её ключевых существ в таверне даже после обновления витрины.</p>
-        </article>
-        <article>
-          <div class="item"></div>
-          <h3 data-en="Combat odds">Прогноз боя</h3>
-          <p data-en="After the first attack, simulations estimate your chances of winning, tying or losing and the damage you might take.">После первой атаки симулятор оценит шансы на победу, ничью и поражение, а также возможный урон.</p>
-        </article>
-        <article>
-          <div class="item"></div>
-          <h3 data-en="Match review">Разбор партий</h3>
-          <p data-en="Revisit your turns with the local coach. Compare what you bought with other plays you could afford.">Вернись к своим ходам вместе с тренером. Сравни покупки с другими действиями, на которые хватало золота.</p>
-        </article>
+    <section id="features" class="wrap section walkthrough" data-view="build">
+      <div>
+        <div class="views">
+          <button type="button" data-view="build" aria-pressed="true" data-en="Build">Сборка</button>
+          <button type="button" data-view="shop" aria-pressed="false" data-en="Shop">Лавка</button>
+          <button type="button" data-view="combat" aria-pressed="false" data-en="Combat">Бой</button>
+        </div>
+        <div aria-live="polite" class="examples">
+          <div data-view="build">
+            <h2 data-en="Where is Deflect-o-Bot?">Где Блокобот?</h2>
+            <p data-en="Press 2 and pin a build. For this Divine Shield Mech build, you have two core minions on the board and one in hand. The label under Deflect-o-Bot points you to the third shop slot.">Нажми 2 и закрепи сборку на механизмах с божественным щитом. Два ключевых существа уже на столе, одно в руке. Подпись "Лавка №3" под Блокоботом подсказывает, где его купить.</p>
+          </div>
+          <div data-view="shop" hidden>
+            <h2 data-en="Can you afford it?">Хватит золота?</h2>
+            <p data-en="On turn 11 you have 8 gold. Deflect-o-Bot costs 3, so you'll have 5 left. Press 3 to see the turn plan before you buy.">На одиннадцатом ходу у тебя 8 золота. Блокобот стоит 3. После покупки останется 5. Нажми 3, чтобы посмотреть план хода до покупки.</p>
+          </div>
+          <div data-view="combat" hidden>
+            <h2 data-en="What does 68% mean?">Что значат 68%?</h2>
+            <p data-en="After the first attack, the overlay simulates the fight. Here your board wins about 68 times out of 100. You have a 23% chance of losing the fight and a 5% chance of getting knocked out.">После первой атаки оверлей моделирует бой. Здесь твой стол выигрывает примерно 68 раз из 100. В 23% случаев ты проигрываешь бой. Только в 5% случаев соперник наносит смертельный урон.</p>
+          </div>
+        </div>
       </div>
+      <button type="button" class="preview" aria-haspopup="dialog">
+        <span class="crop"><img width="1052" height="384" src="assets/overlay-preview.jpg" alt=""></span>
+        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span></span>
+      </button>
     </section>
     <section id="compare" class="wrap section split">
       <div>
-        <h2 data-en="No weekly match limit">Без лимита на матчи</h2>
-        <p data-en="Keep your hero stats and build suggestions for the third match of the week and every match after that. HS BG Overlay never asks you to upgrade for more games.">Сыграл две партии и хочешь ещё? В HS BG Overlay статистика героев и подсказки по сборкам остаются бесплатными и в третьем матче, и в двадцатом.</p>
+        <h2 data-en="What's free in Solo?">Что доступно бесплатно?</h2>
+        <p data-en="HS BG Overlay shows hero stats and build guides in every match. Hearthstone Deck Tracker gives you two free matches a week with those Tier7 tools.">HS BG Overlay показывает статистику героев и сборки в каждой партии. В Hearthstone Deck Tracker эти подсказки входят в Tier7. Без подписки они доступны в двух матчах в неделю.</p>
       </div>
       <table>
-        <caption><span data-en="Free access in Solo. Data sources and calculations differ.">Бесплатный доступ в одиночном режиме. Источники данных и методы расчёта различаются.</span> <a href="https://hsreplay.net/battlegrounds/overlay/" data-en="HSReplay terms">Условия HSReplay</a></caption>
+        <caption><span data-en="The overlays use different data and calculations for Solo.">В одиночном режиме оверлеи используют разные источники данных и методы расчёта.</span> <a href="https://hsreplay.net/battlegrounds/tier7/" data-en="HSReplay terms">Условия HSReplay</a></caption>
         <thead><tr><th scope="col" data-en="In-game feature">Функция в игре</th><th scope="col">HSReplay HDT</th><th scope="col">HS BG Overlay</th></tr></thead>
         <tbody>
-          <tr><th scope="row" data-en="Hero pick stats">Статистика при выборе героя</th><td data-en="2 matches/week (Tier7)">2 матча в неделю (Tier7)</td><td data-en="Unlimited">Без лимита</td></tr>
-          <tr><th scope="row" data-en="Lobby build guides">Сборки под лобби</th><td data-en="2 matches/week (Tier7)">2 матча в неделю (Tier7)</td><td data-en="Unlimited">Без лимита</td></tr>
+          <tr><th scope="row" data-en="Hero pick stats">Статистика при выборе героя</th><td data-en="2 matches a week">2 матча в неделю</td><td data-en="Unlimited">Без лимита</td></tr>
+          <tr><th scope="row" data-en="Lobby build guides">Сборки под лобби</th><td data-en="2 matches a week">2 матча в неделю</td><td data-en="Unlimited">Без лимита</td></tr>
           <tr><th scope="row" data-en="Combat odds">Прогноз боя</th><td data-en="Unlimited">Без лимита</td><td data-en="Unlimited">Без лимита</td></tr>
         </tbody>
       </table>
@@ -103,26 +112,26 @@
       <div>
         <h2 data-en="Install on Windows">Установка на Windows</h2>
         <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
-        <p class="meta">Windows x64 · ZIP <span id="version"></span></p>
+        <p class="meta">Windows x64 · ZIP <span id="install-version"></span></p>
         <a class="privacy-link" href="#privacy" data-en="What match data is saved?">Какие данные матчей сохраняются?</a>
       </div>
       <ol>
-        <li data-en="Extract all files from the ZIP into a private folder on your local drive. Keep the files together.">Распакуй весь ZIP в личную папку на локальном диске. Оставь все файлы вместе.</li>
-        <li data-en="Run Setup.exe from that folder. The experimental build is unsigned, so Windows may show a warning.">Запусти Setup.exe из этой папки. Сборка экспериментальная и без цифровой подписи, поэтому Windows может показать предупреждение.</li>
-        <li data-en="Open HS BG Overlay from the desktop shortcut to get automatic updates. Start a Solo Battlegrounds match. Press Ctrl + Shift + O to toggle the overlay.">Запускай HS BG Overlay через ярлык на рабочем столе, чтобы получать обновления автоматически. Начни одиночную партию на Полях сражений. Ctrl + Shift + O скрывает и показывает оверлей.</li>
+        <li data-en="Extract the entire ZIP to a folder on your PC. Keep all the files together.">Распакуй все файлы из ZIP в одну папку на компьютере.</li>
+        <li data-en="Run Setup.exe. Windows may warn you because this experimental build has no digital signature.">Запусти Setup.exe. У экспериментальной сборки нет цифровой подписи, поэтому Windows может показать предупреждение.</li>
+        <li data-en="Use the desktop shortcut to start HS BG Overlay with automatic updates. Start a Solo match. Press Ctrl + Shift + O to hide or show the overlay.">Запусти HS BG Overlay через ярлык на рабочем столе. Лаунчер сам проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
       </ol>
     </section>
     <section id="privacy" class="wrap section split" aria-labelledby="privacy-title">
       <div>
         <h2 id="privacy-title" data-en="Match data">Данные матчей</h2>
-        <p data-en="Anonymized Solo combat records help compare predictions with real outcomes and improve the simulator. These files stay on your PC. The client does not upload them.">Обезличенные записи боёв в одиночном режиме помогают сравнить прогноз с реальным исходом и улучшить движок симуляции. Файлы остаются на твоём ПК. Клиент их никуда не отправляет.</p>
-        <p class="meta" data-en="Version 0.4.1 does not include combat recording. In development builds that support it, recording is on by default.">В версии 0.4.1 записи боёв ещё нет. В тестовых сборках с этой функцией запись включена по умолчанию.</p>
+        <p data-en="Version 0.4.1 does not record fights. In test builds with combat recording, the client saves anonymized Solo fights on your PC by default. It never uploads these files.">В версии 0.4.1 записи боёв ещё нет. В тестовых сборках с этой функцией клиент по умолчанию сохраняет обезличенные записи одиночных боёв на твоём ПК. Клиент никуда не отправляет эти файлы.</p>
+        <p class="meta" data-en="The records help compare predictions with actual results and improve the combat simulator.">По записям можно сверить прогноз с исходом боя и улучшить симулятор.</p>
       </div>
       <div>
-        <h3 data-en="What goes into a record?">Что попадает в запись?</h3>
-        <p data-en="Both boards, minion effects, attacks and targets, the result and the forecast when available. Records exclude names, BattleTags, account IDs and raw log lines. An unusual board may still be recognizable.">Составы обоих столов, эффекты существ, атаки и их цели, результат боя и прогноз, если он был рассчитан. В файлах нет имён, BattleTag, идентификаторов аккаунтов и строк игрового лога. Необычный стол всё же можно узнать.</p>
-        <h3 data-en="How do I stop recording?">Как отключить запись?</h3>
-        <p data-en="In Settings, turn off “Save anonymized combats on this PC”. Existing files stay on disk until you remove them. To find them, paste this path into Windows File Explorer.">В настройках сними галочку «Сохранять обезличенные бои на этом ПК». Старые записи останутся на диске, пока ты их не удалишь. Чтобы найти файлы, вставь этот путь в адресную строку Проводника Windows.</p>
+        <h3 data-en="What does the client record?">Что попадает в запись?</h3>
+        <p data-en="Each record includes both boards, minion effects, attacks and targets, the outcome and any forecast. It excludes names, BattleTags, account IDs and raw log lines. Someone may still recognize an unusual board.">Клиент записывает составы обоих столов, эффекты существ, атаки и их цели. Он сохраняет исход боя и прогноз, если успел его рассчитать. В файлах нет имён, BattleTag, идентификаторов аккаунтов и строк игрового лога. Необычный стол всё же можно узнать.</p>
+        <h3 data-en="How do I turn recording off?">Как отключить запись?</h3>
+        <p data-en='In Settings, clear "Save anonymized combats on this PC". Existing files stay on disk until you delete them. Paste this path into File Explorer to find them.'>В настройках сними галочку "Сохранять обезличенные бои на этом ПК". Старые записи останутся на диске, пока ты их не удалишь. Вставь этот путь в адресную строку Проводника Windows, чтобы открыть папку с записями.</p>
         <code>%LOCALAPPDATA%\hs-bg-overlay\combats-v1</code>
       </div>
     </section>
@@ -131,6 +140,9 @@
       <div>
         <details><summary data-en="Do I need an account or subscription?">Нужна ли учётная запись или подписка?</summary>
           <p data-en="No companion account, payment or API key is required. Hero stats and meta builds depend on data availability from external providers.">Компаньон работает без отдельного аккаунта, оплаты и API-ключей. Статистика героев и мета-сборки зависят от доступности внешних данных.</p>
+        </details>
+        <details><summary data-en="Can I review a match?">Можно разобрать сыгранную партию?</summary>
+          <p data-en="Yes. Open the match in the local coach and pick a turn. You can compare your purchases with other plays you could afford that turn.">Да. Открой партию в локальном тренере и выбери ход. Сравни свои покупки с другими вариантами, на которые тогда хватало золота.</p>
         </details>
         <details><summary data-en="Does it work in Duos or on mobile?">Работает ли оверлей в Дуэтах или на телефоне?</summary>
           <p data-en="The current client is designed for Solo Battlegrounds on Windows x64. Duos and mobile devices are not supported.">Клиент рассчитан на одиночный режим Полей сражений на Windows x64. Дуэты и мобильные устройства пока не поддерживаются.</p>
@@ -143,10 +155,10 @@
           <p data-en="No. It shows suggestions in a separate window, without reading game memory or sending commands. Predictions are estimates. Check the rules of your tournament before using it.">Нет. Оверлей показывает подсказки в отдельном окне, не читает память игры и не отправляет команды. Прогнозы приблизительны. Перед использованием на турнире проверь его правила.</p>
         </details>
         <details><summary data-en="How do I change the client language?">Как поменять язык клиента?</summary>
-          <p data-en="In the desktop app, open Settings → Language and select English or Russian. This changes the overlay, card previews and match reviews independently of the website.">В приложении открой «Настройки → Язык» и выбери русский или английский. Язык оверлея, карточек и разбора партий меняется независимо от сайта.</p>
+          <p data-en="Open Settings in the desktop app. Under Language, select English or Russian. This changes the overlay, card previews and match reviews independently of the website.">Открой настройки приложения. В разделе "Язык" выбери русский или английский. Язык оверлея, карточек и разбора партий меняется независимо от сайта.</p>
         </details>
         <details><summary data-en="How do I check the ZIP and update the client?">Как проверить архив и обновить клиент?</summary>
-          <p data-en="On 0.4.0, quit with Ctrl + Shift + Q, extract the new ZIP and run Setup.exe once. From 0.4.1, the desktop shortcut checks GitHub and installs newer stable client releases before launch. If you’re offline, your installed client still opens.">Если у тебя 0.4.0, закрой клиент через Ctrl + Shift + Q, распакуй новый ZIP и один раз запусти Setup.exe. Начиная с 0.4.1 ярлык на рабочем столе проверяет GitHub и устанавливает новые стабильные версии клиента перед запуском. Без интернета откроется установленная версия.</p>
+          <p data-en="On 0.4.0, quit with Ctrl + Shift + Q, extract the new ZIP and run Setup.exe once. From 0.4.1, the desktop shortcut checks GitHub and installs newer stable client releases before launch. If you're offline, your installed client still opens.">Если у тебя 0.4.0, закрой клиент через Ctrl + Shift + Q, распакуй новый ZIP и один раз запусти Setup.exe. Начиная с 0.4.1 ярлык на рабочем столе проверяет GitHub и устанавливает новые стабильные версии клиента перед запуском. Без интернета откроется установленная версия.</p>
           <p data-en="Compare the SHA-256 of your ZIP with the value below.">Сравни SHA-256 скачанного ZIP со значением ниже.</p>
           <code id="hash"></code>
         </details>
@@ -155,14 +167,14 @@
   </main>
   <footer><div class="wrap">
     <a class="brand" href="#home"><img src="assets/crest.svg" width="36" height="36" alt="">HS BG <span>Overlay</span></a>
-    <p data-en="An independent project unaffiliated with Blizzard Entertainment. Hearthstone is a trademark of Blizzard Entertainment.">Независимый проект, не связанный с Blizzard Entertainment. Hearthstone — товарный знак Blizzard Entertainment.</p>
+    <a class="source" href="https://github.com/alen-ich/hs-bg" data-en="Source on GitHub">Код на GitHub</a>
+    <p data-en="This project has no affiliation with Blizzard Entertainment. Hearthstone is a trademark of Blizzard Entertainment.">Проект не связан с Blizzard Entertainment. Товарный знак Hearthstone принадлежит Blizzard Entertainment.</p>
   </div></footer>
   <dialog aria-labelledby="demo">
     <form method="dialog"><button aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
-    <h2 id="demo" data-en="The overlay in action">Как работает оверлей</h2>
-    <p data-en="Example from the Windows client. Scroll sideways on smaller screens to see the full overlay.">Пример из клиента для Windows. На узком экране прокручивай снимок по горизонтали.</p>
+    <h2 id="demo" data-en="Windows client screenshot">Снимок из клиента</h2>
+    <p data-en="On a small screen, scroll sideways to see the full overlay.">На узком экране прокручивай снимок по горизонтали.</p>
     <div class="shot" tabindex="0"><img width="1052" height="384" loading="lazy" src="assets/overlay-preview.jpg" alt="Прогноз боя, прогресс сборки и совет по покупке"></div>
-    <p data-en="In the Tavern, 2 opens builds and 3 shows the turn plan. In this example, buying Deflect-o-Bot fills a core slot and leaves 5 gold. The bar at the top estimates combat odds after the first attack.">В таверне нажми 2 для выбора сборки или 3 для плана хода. В этом примере Блокобот нужен для сборки, а после покупки останется 5 золота. В бою верхняя панель покажет прогноз после первой атаки.</p>
   </dialog>
 </body>
 </html>
