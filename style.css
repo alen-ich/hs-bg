@@ -124,7 +124,7 @@ nav a:hover, .languages a:hover, .languages [aria-current=page], summary:hover {
   inset: 0 0 0 auto;
   z-index: -1;
   width: calc(50% + var(--wrap) * .12);
-  background: url(assets/tavern.webp) 28% 34% / cover no-repeat;
+  background: url(assets/tavern-b2.webp) 28% 34% / cover no-repeat;
   mask-image: linear-gradient(90deg, transparent, #0002 11%, #000e 34%, black 48%);
 }
 .hero::after {
@@ -512,6 +512,9 @@ dialog button { float: right; display: grid; padding: 6px; margin: -5px -5px 0 5
   .walkthrough { grid-template-columns: 42% 54% }
   .examples p { font-size: 1rem }
   footer p { max-width: 45% }
+}
+@media (min-width: 741px) and (max-width: 1040px) {
+  .hero .notes { max-width: 50% }
 }
 @media (max-width: 740px) {
   .bar { height: 64px }

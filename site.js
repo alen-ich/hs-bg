@@ -28,12 +28,13 @@ function updateDownload(data) {
   const current = document.querySelector('[data-release-version]').textContent.slice(1);
   if (version.localeCompare(current, 'en', {numeric: true}) <= 0) return;
 
-  const name = 'Rollbert-Windows-x64.zip';
-  const url = releaseBase + data.tag_name + '/' + name;
-  const asset = data.assets.find(item => item.name === name && item.state === 'uploaded' &&
-    item.browser_download_url === url && Number.isSafeInteger(item.size) && item.size > 0);
-  const digest = /^sha256:([a-f0-9]{64})$/i.exec(asset?.digest)?.[1];
-  if (!digest) return;
+  // Existing launchers still look for the original ZIP name on GitHub.
+  const names = ['Rollbert-Windows-x64.zip', 'HS-BG-Overlay-Windows-x64.zip'];
+  const asset = names.map(name => data.assets.find(item => item.name === name &&
+    item.browser_download_url === releaseBase + data.tag_name + '/' + name &&
+    item.state === 'uploaded' && Number.isSafeInteger(item.size) && item.size > 0 &&
+    /^sha256:[a-f0-9]{64}$/i.test(item.digest))).find(Boolean);
+  if (!asset) return;
 
   const size = (asset.size / 1e6).toLocaleString(language, {maximumFractionDigits: 1});
   for (const node of document.querySelectorAll('[data-release-size]')) {
@@ -42,8 +43,9 @@ function updateDownload(data) {
   for (const node of document.querySelectorAll('[data-release-version]')) {
     node.textContent = data.tag_name;
   }
-  for (const link of document.querySelectorAll('[data-download]')) link.href = url;
-  document.querySelector('#hash').textContent = digest.toUpperCase();
+  for (const link of document.querySelectorAll('[data-download]')) link.href = asset.browser_download_url;
+  document.querySelector('[data-archive]').textContent = asset.name;
+  document.querySelector('#hash').textContent = asset.digest.slice(7).toUpperCase();
 }
 
 function validLayout(layout) {
