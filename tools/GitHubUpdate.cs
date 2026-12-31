@@ -53,11 +53,8 @@ static class GitHubUpdate {
         }
     }
 
-    internal static bool Check(string home) {
-        return Check(home, Fetch);
-    }
-
-    internal static bool Check(string home, Func<string, int, int, byte[]> fetch) {
+    internal static bool Check(string home, Func<string, int, int, byte[]> fetch = null) {
+        if (fetch == null) fetch = Fetch;
         var local = File.ReadAllText(Path.Combine(home, "release.txt"));
         var installed = Version.Parse(local.Split('|')[0]);
         var json = Encoding.UTF8.GetString(fetch(Latest, MB, 5));
