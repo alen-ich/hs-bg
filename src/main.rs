@@ -8,6 +8,8 @@ mod art;
 #[cfg(windows)]
 mod battle;
 #[cfg(windows)]
+mod card_hover;
+#[cfg(windows)]
 mod companion;
 #[cfg(windows)]
 mod compositions;

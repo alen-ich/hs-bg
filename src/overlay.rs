@@ -3955,7 +3955,7 @@ impl eframe::App for Overlay {
                 enemy,
                 preview,
             }
-            .place(game, panel, &marker_specs, cursor, opponent);
+            .place(ctx, game, panel, &marker_specs, cursor, opponent);
             if !preview
                 && !inspecting
                 && self.settings.spatial_labels
