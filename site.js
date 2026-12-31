@@ -69,6 +69,8 @@ function renderCrop() {
 }
 
 async function updatePreview(data) {
+  const current = document.querySelector('#preview-version').textContent;
+  if (data.tag_name.localeCompare(current, 'en', {numeric: true}) <= 0) return;
   const metadata = data.body?.match(/<!-- hsbg-preview-v1 (\{[^\r\n]+?\}) -->/)?.[1];
   if (!metadata) return;
   const layout = JSON.parse(metadata)[language];
@@ -162,11 +164,11 @@ function openLinkedDetails(hash) {
     details.scrollIntoView();
     return;
   }
-  if (['#verify', '#match-data'].includes(hash)) {
+  if (['#verify', '#match-data', '#update', '#uninstall'].includes(hash)) {
     document.getElementById(hash.slice(1)).open = true;
   }
 }
-for (const link of document.querySelectorAll('a[href="#verify"], a[href="#match-data"]')) {
+for (const link of document.querySelectorAll('a[href^="#"]')) {
   link.addEventListener('click', event => {
     if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       openLinkedDetails(link.hash);
