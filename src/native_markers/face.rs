@@ -7,7 +7,7 @@ const MID: i32 = FACE_W / 2;
 const WIDTH: i32 = FACE_W - 32;
 const BODY: Color32 = Color32::from_rgb(21, 25, 40);
 
-fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+pub(super) fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT {
         left,
         top,
@@ -114,7 +114,7 @@ fn measure(dc: HDC, text: &str, size: i32, weight: u32, width: i32) -> io::Resul
     Ok((ceil(bounds.right), ceil(bounds.bottom)))
 }
 
-fn fit(
+pub(super) fn fit(
     dc: HDC,
     text: &str,
     weight: u32,

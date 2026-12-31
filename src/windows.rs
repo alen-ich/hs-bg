@@ -34,6 +34,16 @@ pub(crate) struct ClientBounds {
 }
 
 impl ClientBounds {
+    #[cfg(test)]
+    pub(crate) fn for_test([x, y]: [i32; 2], [width, height]: [i32; 2]) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     pub(crate) fn origin(self) -> [i32; 2] {
         [self.x, self.y]
     }
