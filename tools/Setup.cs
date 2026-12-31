@@ -2,10 +2,10 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Windows.Forms;
 
-// The desktop shortcut always opens the installed launcher. Its source is
-// the local folder explicitly chosen by running Setup.exe there.
+// The desktop shortcut checks for updates before starting the client.
 static class Setup {
     const string App = "hs-bg-overlay.exe";
     const string Manifest = "release.txt";
@@ -93,7 +93,9 @@ static class Setup {
         string launcher = Path.Combine(home, "Launcher.exe");
         File.Copy(Application.ExecutablePath, launcher + ".new", true);
         Replace(launcher + ".new", launcher);
-        Save(Path.Combine(home, "source.txt"), source);
+        string path = Path.Combine(home, "source.txt");
+        if (source == null) File.Delete(path);
+        else Save(path, source);
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic link = shell.CreateShortcut(Path.Combine(desktop, "HS BG Overlay.lnk"));
         link.TargetPath = launcher;
@@ -103,35 +105,50 @@ static class Setup {
         link.Save();
     }
 
+    internal static void TryUpdate(string home, Func<string, bool> check) {
+        try {
+            check(home);
+        } catch (Exception e) {
+            if (!File.Exists(Path.Combine(home, App))) throw;
+            try { File.WriteAllText(Path.Combine(home, "update-error.txt"), e.Message); }
+            catch (IOException) {}
+            catch (UnauthorizedAccessException) {}
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         try {
-            bool run = args.Length == 1 && args[0] == "--run";
-            string exe = Path.Combine(Home, App);
-            if (!run) {
-                string source = AppDomain.CurrentDomain.BaseDirectory;
-                Update(source, Home);
-                Install(source, Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-                MessageBox.Show("Готово. Запускайте HS BG Overlay с рабочего стола.\nПри запуске обновления будут загружаться из " + source, "HS BG Overlay");
-                return 0;
+            bool owner;
+            using (var mutex = new Mutex(true, @"Local\HS-BG-Overlay-Launcher", out owner)) {
+                if (!owner) return 0;
+                try { return Start(args); }
+                finally { mutex.ReleaseMutex(); }
             }
-            if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0) {
-                MessageBox.Show("Оверлей уже запущен. Откройте окно через Ctrl+Shift+M.", "HS BG Overlay");
-                return 0;
-            }
-            try {
-                Update(File.ReadAllText(Path.Combine(Home, "source.txt")), Home);
-            } catch (Exception e) {
-                if (!File.Exists(exe)) throw;
-                try { File.WriteAllText(Path.Combine(Home, "update-error.txt"), e.Message); }
-                catch (IOException) {}
-                catch (UnauthorizedAccessException) {}
-            }
-            Process.Start(new ProcessStartInfo(exe) {WorkingDirectory = Home, UseShellExecute = false});
-            return 0;
         } catch (Exception e) {
             MessageBox.Show(e.Message, "HS BG Overlay", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    static int Start(string[] args) {
+        if (args.Length != 1 || args[0] != "--run") {
+            string source = AppDomain.CurrentDomain.BaseDirectory;
+            bool local = args.Length == 1 && args[0] == "--local";
+            Update(source, Home);
+            Install(local ? source : null, Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            MessageBox.Show("Готово. Запускайте HS BG Overlay с рабочего стола.\nОбновления с GitHub устанавливаются при запуске.\n\nInstalled. Use the desktop shortcut for automatic GitHub updates.", "HS BG Overlay");
+            return 0;
+        }
+        if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0) {
+            MessageBox.Show("Оверлей уже запущен. Откройте окно через Ctrl+Shift+M.", "HS BG Overlay");
+            return 0;
+        }
+        var sourceFile = Path.Combine(Home, "source.txt");
+        if (File.Exists(sourceFile))
+            TryUpdate(Home, home => Update(File.ReadAllText(sourceFile), home));
+        TryUpdate(Home, GitHubUpdate.Check);
+        Process.Start(new ProcessStartInfo(Path.Combine(Home, App)) {WorkingDirectory = Home, UseShellExecute = false});
+        return 0;
     }
 }

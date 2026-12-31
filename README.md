@@ -9,7 +9,7 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 ## Start
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
-2. Run `target/dist/current/Setup.exe` once from its original local folder. Open **HS BG Overlay** from the desktop shortcut. The desktop companion opens independently of Hearthstone; the overlay becomes visible when Hearthstone is foregrounded.
+2. Download the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), extract all four files and run `Setup.exe` once. Users of 0.4.0 need this one-time install to enable automatic updates. Open **HS BG Overlay** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
 3. Start a Solo Battlegrounds match. The application discovers the log directory from the running game executable.
 4. Automatic local Windows OCR reads the five tribes below **Choose a Hero** on the top-center banner using magnified crops. If that fails, hover over Bob's deck on the right during the match until the tooltip is recognized (keep it visible for a few seconds). The **Match** tab shows whether a race was recognized by OCR or set manually. English and Russian Windows OCR language packs are supported; manual corrections remain available.
 
@@ -127,11 +127,13 @@ Open **История** in the desktop window. Connecting to the game's log fold
 - Recurring signals count distinct games with two or more gold left, an affordable paid power or an unfrozen affordable third copy. These are review prompts. Saving resources and skipping an action can be intentional.
 - **Герои** and **Сборки** show games, mean placement, top-four rate and wins. Unknown placements are excluded from placement calculations. A unique best match with at least two different core cards identifies a build. Otherwise the board's dominant tribe or mixed strategy is shown where possible.
 
-### P5 local distribution
+### P5 Windows distribution and automatic updates
 
 Run `.\tools\publish.ps1` after source changes. The script uses the local Rust toolchain, offline dependencies and .NET Framework 4 C# compiler. It builds in `target/package` and publishes one stable folder, `target/dist/current`. To supply another catalogue use `-Catalogue <path-to-bg-names-BUILD.json>`. Run `Setup.exe` in this folder once on a trusted fixed local drive. It installs for the current user under `%LOCALAPPDATA%\Programs\HS BG Overlay` and creates a desktop shortcut. Directly opening `hs-bg-overlay.exe` skips the launcher.
 
-The shortcut checks the original folder at startup. A newer local publication is staged, verified against the two SHA-256 hashes in `release.txt` and applied before launch. Missing or damaged releases leave the installed application available. Checksums detect incomplete copies. Anyone who can modify the release folder can replace the application, so keep it private. No remote release server is configured. Re-run Setup to change the source folder or upgrade the launcher itself.
+Starting with launcher 0.4.1, the desktop shortcut checks the public GitHub Releases API before starting the overlay. It automatically downloads a newer stable Windows ZIP from `alen-ich/hs-bg`, verifies the asset size and GitHub SHA-256 digest, checks the manifest version against the tag and verifies both payload hashes. Only the app and card catalogue are installed. Network and validation failures leave the installed app available. See `update-error.txt` in the installation folder for the last error. The updater trusts this repository and GitHub over HTTPS. The files are unsigned.
+
+Publish a stable release marked Latest with a higher tag such as `v0.4.2` matching `release.txt`. Attach `HS-BG-Overlay-Windows-x64.zip` containing `Setup.exe`, `release.txt`, `hs-bg-overlay.exe` and the named catalogue at the archive root. A new launcher itself requires running Setup again. Setup forgets the extraction folder by default. For development only, `Setup.exe --local` also checks the original trusted folder before GitHub. Anyone who can modify that folder can replace the client.
 
 The game build selects the exact card catalogue. The separate catalogue worker looks in the cache and package, then fetches the matching HearthstoneJSON build and retries missing builds after a minute. The planner responds immediately to log and pin changes, with up to one second for background hero data.
 

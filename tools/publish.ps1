@@ -26,8 +26,7 @@ $version = ((Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matc
 if ($LASTEXITCODE) { throw 'Overlay build failed' }
 $out = Join-Path $root 'target/dist/current'
 New-Item -Type Directory -Force -Path $out | Out-Null
-& "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /codepage:65001 /optimize+ /out:"$out/Setup.exe" tools\Setup.cs
-if ($LASTEXITCODE) { throw 'Setup build failed' }
+& "$PSScriptRoot/build-launcher.ps1" -OutputPath "$out\Setup.exe"
 Copy-Item -LiteralPath target/package/release/hs-bg-overlay.exe -Destination $out -Force
 Copy-Item -LiteralPath $Catalogue -Destination $out -Force
 $exeHash = (Get-FileHash -LiteralPath "$out/hs-bg-overlay.exe").Hash
