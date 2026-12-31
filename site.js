@@ -1,53 +1,49 @@
+const language = document.documentElement.lang;
+const pageUrl = new URL(location.href);
+const legacyLanguage = pageUrl.searchParams.get('lang');
+if (['en', 'ru'].includes(legacyLanguage) && legacyLanguage !== language) {
+  const languageLink = document.querySelector('.languages [hreflang="' + legacyLanguage + '"]');
+  const destination = new URL(languageLink.href);
+  pageUrl.searchParams.delete('lang');
+  destination.search = pageUrl.search;
+  destination.hash = pageUrl.hash;
+  location.replace(destination);
+}
+
 const nav = document.querySelector('nav');
 const menu = document.querySelector('#menu');
 const dialog = document.querySelector('dialog');
-const screenshot = dialog.querySelector('img');
 const preview = document.querySelector('.preview');
 const crop = preview.querySelector('.crop');
 const walkthrough = document.querySelector('#features');
 const views = document.querySelectorAll('.views button');
 const examples = document.querySelectorAll('.examples > div');
-const description = document.querySelector('meta[name="description"]');
-const russianDescription = description.content;
-const translations = Array.from(document.querySelectorAll('[data-en]'), element => ({
-  element, ru: element.textContent, en: element.dataset.en
-}));
-const languages = document.querySelectorAll('.languages button');
-const downloads = document.querySelectorAll('a[download]');
-let client = typeof release === 'undefined' ? null : release;
-let previews;
 const releaseBase = 'https://github.com/alen-ich/hs-bg/releases/download/';
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let previewLayout;
+let cropAnimation;
 
-function renderDownload(language) {
-  if (!client) return;
-  const size = (client.bytes / 1e6).toLocaleString(language, {maximumFractionDigits: 1});
-  const label = size + (language === 'en' ? ' MB' : ' МБ') + ' · v' + client.version;
-  document.querySelector('#version').textContent = label;
-  document.querySelector('#install-version').textContent = label;
-  document.querySelector('#hash').textContent = client.sha256 || (language === 'en'
-    ? 'GitHub has not provided a SHA-256 checksum for this file.'
-    : 'GitHub не указал SHA-256 для этого файла.');
-  if (client.url) {
-    for (const link of downloads) link.href = client.url;
+function updateDownload(data) {
+  const version = data.tag_name.slice(1);
+  const current = document.querySelector('[data-release-version]').textContent.slice(1);
+  if (version.localeCompare(current, 'en', {numeric: true}) <= 0) return;
+
+  const name = 'Rollbert-Windows-x64.zip';
+  const url = releaseBase + data.tag_name + '/' + name;
+  const asset = data.assets.find(item => item.name === name && item.state === 'uploaded' &&
+    item.browser_download_url === url && Number.isSafeInteger(item.size) && item.size > 0);
+  const digest = /^sha256:([a-f0-9]{64})$/i.exec(asset?.digest)?.[1];
+  if (!digest) return;
+
+  const size = (asset.size / 1e6).toLocaleString(language, {maximumFractionDigits: 1});
+  for (const node of document.querySelectorAll('[data-release-size]')) {
+    node.textContent = size + (language === 'en' ? ' MB' : ' МБ');
   }
-}
-
-function windowsRelease(data) {
-  if (!data || data.draft || data.prerelease || !Array.isArray(data.assets)) return null;
-  const version = /^v?(\d+\.\d+\.\d+)$/i.exec(data.tag_name)?.[1];
-  if (!version) return null;
-  if (client && version.localeCompare(client.version, 'en', {numeric: true}) < 0) return null;
-
-  const base = 'HS-BG-Overlay-Windows-x64';
-  const names = [base + '.zip', base + '-v' + version + '.zip', base + '-' + version + '.zip'];
-  const asset = names.map(name => data.assets.find(item => item.name === name &&
-    item.state === 'uploaded' && Number.isSafeInteger(item.size) && item.size > 0)).find(Boolean);
-  if (!asset) return null;
-
-  const url = releaseBase + data.tag_name + '/' + asset.name;
-  if (asset.browser_download_url !== url) return null;
-  const sha256 = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest)?.[1].toUpperCase();
-  return {version, bytes: asset.size, url, sha256};
+  for (const node of document.querySelectorAll('[data-release-version]')) {
+    node.textContent = data.tag_name;
+  }
+  for (const link of document.querySelectorAll('[data-download]')) link.href = url;
+  document.querySelector('#hash').textContent = digest.toUpperCase();
 }
 
 function validLayout(layout) {
@@ -62,103 +58,57 @@ function validLayout(layout) {
   });
 }
 
-async function loadPreviews(data) {
-  const metadata = data.body?.match(/<!-- hsbg-preview-v1 (\{[^\r\n]+?\}) -->/)?.[1];
-  if (!metadata) return;
-  const layouts = JSON.parse(metadata);
-  const pair = {};
-  for (const lang of ['ru', 'en']) {
-    const name = lang === 'ru' ? 'overlay-preview.jpg' : 'overlay-preview-en.jpg';
-    const src = releaseBase + data.tag_name + '/' + name;
-    const asset = data.assets.find(a => a.name === name && a.browser_download_url === src);
-    if (asset?.state !== 'uploaded' || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
-        asset.size > 2_000_000 || !validLayout(layouts[lang])) return;
-    pair[lang] = {src, layout: layouts[lang]};
-  }
-  // Commit both languages together, even if the user switches while they load.
-  await Promise.all(Object.values(pair).map(async ({src, layout}) => {
-    const image = new Image();
-    image.referrerPolicy = 'no-referrer';
-    image.src = src;
-    await image.decode();
-    if (image.naturalWidth !== layout.size[0] || image.naturalHeight !== layout.size[1]) {
-      throw new Error('Screenshot dimensions differ from the release layout');
-    }
-  }));
-  previews = pair;
-  renderPreview(document.documentElement.lang);
-}
-
 function renderCrop() {
-  if (!previews) return;
-  const {layout} = previews[document.documentElement.lang];
-  const [x, y, w, h] = layout[walkthrough.dataset.view];
-  const [width, height] = layout.size;
+  if (!previewLayout) return;
+  const [x, y, w, h] = previewLayout[walkthrough.dataset.view];
+  const [width, height] = previewLayout.size;
   for (const [key, value] of Object.entries({x, y, w, h, width, height})) {
     crop.style.setProperty('--' + key, String(value));
   }
 }
 
-function renderPreview(language) {
-  const bundled = language === 'en' ? 'assets/overlay-preview-en.jpg' : 'assets/overlay-preview.jpg';
-  const current = previews?.[language];
-  for (const img of [screenshot, preview.querySelector('img')]) {
-    if (current) [img.width, img.height] = current.layout.size;
-    img.src = current?.src || bundled;
+async function updatePreview(data) {
+  const metadata = data.body?.match(/<!-- hsbg-preview-v1 (\{[^\r\n]+?\}) -->/)?.[1];
+  if (!metadata) return;
+  const layout = JSON.parse(metadata)[language];
+  if (!validLayout(layout)) return;
+
+  const name = language === 'en' ? 'overlay-preview-en.jpg' : 'overlay-preview.jpg';
+  const src = releaseBase + data.tag_name + '/' + name;
+  const asset = data.assets.find(a => a.name === name && a.browser_download_url === src);
+  if (asset?.state !== 'uploaded' || !Number.isSafeInteger(asset.size) || asset.size <= 0 ||
+      asset.size > 2_000_000) return;
+
+  const image = new Image();
+  image.referrerPolicy = 'no-referrer';
+  image.src = src;
+  await image.decode();
+  if (image.naturalWidth !== layout.size[0] || image.naturalHeight !== layout.size[1]) return;
+
+  previewLayout = layout;
+  for (const img of document.querySelectorAll('.full-preview img, .crop img, .shot img')) {
+    [img.width, img.height] = layout.size;
+    img.src = src;
   }
-  if (current) document.querySelector('#preview-version').textContent = 'v' + client.version;
+  for (const link of document.querySelectorAll('[data-preview-link]')) link.href = src;
+  document.querySelector('#preview-version').textContent = data.tag_name;
   renderCrop();
 }
 
-async function refreshDownload() {
+async function refreshRelease() {
   try {
     const response = await fetch('https://api.github.com/repos/alen-ich/hs-bg/releases/latest', {
       credentials: 'omit', cache: 'no-cache', signal: AbortSignal.timeout(6000)
     });
     if (!response.ok) return;
     const data = await response.json();
-    const latest = windowsRelease(data);
-    if (!latest) return;
-    client = latest;
-    renderDownload(document.documentElement.lang);
-    await loadPreviews(data);
+    if (data.draft || data.prerelease || !/^v\d+\.\d+\.\d+$/.test(data.tag_name) ||
+        !Array.isArray(data.assets)) return;
+    updateDownload(data);
+    await updatePreview(data);
   } catch {
-    // A failed preview must never undo a successful ZIP update.
+    // The static page has the verified ZIP and preview when GitHub is unavailable.
   }
-}
-
-function localize(language) {
-  const en = language === 'en';
-  document.documentElement.lang = language;
-  for (const translation of translations) {
-    translation.element.textContent = translation[language];
-  }
-  for (const button of languages) {
-    button.setAttribute('aria-pressed', String(button.lang === language));
-  }
-  description.content = en ? description.dataset.description : russianDescription;
-  menu.setAttribute('aria-label', en ? 'Menu' : 'Меню');
-  dialog.querySelector('button').setAttribute('aria-label', en ? 'Close' : 'Закрыть');
-  renderPreview(language);
-  screenshot.alt = en ? 'Combat odds, build progress and purchase advice' : 'Прогноз боя, прогресс сборки и совет по покупке';
-  renderDownload(language);
-}
-
-const url = new URL(location.href);
-let preference = url.searchParams.get('lang');
-try { preference ||= localStorage.getItem('hsbg-language'); } catch {}
-if (!['ru', 'en'].includes(preference)) preference = navigator.language.startsWith('ru') ? 'ru' : 'en';
-localize(preference);
-refreshDownload();
-
-for (const button of languages) {
-  button.addEventListener('click', () => {
-    localize(button.lang);
-    try { localStorage.setItem('hsbg-language', button.lang); } catch {}
-    const current = new URL(location.href);
-    current.searchParams.set('lang', button.lang);
-    if (current.protocol !== 'file:') history.replaceState(null, '', current);
-  });
 }
 
 function showMenu(open) {
@@ -175,21 +125,68 @@ document.addEventListener('keydown', event => {
     menu.focus();
   }
 });
+
 function showExample(view) {
+  if (walkthrough.dataset.view === view) return;
   walkthrough.dataset.view = view;
   renderCrop();
   for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
   for (const panel of examples) panel.hidden = panel.dataset.view !== view;
+  cropAnimation?.cancel();
+  if (!reducedMotion.matches) {
+    cropAnimation = crop.animate([{opacity: .65}, {opacity: 1}], {duration: 200, easing: 'ease-out'});
+  }
 }
 for (const button of views) {
   button.addEventListener('click', () => showExample(button.dataset.view));
 }
 document.querySelector('.forecast').addEventListener('click', () => showExample('combat'));
-preview.addEventListener('click', () => {
-  dialog.showModal();
-  const shot = dialog.querySelector('.shot');
-  shot.scrollLeft = walkthrough.dataset.view === 'shop' ? shot.scrollWidth : 0;
-});
+for (const link of document.querySelectorAll('[data-preview-link]')) {
+  link.addEventListener('click', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !dialog.showModal) return;
+    event.preventDefault();
+    dialog.showModal();
+    const shot = dialog.querySelector('.shot');
+    shot.scrollLeft = link === preview && walkthrough.dataset.view === 'shop' ? shot.scrollWidth : 0;
+  });
+}
 dialog.addEventListener('click', event => {
   if (event.target === dialog && !dialog.matches(':hover')) dialog.close();
 });
+
+function openLinkedDetails(hash) {
+  if (hash === '#privacy') {
+    const details = document.querySelector('#match-data');
+    details.open = true;
+    details.scrollIntoView();
+    return;
+  }
+  if (['#verify', '#match-data'].includes(hash)) {
+    document.getElementById(hash.slice(1)).open = true;
+  }
+}
+for (const link of document.querySelectorAll('a[href="#verify"], a[href="#match-data"]')) {
+  link.addEventListener('click', event => {
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      openLinkedDetails(link.hash);
+    }
+  });
+}
+window.addEventListener('hashchange', () => openLinkedDetails(location.hash));
+openLinkedDetails(location.hash);
+
+if (navigator.share) {
+  for (const link of document.querySelectorAll('[data-share]')) {
+    link.addEventListener('click', async event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      try {
+        await navigator.share({title: 'Rollbert', url: link.dataset.share});
+      } catch (error) {
+        if (error.name !== 'AbortError') location.href = link.href;
+      }
+    });
+  }
+}
+
+refreshRelease();
