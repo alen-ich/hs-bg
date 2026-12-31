@@ -1,21 +1,29 @@
 $ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 if ($env:HS_BG_BUILD -notmatch '^[1-9][0-9]*$') { throw 'Missing build number.' }
-$app = 'target/release/hs-bg-overlay.exe'
-$out = 'target/github'
+
+# The .NET Framework compiler parses forward slashes as option delimiters.
+# Use absolute native paths for sources, output files and embedded resources.
+$root = Split-Path -Parent $PSScriptRoot
+$app = Join-Path $root 'target\release\hs-bg-overlay.exe'
+$out = Join-Path $root 'target\github'
 New-Item -Type Directory -Force -Path $out | Out-Null
-$csc = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-& $csc /nologo /codepage:65001 /target:exe /main:GitHubSetupTests "/out:$out/Tests.exe" tools/GitHubSetup.cs tools/GitHubSetupTests.cs
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$source = Join-Path $PSScriptRoot 'GitHubSetup.cs'
+$testSource = Join-Path $PSScriptRoot 'GitHubSetupTests.cs'
+$tests = Join-Path $out 'Tests.exe'
+$manifest = Join-Path $out 'release.txt'
+$setup = Join-Path $out 'HS-BG-Setup.exe'
+
+& $csc /nologo /codepage:65001 /target:exe /main:GitHubSetupTests "/out:$tests" $source $testSource
 if ($LASTEXITCODE) { throw 'Installer test compilation failed.' }
-& "$out/Tests.exe"
+& $tests
 if ($LASTEXITCODE) { throw "Installer tests failed ($LASTEXITCODE)." }
 $hash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
-"$env:HS_BG_BUILD|$hash" | Set-Content -Encoding ascii "$out/release.txt"
-$setup = "$out/HS-BG-Setup.exe"
-& $csc /nologo /codepage:65001 /target:winexe /optimize+ /platform:x64 "/out:$setup" "/resource:$app,hs-bg-overlay.exe" "/resource:$out/release.txt,release.txt" tools/GitHubSetup.cs
+"$env:HS_BG_BUILD|$hash" | Set-Content -Encoding ascii -LiteralPath $manifest
+& $csc /nologo /codepage:65001 /target:winexe /optimize+ /platform:x64 "/out:$setup" "/resource:$app,hs-bg-overlay.exe" "/resource:$manifest,release.txt" $source
 if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-if ((Get-Item $setup).Length -gt 96MB) { throw 'Installer exceeds download limit.' }
-$assembly = [Reflection.Assembly]::LoadFile((Resolve-Path $setup).Path)
+if ((Get-Item -LiteralPath $setup).Length -gt 96MB) { throw 'Installer exceeds download limit.' }
+$assembly = [Reflection.Assembly]::LoadFile($setup)
 $stream = $assembly.GetManifestResourceStream('hs-bg-overlay.exe')
 try {
     if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $hash) {
