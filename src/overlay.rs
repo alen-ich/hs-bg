@@ -72,10 +72,18 @@ pub(crate) fn hud_help() -> String {
 struct HudPages {
     last_phase: Option<(u64, Phase)>,
     tab: Tab,
+    show_waiting: bool,
     meta_page: usize,
     rows_per_page: Option<usize>,
 }
 impl HudPages {
+    fn toggle(&mut self, enabled: &mut bool, waiting: bool) {
+        // An enabled HUD can still be invisible while waiting for the first game event.
+        let idle = waiting && self.tab == Tab::Match;
+        *enabled = !*enabled || (idle && !self.show_waiting);
+        self.show_waiting = idle && *enabled;
+    }
+
     fn fit(&mut self, height: f32, font: f32) {
         let available = (height - 20. * font.clamp(13., 16.)).max(0.);
         let rows = (available / builds::row_height(font)).floor();
@@ -187,6 +195,7 @@ struct Overlay {
     hotkeys: Hotkeys,
     tray: crate::tray::Tray,
     log: LogReader,
+    log_config: crate::log_config::Status,
     history: crate::history::History,
     stats: StatsFeed,
     compass: crate::tavern_compass::Feed,
@@ -301,10 +310,11 @@ impl Overlay {
         let settings = Settings::load(path.as_deref());
         Ok(Self {
             window,
-            game: ForegroundGame::at_startup(),
+            game: ForegroundGame::default(),
             hotkeys: Hotkeys::new(&cc.egui_ctx)?,
             tray: crate::tray::Tray::new(raw.hwnd.get() as _),
             log: Default::default(),
+            log_config: crate::log_config::Status::check(),
             history: crate::history::History::load(path.as_deref()),
             stats: Default::default(),
             compass: Default::default(),
@@ -362,6 +372,47 @@ impl Overlay {
     fn usable(&self) -> bool {
         !self.log.catching_up() && !self.log.game.capped
     }
+    fn waiting_for_match(&self) -> bool {
+        self.usable()
+            && !self.log.game.pick.visible()
+            && self.log.game.hud_view().is_none()
+            && self.log.game.hud_result().is_none()
+    }
+    fn waiting_message(&self) -> &'static str {
+        use crate::log_config::Status;
+        let game = self.game.log_location().map(|(_, start)| start);
+        if matches!(self.log_config, Status::Restart(start) if Some(start) == game) {
+            tr!(
+                "Запись включена. После партии полностью закрой Hearthstone и запусти игру заново.",
+                "Logging enabled. After this match, quit and restart Hearthstone."
+            )
+        } else if matches!(self.log_config, Status::Missing) {
+            tr!(
+                "Для подсказок нужен журнал игры. Включи Power.log на вкладке «Матч» в Rollbert (Ctrl+Shift+M).",
+                "Tips require game logging. Enable Power.log on the Match tab in Rollbert (Ctrl+Shift+M)."
+            )
+        } else if matches!(self.log_config, Status::Error(_)) {
+            tr!(
+                "Не удалось настроить log.config.",
+                "Could not configure log.config."
+            )
+        } else if game.is_none() {
+            tr!(
+                "Запусти Hearthstone и открой окно игры.",
+                "Start Hearthstone and focus the game window."
+            )
+        } else if self.log.source().is_none() {
+            tr!(
+                "Hearthstone запущен, но Power.log пока нет. Если матч уже идёт, перезапусти игру после партии.",
+                "Hearthstone is running but Power.log is missing. If already playing, restart the game after this match."
+            )
+        } else {
+            tr!(
+                "Открой одиночные «Поля сражений». Подсказки появятся при выборе героя.",
+                "Start a solo Battlegrounds match. Tips appear at hero selection."
+            )
+        }
+    }
     fn save(&mut self) {
         if self.saved == self.settings {
             return;
@@ -409,7 +460,8 @@ impl Overlay {
                 self.save();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if e.id == self.hotkeys.toggle.id() {
-                self.settings.enabled = !self.settings.enabled;
+                let waiting = active && !self.editing && self.waiting_for_match();
+                self.hud.toggle(&mut self.settings.enabled, waiting);
             } else if e.id == self.hotkeys.edit.id() && active && self.settings.enabled {
                 self.editing = !self.editing;
             } else if e.id == self.hotkeys.reset.id() {
@@ -2674,6 +2726,7 @@ impl Overlay {
             }
             None => {
                 ui.label(tr!("Ожидание матча", "Waiting for a match"));
+                hud::small(ui, self.waiting_message());
             }
         }
     }
@@ -3406,12 +3459,10 @@ impl Overlay {
                                         report.through, report.heroes.len(), report.minions.len(), report.timewarp.len()
                                     ));
                                 }
-                                if self.usable()
-                                    && !self.log.game.pick.visible()
-                                    && self.log.game.hud_view().is_none()
-                                    && self.log.game.hud_result().is_none()
-                                {
-                                    companion::waiting(ui);
+                                if self.waiting_for_match() {
+                                    let message = self.waiting_message();
+                                    let start = self.game.log_location().map(|(_, start)| start);
+                                    companion::waiting(ui, message, &mut self.log_config, start);
                                 } else {
                                     self.build_suggestion(ui);
                                     companion::surface().show(ui, |ui| {
@@ -3579,6 +3630,9 @@ impl eframe::App for Overlay {
         }
         self.hero_advice.poll(selected);
         let match_active = self.log.game.hud_view().is_some();
+        if !self.settings.enabled || pick || match_active || self.log.game.hud_result().is_some() {
+            self.hud.show_waiting = false;
+        }
         let ocr_active = self.usable() && (pick || match_active);
         let capture = if self.settings.auto_ocr && ocr_active && !self.editing {
             bounds.and_then(|b| {
@@ -3733,6 +3787,7 @@ impl eframe::App for Overlay {
             .filter(|_| {
                 self.editing
                     || self.hud.tab != Tab::Match
+                    || self.hud.show_waiting
                     || pick
                     || match_active
                     || show_result
@@ -4115,6 +4170,36 @@ mod tests {
         popup.y -= 1;
         yield_to_scout(&mut markers, &popup);
         assert!(markers.is_empty());
+    }
+
+    #[test]
+    fn toggle_opens_an_idle_match_panel_even_when_the_hud_is_enabled() {
+        for initial in [true, false] {
+            let mut hud = HudPages::default();
+            let mut enabled = initial;
+            hud.toggle(&mut enabled, true);
+            assert!(enabled && hud.show_waiting);
+            hud.toggle(&mut enabled, true);
+            assert!(!enabled && !hud.show_waiting);
+            hud.toggle(&mut enabled, true);
+            assert!(enabled && hud.show_waiting);
+        }
+    }
+
+    #[test]
+    fn toggle_still_hides_a_live_match_or_a_visible_build_guide() {
+        for (tab, waiting) in [(Tab::Match, false), (Tab::Meta, true)] {
+            let mut hud = HudPages {
+                tab,
+                ..Default::default()
+            };
+            let mut enabled = true;
+            hud.toggle(&mut enabled, waiting);
+            assert!(!enabled && !hud.show_waiting);
+            hud.toggle(&mut enabled, waiting);
+            assert!(enabled && !hud.show_waiting);
+            assert_eq!(hud.tab, tab);
+        }
     }
 
     #[test]
