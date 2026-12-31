@@ -177,6 +177,21 @@ enum Trigger {
     Fish,
     Ghoulacabra,
     Gibling,
+    Lurker,
+    Mutalisk,
+    Icehowl,
+    Thornseer,
+    TimewarpedPiper,
+    Swarmguard,
+    Lockbox,
+    Bananas,
+    Chicken,
+    Chimera,
+    JellyBelly,
+    ArmsDealer,
+    LostSpirit,
+    Banshee,
+    Nellie,
     Moroes,
 }
 
@@ -185,9 +200,13 @@ impl Trigger {
         matches!(
             self,
             Self::Spawn { .. }
+                | Self::Chicken
                 | Self::Skull
                 | Self::Fish
                 | Self::Gibling
+                | Self::LostSpirit
+                | Self::Banshee
+                | Self::Nellie
                 | Self::Moroes
                 | Self::Mummifier
                 | Self::Plague
@@ -265,6 +284,7 @@ struct Unit {
     elemental: bool,
     deathrattle: bool,
     tribe: Tribe,
+    other_tribe: Option<Tribe>,
     resilient: bool,
     stealth: bool,
     rally: bool,
@@ -280,9 +300,11 @@ struct Unit {
     wing: bool,
     progress: i64,
     sacrifice: bool,
+    defensive_sacrifice: bool,
     golem: bool,
     battlecry: bool,
     grants_card: bool,
+    rally_card: bool,
     hp_per_gain: i64,
     hand_slot: u32,
     rituals: u8,
@@ -353,6 +375,8 @@ fn unit(
         _ if rules::ability(base) != Trigger::None => rules::ability(base),
         _ if !t.deathrattle => Trigger::None,
         "BG23_318" => Trigger::Leeroy,
+        // Only a ship with a discovered crew has the deathrattle tag.
+        "BG34_Giant_074t" => Trigger::Nellie,
         "BG23_017" => Trigger::Champion,
         "BG36_116" => Trigger::Underrot,
         "BG37_051" => Trigger::Infestor,
@@ -367,7 +391,7 @@ fn unit(
         "BG28_300" => spawn(2 * mult as u8, 1, 1, false, false, true, false),
         "BG30_125" => spawn(3 * mult as u8, 1, 1, false, false, true, false),
         "BG25_010" => spawn(mult as u8, 2, 1, false, true, true, false),
-        "BG26_RLK_833" => spawn(1, 7 * mult, 7 * mult, false, false, true, false),
+        "BG26_RLK_833" => Trigger::Chicken,
         "BG29_611" => spawn(1, mult, mult, false, false, false, true),
         "BG19_010" => spawn(1, 2 * mult, 3 * mult, true, false, false, false),
         "BG26_800" => spawn(2 * mult as u8, 0, 1, true, false, false, false),
@@ -407,7 +431,10 @@ fn unit(
         Trigger::Goldrinn if base == "BG34_Giant_362" => (2 * mult, 0),
         Trigger::UndeadMission => (first, second.max(10 * mult)),
         Trigger::FullBoardMission => (first, second.max(2 * mult)),
-        Trigger::Scourfin => (first.max(7), 0),
+        Trigger::Thornseer => (first, 0),
+        Trigger::TimewarpedPiper => (first, second.max(mult)),
+        Trigger::Kalec => (first.max(2 * mult), second.max(2 * mult)),
+        Trigger::Scourfin => (first.max(10 * mult), 0),
         Trigger::Hyena => (first.max(3 * mult), second.max(4 * mult)),
         Trigger::Ghoulacabra => (first.max(4 * mult), second.max(3 * mult)),
         Trigger::Peggy => (first.max(2), second.max(3)),
@@ -446,6 +473,12 @@ fn unit(
         } else if base == "BG37_014" {
             // Build 258741 returns 9/1 (golden 18/1) despite the 8/3 catalogue.
             9 * mult
+        } else if matches!(
+            base,
+            "BG37_001" | "BG34_856" | "BG37_Giant_524" | "BG32_336"
+        ) {
+            // Build 258741 returns these as 3/1 despite older catalogue stats.
+            3 * mult
         } else if matches!(base, "BG37_005" | "BG37_018") {
             2 * mult
         } else if matches!(base, "BG34_Giant_306" | "BG34_690" | "BG37_034") {
@@ -472,6 +505,12 @@ fn unit(
             || face.is_some_and(|v| v.tribe.split(" / ").any(|r| r == "Elemental")),
         deathrattle: t.deathrattle,
         tribe,
+        other_tribe: face.and_then(|f| {
+            f.tribe
+                .split(" / ")
+                .map(Tribe::parse)
+                .find(|&t| t != tribe && t != Tribe::Neutral)
+        }),
         resilient: c.resilient.unwrap_or_else(|| {
             rules::keyword(text, "Resilient")
                 || matches!(base, "BG37_005" | "BG37_006" | "BG37_008")
@@ -515,11 +554,13 @@ fn unit(
         wing: false,
         progress: 0,
         sacrifice: false,
+        defensive_sacrifice: false,
         golem: false,
         battlecry: text.contains("Battlecry:") || text.starts_with("Battlecry "),
         grants_card: matches!(base, "BG33_821" | "BG26_LOOT_534" | "BG34_694")
             || (text.contains("Get ") || trigger == Trigger::Festergut)
-                && (text.contains("Deathrattle") || text.contains("Rally")),
+                && text.contains("Deathrattle"),
+        rally_card: text.contains("Get ") && text.contains("Rally"),
         hp_per_gain: 0,
         hand_slot: 0,
         rituals: 0,
@@ -659,9 +700,12 @@ impl Opening {
                         break;
                     }
                 }
-                f.partial |= f.rows[i]
-                    .iter()
-                    .any(|u| matches!(u.trigger, Trigger::Bassgill | Trigger::Forager));
+                f.partial |= f.rows[i].iter().any(|u| {
+                    matches!(
+                        u.trigger,
+                        Trigger::Bassgill | Trigger::Forager | Trigger::Scourfin
+                    )
+                });
             }
         }
         if self.live && f.first.is_none() {

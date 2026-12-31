@@ -81,12 +81,10 @@ impl Row {
         let mut team = [0, 0];
         let mut colossi = [0; 7];
         let mut count = 0;
-        let filled = fits && self.units.len() == 7;
+        let filled = fits && self.units.len() == 7 && !self.side.trap_pending;
         for (i, u) in self.units.iter_mut().enumerate() {
-            if filled && u.trigger == Trigger::FullBoardMission && u.amount > 0 {
-                u.amount = 0;
-                team[0] += u.secondary;
-                team[1] += u.mult;
+            if filled {
+                u.finish_board_mission(&mut team);
             }
             if fits && i == index {
                 continue;
@@ -176,8 +174,16 @@ impl Row {
         // Remove the whole damage batch before resolving friendly summons.
         let mut dead = [None; 7];
         let mut removed = 0;
+        let mut chimera_buffs = 0;
         for (i, item) in dead.iter_mut().enumerate().take(self.units.len()) {
             let at = i - removed;
+            if self.units[at].trigger == Trigger::TimewarpedPiper {
+                let u = &mut self.units[at];
+                self.gem_bonus[0] += std::mem::take(&mut u.progress) * u.secondary;
+            }
+            if self.units[at].trigger == Trigger::Chimera {
+                chimera_buffs += std::mem::take(&mut self.units[at].progress);
+            }
             if self.units[at].hp <= 0 {
                 *item = Some((at, self.units.remove(at), defending && at < self.next));
                 if at < self.next {
@@ -185,6 +191,10 @@ impl Row {
                 }
                 removed += 1;
             }
+        }
+        // Lethal damage still triggers Chimera, before any death summons.
+        for _ in 0..chimera_buffs {
+            self.buff_types(2, 1, rng);
         }
         if removed == 0 {
             return;
@@ -501,6 +511,9 @@ impl Row {
                     if !infestor {
                         for u in &mut self.units {
                             u.buff(c.mult, 0);
+                            if u.trigger == Trigger::Nzoth {
+                                u.secondary += c.mult;
+                            }
                         }
                     }
                 }
@@ -562,7 +575,7 @@ impl Row {
                 .map(|u| u.mult * 3)
                 .sum();
             self.gems(gems, |_| true, rng);
-            if c.grants_card {
+            if c.rally_card {
                 self.gain_cards(c, rng);
             }
         }
@@ -639,6 +652,14 @@ impl Row {
 }
 
 impl Unit {
+    fn finish_board_mission(&mut self, bonus: &mut [i64; 2]) {
+        if self.trigger == Trigger::FullBoardMission && self.amount > 0 {
+            self.amount = 0;
+            bonus[0] += self.secondary;
+            bonus[1] += self.mult;
+        }
+    }
+
     // Return damage prevented by this hit, including non-final shield charges.
     fn damage(&mut self, n: i64) -> i64 {
         if n <= 0 {
@@ -648,6 +669,13 @@ impl Unit {
             self.shield = self.extra_shields > 0;
             self.extra_shields = self.extra_shields.saturating_sub(1);
             return n;
+        }
+        if self.trigger == Trigger::Chimera && self.hp > 0 {
+            self.progress += self.mult;
+        }
+        if self.trigger == Trigger::TimewarpedPiper && self.hp > 0 && self.amount > 0 {
+            self.amount -= 1;
+            self.progress += 1;
         }
         self.hp -= n;
         0
@@ -750,6 +778,14 @@ fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut 
     if boost > 0 {
         us.units[attacker].buff(boost, 0);
     }
+    // Heroic Inspiration delivers its reward before the attacking minion's Rally.
+    if us.side.inspiration > 0 {
+        us.side.inspiration -= 1;
+        if us.side.inspiration == 0 {
+            us.side.inspiration = 15;
+            us.resource(1, rng);
+        }
+    }
     let attacker = us.rally(attacker, rng);
     us.units[attacker].stealth = false;
     let actor = us.units[attacker];
@@ -838,6 +874,7 @@ fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut 
     let mut blocked = hit(d, a);
     a.atk = power;
     let reflected = if immune { 0 } else { hit(a, d) };
+    let counterkill = a.hp <= 0;
     let mut kills = i64::from(d.hp <= 0);
     if them.side.glory && a.hp <= 0 && d.hp > 0 {
         d.buff(1, 0);
@@ -883,7 +920,12 @@ fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut 
             near[rng.pick(2)] = None;
         }
         for j in near.into_iter().flatten() {
-            blocked += them.units[j].damage(excess);
+            let neighbour = &mut them.units[j];
+            blocked += neighbour.damage(if neighbour.resilient {
+                (excess + 1) / 2
+            } else {
+                excess
+            });
         }
     }
     if kill_attacker {
@@ -915,9 +957,33 @@ fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut 
     }
     us.shields_lost(initial[0], reflected);
     them.shields_lost(initial[1], blocked);
+    if std::mem::take(&mut them.side.trap_pending)
+        && them.units.len() == 7
+        && them.units.iter().all(|u| u.hp > 0)
+    {
+        let mut gain = [0, 0];
+        for u in &mut them.units {
+            u.finish_board_mission(&mut gain);
+        }
+        for u in &mut them.units {
+            u.buff(gain[0], gain[1]);
+        }
+    }
     if actor.trigger == Trigger::Pagle && actor.progress == 0 && them.units[t].hp <= 0 {
         us.units[attacker].progress = 1;
         us.resource(actor.mult, rng);
+    }
+    for (row, count) in [(&mut *us, kills), (&mut *them, i64::from(counterkill))] {
+        if count > 0 {
+            for u in &mut row.units {
+                if u.trigger == Trigger::Mutalisk && u.hp > 0 {
+                    u.buff(3 * u.mult * count, 0);
+                }
+                if u.trigger == Trigger::Icehowl && u.hp > 0 {
+                    u.buff(0, 3 * u.mult * count);
+                }
+            }
+        }
     }
     settle(us, them, rng);
 }
@@ -1232,6 +1298,182 @@ mod tests {
             ..Default::default()
         };
         super::super::unit(&card, None, &mut false, &mut true).unwrap()
+    }
+
+    #[test]
+    fn scourfin_respects_public_hand_total_over_scout_estimates() {
+        let mut r = row(vec![]);
+        r.pool = std::sync::Arc::new(Pool {
+            units: vec![Unit::body(3, 3, Tribe::Murloc)],
+            banned: vec![],
+        });
+        r.side.hidden_hand = true;
+        r.side.hand_size = 1;
+        r.side.scout_buffs = [5, 1];
+        r.side.hand_total = Some([8, 7]);
+        r.rattles(effect(1, "BG34_Giant_017", true), 0, &mut Random(3));
+        assert_eq!((r.units[0].atk, r.units[0].hp), (18, 17));
+        assert_eq!(r.side.hand_total, Some([0, 0]));
+    }
+
+    #[test]
+    fn heroic_inspiration_and_rally_each_add_one_card_before_damage() {
+        let mut r = row(vec![
+            Unit {
+                rally: true,
+                rally_card: true,
+                tribe: Tribe::Pirate,
+                ..unit(1, 4, 6)
+            },
+            Unit {
+                amount: 2,
+                secondary: 3,
+                ..effect(2, "BG34_Giant_327", false)
+            },
+        ]);
+        r.side.inspiration = 1;
+        let mut enemy = row(vec![unit(3, 40, 12)]);
+        strike_at(&mut r, &mut enemy, 0, 0, &mut Random(8));
+        assert_eq!(enemy.units[0].hp, 4);
+        assert_eq!((r.side.hand_size, r.side.inspiration), (2, 15));
+    }
+
+    #[test]
+    fn rally_alone_does_not_grant_a_second_card_on_death() {
+        let mut r = row(vec![
+            Unit {
+                rally: true,
+                rally_card: true,
+                ..unit(1, 2, 1)
+            },
+            unit(2, 1, 3),
+        ]);
+        let mut rng = Random(8);
+        strike_at(&mut r, &mut row(vec![unit(3, 5, 5)]), 0, 0, &mut rng);
+        assert_eq!(r.side.hand_size, 1);
+    }
+
+    #[test]
+    fn pack_copy_keeps_three_three_as_the_original_deity_grows() {
+        let mut r = row(vec![
+            Unit {
+                deity: true,
+                ..Unit::body(17, 9, Tribe::Aberration)
+            },
+            effect(2, "BG37_050", false),
+        ]);
+        r.side.secrets.push(crate::battle::Secret::Pack);
+        r.defending_secrets(0, &mut Random(1));
+        assert_eq!((r.units[0].atk, r.units[0].hp), (19, 10));
+        assert_eq!((r.units[1].atk, r.units[1].hp), (3, 3));
+    }
+
+    #[test]
+    fn thornseer_upgrades_gems_in_the_middle_of_the_first_wave() {
+        let mut r = row(vec![
+            unit(1, 3, 3),
+            Unit {
+                amount: 1,
+                ..effect(2, "BG37_037", false)
+            },
+            unit(3, 3, 3),
+        ]);
+        r.gem_bonus = [3, 0];
+        r.gems(3, |_| true, &mut Random(1));
+        assert_eq!(r.gem_bonus, [5, 3]);
+        assert_eq!(r.units[0].gem_stats, [16, 9]);
+        assert_eq!(r.units[1].gem_stats, [16, 9]);
+        assert_eq!(r.units[2].gem_stats, [18, 12]);
+    }
+
+    #[test]
+    fn piper_needs_real_damage_and_stops_after_three_hits() {
+        let mut r = row(vec![Unit {
+            amount: 3,
+            shield: true,
+            ..effect(1, "BG34_Giant_069", false)
+        }]);
+        for expected in [0, 1, 2, 3, 3] {
+            r.units[0].damage(1);
+            r.deaths(&mut Random(4));
+            assert_eq!(r.gem_bonus, [expected, 0]);
+        }
+    }
+
+    #[test]
+    fn defensive_sacrifice_gives_maximum_health_only_once() {
+        let input = crate::battle::Inputs {
+            attached: vec![
+                (1, "BG36_MidGameEffect_000t2e2".into()),
+                (1, "BG36_MidGameEffect_000t2e3".into()),
+            ],
+            ..Default::default()
+        };
+        let mut r = row(vec![
+            Unit {
+                max_hp: 23,
+                ..unit(1, 12, -15)
+            },
+            unit(2, 46, 38),
+        ]);
+        input.attach(&mut r.units[0]);
+        assert!(!r.units[0].fresh().defensive_sacrifice);
+        r.deaths(&mut Random(3));
+        assert_eq!((r.units[0].atk, r.units[0].hp), (46, 61));
+    }
+
+    #[test]
+    fn egg_on_opening_board_summons_the_same_chicken_as_a_generated_egg() {
+        let mut r = row(vec![]);
+        r.rattles(effect(1, "BG26_RLK_833", true), 0, &mut Random(2));
+        assert!(r.units[0].undead);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (3, 3));
+        r.side.beasts = [4, 4];
+        r.undead_bonus = 2;
+        r.rattles(effect(2, "BG26_RLK_833", true), 1, &mut Random(3));
+        assert_eq!((r.units[1].atk, r.units[1].hp), (9, 7));
+    }
+
+    #[test]
+    fn lockbox_advancement_is_not_another_card_for_peggy() {
+        let mut r = row(vec![
+            effect(1, "BG25_032", false),
+            Unit::body(2, 2, Tribe::Pirate),
+        ]);
+        let mut rng = Random(3);
+        let box_card = effect(3, "BG36_521", true);
+        r.gain_cards(box_card, &mut rng);
+        r.gain_cards(box_card, &mut rng);
+        assert_eq!((r.units[1].atk, r.side.hand_size), (4, 1));
+        r.gain_cards(effect(4, "BG37_326", true), &mut rng);
+        assert_eq!((r.units[1].atk, r.side.hand_size), (8, 3));
+        r.side.lockbox_turns = 1;
+        r.gain_cards(box_card, &mut rng);
+        assert_eq!(
+            (r.units[1].atk, r.side.hand_size, r.side.lockbox_turns),
+            (10, 3, 0)
+        );
+    }
+
+    #[test]
+    fn full_board_mission_waits_for_the_trap_exchange() {
+        for (damage, expected) in [(1, 3), (5, 1)] {
+            let mut r = row((1..=6).map(|id| unit(id, 1, 3)).collect());
+            r.units[0] = Unit {
+                amount: 1,
+                secondary: 2,
+                ..effect(1, "BG37_400", false)
+            };
+            r.side.secrets.push(crate::battle::Secret::Venomstrike);
+            strike_at(
+                &mut row(vec![unit(8, damage, 5)]),
+                &mut r,
+                0,
+                1,
+                &mut Random(9),
+            );
+            assert_eq!(r.units[2].atk, expected);
+        }
     }
 
     #[test]
@@ -1669,6 +1911,104 @@ mod tests {
             r.deaths(&mut Random(1));
             assert_eq!((r.units[0].atk, r.units[0].hp), (atk, 1));
         }
+    }
+
+    #[test]
+    fn random_deathrattle_monkey_uses_prior_spells_and_in_combat_casts_once() {
+        let mut r = row(vec![]);
+        r.side.tavern_casts = 11;
+        r.pool = std::sync::Arc::new(Pool {
+            units: vec![effect(1, "BG37_330", true)],
+            banned: vec![],
+        });
+        let mut rng = Random(9);
+        r.rattles(effect(2, "BG34_Giant_362", true), 0, &mut rng);
+        r.rattles(effect(3, "BGS_008", true), 0, &mut rng);
+        assert_eq!(r.units[0].amount, 28);
+        r.units[0].hp = 0;
+        r.deaths(&mut rng);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (32, 32));
+    }
+
+    #[test]
+    fn nzoth_keeps_deity_upgrades_but_drops_tormentors_summon_attack() {
+        let mut r = row(vec![Unit {
+            amount: 33,
+            ..effect(1, "BG37_049", false)
+        }]);
+        r.side.sigil = Some(crate::battle::Sigil {
+            id: 132510,
+            remaining: 0,
+            stats: [17, 13],
+        });
+        let mut rng = Random(4);
+        r.awaken(1, &mut rng);
+        assert_eq!(r.units[1].atk, 50);
+        r.deity(2, 1);
+        r.units[1].hp = 0;
+        r.deaths(&mut rng);
+        assert_eq!(r.side.sigil.unwrap().stats, [19, 14]);
+    }
+
+    #[test]
+    fn chimera_requires_damage_and_can_buff_allies_on_lethal() {
+        let mut r = row(vec![
+            Unit {
+                shield: true,
+                tribe: Tribe::All,
+                ..effect(1, "BG34_Giant_679", false)
+            },
+            Unit::body(3, 4, Tribe::Pirate),
+            Unit::body(2, 3, Tribe::Pirate),
+            Unit::body(1, 1, Tribe::Mech),
+        ]);
+        let mut rng = Random(4);
+        r.units[0].damage(1);
+        r.deaths(&mut rng);
+        assert_eq!(r.units[3].atk, 1);
+        r.units[0].damage(5);
+        r.deaths(&mut rng);
+        assert_eq!(r.units.len(), 3);
+        assert_eq!((r.units[2].atk, r.units[2].hp), (3, 2));
+        assert_eq!(r.units[0].atk + r.units[1].atk, 7);
+    }
+
+    #[test]
+    fn nellie_requires_a_crew_and_scourfin_can_use_a_hidden_hand() {
+        let mut r = row(vec![]);
+        r.pool = std::sync::Arc::new(Pool {
+            units: vec![Unit::body(3, 4, Tribe::Pirate)],
+            banned: vec![],
+        });
+        let mut rng = Random(4);
+        r.rattles(effect(1, "BG34_Giant_074t", false), 0, &mut rng);
+        assert!(r.units.is_empty());
+        r.rattles(effect(1, "BG34_Giant_074t", true), 0, &mut rng);
+        assert_eq!((r.units.len(), r.side.hand_size), (1, 1));
+        r.side.hidden_hand = true;
+        r.side.hand_size = 2;
+        r.rattles(effect(2, "BG34_Giant_017", true), 1, &mut rng);
+        assert_eq!(r.side.hand_size, 1);
+        assert_eq!((r.units[1].atk, r.units[1].hp), (13, 14));
+    }
+
+    #[test]
+    fn stitched_undead_apply_their_component_effects() {
+        let mut r = row(vec![
+            effect(1, "BG26_RLK_824", false),
+            effect(2, "BG25_005", false),
+        ]);
+        let mut rng = Random(10);
+        let token = Unit {
+            returned: true,
+            ..Unit::body(3, 1, Tribe::Undead)
+        };
+        r.insert(2, token, &mut rng);
+        assert_eq!(r.units[2].atk, 4);
+        assert_eq!((r.units[1].atk, r.units[1].hp), (6, 8));
+        r.rattles(effect(3, "BG26_GIL_513", true), 0, &mut rng);
+        r.rattles(effect(4, "BG_RLK_957", true), 0, &mut rng);
+        assert_eq!((r.units[2].atk, r.units[2].hp), (7, 2));
     }
 
     #[test]

@@ -300,6 +300,13 @@ impl Row {
         let m = c.mult;
         match c.trigger {
             OozeRattle => self.gain_cards(c, rng),
+            Lockbox => self.gain_cards(c, rng),
+            Swarmguard => {
+                self.undead_bonus += m;
+                for u in self.units.iter_mut().filter(|u| u.undead) {
+                    u.buff(m, 0);
+                }
+            }
             Cat => {
                 self.insert(i + 1, Unit::body(m, m, Tribe::Beast), rng);
             }
@@ -352,16 +359,15 @@ impl Row {
             }
             _ => {}
         }
-        let bonus: i64 = self
+        let bonus = self
             .units
             .iter()
             .filter(|u| u.trigger == Kalec)
-            .map(|u| 2 * u.mult)
-            .sum();
-        if bonus > 0 {
+            .fold([0, 0], |[a, h], u| [a + u.amount, h + u.secondary]);
+        if bonus != [0, 0] {
             for u in &mut self.units {
                 if u.is(Tribe::Dragon) {
-                    u.buff(bonus, bonus);
+                    u.buff(bonus[0], bonus[1]);
                 }
             }
         }

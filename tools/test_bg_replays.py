@@ -7,10 +7,21 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from import_bg_replays import load_game, parse
-from check_bg_draws import load as load_forecasts, summary
+from check_bg_draws import draw_weight, load as load_forecasts, summary
 
 
 class DrawCalibrationTests(unittest.TestCase):
+    def test_draw_odds_preserve_certain_outcomes(self):
+        rows = [dict(match_id=i, actual=a, outcomes=o) for i, (a, o) in enumerate([
+            (2, [0, 0, 10000]), (0, [10000, 0, 0]),
+            (2, [2500, 5000, 2500]), (1, [2500, 5000, 2500]),
+        ])]
+        weight = draw_weight(rows)
+        self.assertAlmostEqual(weight, 3.0)
+        self.assertAlmostEqual(summary(rows, weight=weight)[3], 2.0)
+        with self.assertRaises(ValueError):
+            draw_weight(rows[:2])
+
     def test_conditional_draws_renormalize_and_games_are_clusters(self):
         rows = [
             dict(match_id="a", actual=2, outcomes=[2000, 6000, 2000]),
@@ -56,6 +67,18 @@ def fights(events):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_pack_copy_uses_effective_stats_not_the_deity_definition(self):
+        battle, = fights("""
+            <FullEntity id="50" cardID="TB_Bacon_Secrets_15"/>
+            <TagChange entity="41" tag="313" value="50"/>
+            <TagChange entity="41" tag="47" value="3"/>
+            <TagChange entity="41" tag="45" value="3"/>
+            <TagChange entity="41" tag="47" value="19" defChange=" DEF CHANGE"/>
+            <TagChange entity="41" tag="45" value="10" defChange=" DEF CHANGE"/>
+        """ + SWING + SWING)
+        self.assertEqual(battle["attacks"][0]["rows"][1], [[41, 3, 3, 0]])
+        self.assertEqual(battle["attacks"][1]["rows"][1], [[41, 3, 1, 0]])
+
     def test_salvager_keeps_public_victim_before_stats_reset(self):
         events = minion(50, 9).replace("TEST", "BG31_999")
         events += minion(51, 9) + """

@@ -24,7 +24,29 @@ def load(paths):
                 yield row
 
 
-def summary(rows, nonloss=False):
+def draw_weight(rows):
+    """Fit one draw odds multiplier on a separate set of matches."""
+    draws = sum(row["actual"] == 2 for row in rows)
+    counts = [row["outcomes"][2] for row in rows]
+    if not sum(n == 10000 for n in counts) < draws < sum(n > 0 for n in counts):
+        raise ValueError("No finite positive draw multiplier")
+    low, high = 0.0, 1.0
+
+    def expected(weight):
+        return sum(n * weight / (10000 - n + n * weight) for n in counts)
+
+    while expected(high) < draws:
+        high *= 2
+    for _ in range(50):
+        middle = (low + high) / 2
+        if expected(middle) < draws:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def summary(rows, nonloss=False, weight=1.0):
     # Each match is a cluster. Center its residual by its own fight count
     # times the overall gap, so long and short games get the right weight.
     matches = defaultdict(list)
@@ -33,6 +55,7 @@ def summary(rows, nonloss=False):
         if nonloss and row["actual"] == 1:
             continue
         win, loss, draw = row["outcomes"]
+        draw *= weight
         total = win + draw if nonloss else win + draw + loss
         if not total:
             raise ValueError("Undefined conditional probability")
@@ -52,8 +75,8 @@ def summary(rows, nonloss=False):
     return n, m, observed, expected, gap, margin, squared / n
 
 
-def report(label, rows, nonloss=False):
-    result = summary(rows, nonloss)
+def report(label, rows, nonloss=False, weight=1.0):
+    result = summary(rows, nonloss, weight)
     if not result:
         return
     n, m, actual, expected, gap, margin, brier = result
@@ -64,10 +87,23 @@ def report(label, rows, nonloss=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path)
-    rows = list(load(parser.parse_args().files))
+    parser.add_argument("--turns", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        default=(1, 10000), help="Inclusive turn range")
+    parser.add_argument("--reference", type=Path, help="Disjoint forecasts for an offline odds experiment")
+    args = parser.parse_args()
+    first, last = args.turns
+    rows = [r for r in load(args.files) if first <= r["turn"] <= last]
+    if not rows:
+        parser.error("No confirmed fights in this range")
     print("Sample           fights games  draws  expected gap_pp  approx_95%_pp     Brier")
     report("All", rows)
     report("Given no loss", rows, nonloss=True)
+    if args.reference:
+        reference = [r for r in load([args.reference]) if first <= r["turn"] <= last]
+        if {r["match_id"] for r in reference}.intersection(r["match_id"] for r in rows):
+            parser.error("Reference and evaluation matches overlap")
+        weight = draw_weight(reference)
+        report(f"Odds x{weight:.5f}", rows, weight=weight)
     report("Enemy Forager", (r for r in rows if any(
         (card or "").startswith("BG27_556") for _, card in r["cards"][1])))
     for start, stop in [(1, 3), (3, 5), (5, 9), (9, 13), (13, float("inf"))]:
