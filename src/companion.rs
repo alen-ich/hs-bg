@@ -514,11 +514,15 @@ pub(crate) fn progress(ui: &mut Ui, art: &crate::art::Art, p: &crate::planner::P
                 FontId::proportional(13.),
                 col,
             );
-            resp.on_hover_ui_at_pointer(|ui| {
-                crate::meta_ui::card_preview(ui, art, item.id.as_deref(), &item.name);
-                ui.colored_label(col, &tag);
-                if item.state==State::Substitute{ui.label(tr!("На столе вместо Неудержимого святителя. Применяет освящение в конце хода, а не при розыгрыше заклинания.", "Replaces Surging Sanctifier on your board. Triggers at turn end instead of on spell cast."));}
-            });
+            let note = if item.state == State::Substitute {
+                let detail = tr!("На столе вместо Неудержимого святителя. Применяет освящение в конце хода, а не при розыгрыше заклинания.", "Replaces Surging Sanctifier on your board. Triggers at turn end instead of on spell cast.");
+                format!("{tag}\n{detail}")
+            } else {
+                tag
+            };
+            crate::meta_ui::card_preview(
+                &resp, r, art, item.id.as_deref(), &item.name, Some((col, &note)),
+            );
         }
     });
 }

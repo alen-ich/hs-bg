@@ -93,21 +93,48 @@ fn export_card_faces() {
         } else {
             crate::i18n::Language::English
         });
-        let mut sheet = RgbImage::from_pixel(924, 1659, image::Rgb([13, 14, 17]));
+        let backdrop = image::Rgb([13, 14, 17]);
+        let mut sheet = RgbImage::from_pixel(924, 1995, backdrop);
         for (i, id) in ids.into_iter().enumerate() {
             let face = art.preview(Some(id)).unwrap();
-            let image = RgbImage::from_fn(FACE_W as u32, FACE_H as u32, |x, y| {
-                let k = (y * FACE_W as u32 + x) as usize * 4;
-                image::Rgb([face.pixels[k + 2], face.pixels[k + 1], face.pixels[k]])
-            });
+            let panel = |top: i32, h: i32| {
+                RgbImage::from_fn(FACE_W as u32, h as u32, |x, y| {
+                    let k = ((y + top as u32) * FACE_W as u32 + x) as usize * 4;
+                    let channel = |n: usize| {
+                        face.pixels[k + 2 - n]
+                            + (u16::from(backdrop[n]) * u16::from(255 - face.pixels[k + 3]) / 255)
+                                as u8
+                    };
+                    image::Rgb([channel(0), channel(1), channel(2)])
+                })
+            };
+            let card = panel(0, face.card_h);
+            let effect = panel(face.card_h, face.effect_h);
+            let mut image = RgbImage::from_pixel(
+                FACE_W as u32,
+                (face.card_h + 5 + face.effect_h) as u32,
+                backdrop,
+            );
+            image::imageops::replace(&mut image, &card, 0, 0);
+            image::imageops::replace(&mut image, &effect, 0, i64::from(face.card_h) + 5);
             if russian && i == 0 {
                 save(&image, "target/card-napper.jpg");
+                let area = egui::Rect::from_min_size(pos2(0., 0.), vec2(584., face.card_h as f32));
+                let anchor = egui::Rect::from_min_size(pos2(-56., 0.), vec2(48., 48.));
+                let r = crate::card_hover::place(area, anchor, &[], Some(&face), 0.)
+                    .unwrap()
+                    .effect
+                    .unwrap();
+                let mut side = RgbImage::from_pixel(584, face.card_h as u32, backdrop);
+                image::imageops::replace(&mut side, &card, 0, 0);
+                image::imageops::replace(&mut side, &effect, r.left() as i64, r.top() as i64);
+                save(&side, "target/card-side.jpg");
             }
             image::imageops::replace(
                 &mut sheet,
                 &image,
                 15 + (i as i64 % 3) * 303,
-                15 + (i as i64 / 3) * 411,
+                15 + (i as i64 / 3) * 495,
             );
         }
         save(

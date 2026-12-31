@@ -26,8 +26,8 @@ use crate::{
     spatial::{Accent, Marker},
 };
 
-// Four widgets, one preview, two move labels and seven solo opponent tags.
-const MAX_MARKERS: usize = 14;
+// Four widgets, two preview panels, two move labels and seven solo opponent tags.
+const MAX_MARKERS: usize = 15;
 const MAX_WIDTH: i32 = 360;
 const MAX_HEIGHT: i32 = 100;
 
@@ -57,6 +57,9 @@ pub(crate) enum Kind {
     },
     Scout,
     Zoom,
+    Effect {
+        opacity: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,9 +157,15 @@ impl MarkerSpec {
                     && self.height == scout_height(self.width, &self.icons)
             }
             Kind::Zoom => {
-                (220..=310).contains(&self.width)
-                    && (240..=450).contains(&self.height)
+                (160..=310).contains(&self.width)
+                    && (140..=450).contains(&self.height)
                     && self.icons.len() == 1
+            }
+            Kind::Effect { .. } => {
+                (160..=FACE_W).contains(&self.width)
+                    && (30..=384).contains(&self.height)
+                    && self.icons.len() == 1
+                    && self.icons[0].face.as_ref().is_some_and(|f| f.effect_h > 0)
             }
         }
     }
@@ -313,7 +322,9 @@ impl MarkerWindow {
             crate::hud::TEXT
         };
         let cut = (spec.height / 4).clamp(4, 13);
-        paint_plate(dc.mem, spec, primary, cut)?;
+        if !matches!(spec.kind, Kind::Effect { .. }) {
+            paint_plate(dc.mem, spec, primary, cut)?;
+        }
         if let Kind::Odds {
             values,
             partial,
@@ -323,7 +334,7 @@ impl MarkerWindow {
             paint_forecast(dc.mem, spec, values, impact, partial)?;
         } else if spec.kind == Kind::Scout {
             paint_scout(dc.mem, spec)?;
-        } else if spec.kind == Kind::Zoom
+        } else if matches!(spec.kind, Kind::Zoom | Kind::Effect { .. })
             || (matches!(spec.kind, Kind::Pinned { .. }) && !spec.icons.is_empty())
         {
             paint_cards(dc.mem, spec)?;
@@ -375,7 +386,10 @@ impl MarkerWindow {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: match spec.kind {
+                Kind::Effect { opacity } => opacity,
+                _ => 255,
+            },
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // SAFETY: The premultiplied BGRA bitmap and DC live through this call.
@@ -1004,9 +1018,7 @@ fn paint_strip(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
     Ok(())
 }
 
-const FACE_W: i32 = 288;
-const FACE_H: i32 = 396;
-pub(crate) const FACE_SIZE: [usize; 2] = [FACE_W as usize, FACE_H as usize];
+pub(crate) const FACE_W: i32 = 288;
 
 fn dib_format(w: i32, h: i32) -> BITMAPINFO {
     // SAFETY: BITMAPINFO contains only integer fields and a color table.
@@ -1280,19 +1292,37 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
 
 fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
     use crate::hud::{MUTED, TEXT};
+    if let Kind::Effect { .. } = spec.kind {
+        let face = spec.icons[0].face.as_ref().unwrap();
+        let pixels = &face.pixels[(FACE_W * face.card_h * 4) as usize..];
+        if !blit(
+            dc,
+            pixels,
+            [FACE_W, face.effect_h],
+            RECT {
+                left: 0,
+                top: 0,
+                right: spec.width,
+                bottom: spec.height,
+            },
+        ) {
+            return Err(io::Error::other("Cannot draw card effect"));
+        }
+        return Ok(());
+    }
     let zoom = spec.kind == Kind::Zoom;
     if zoom && let Some(face) = &spec.icons[0].face {
         let scale = ((spec.width - 8) as f32 / FACE_W as f32)
-            .min((spec.height - 30) as f32 / FACE_H as f32);
+            .min((spec.height - 30) as f32 / face.card_h as f32);
         let (w, h) = (
             (FACE_W as f32 * scale) as i32,
-            (FACE_H as f32 * scale) as i32,
+            (face.card_h as f32 * scale) as i32,
         );
         let left = (spec.width - w) / 2;
         if blit(
             dc,
-            &face.pixels,
-            [FACE_W, FACE_H],
+            &face.pixels[..(FACE_W * face.card_h * 4) as usize],
+            [FACE_W, face.card_h],
             RECT {
                 left,
                 top: 4,
@@ -1748,11 +1778,18 @@ mod tests {
             price: None,
             health_price: false,
         };
-        let pixels = render_face(&face, spec.icons[0].bitmap.as_deref()).unwrap();
-        assert_eq!(pixels.len(), (FACE_W * FACE_H * 4) as usize);
-        spec.icons[0].face = Some(Arc::new(crate::art::Preview { pixels }));
+        let preview = render_face(&face, spec.icons[0].bitmap.as_deref()).unwrap();
+        assert_eq!(
+            preview.pixels.len(),
+            (FACE_W * (preview.card_h + preview.effect_h) * 4) as usize
+        );
+        spec.height = preview.card_h + 30;
+        spec.icons[0].face = Some(Arc::new(preview));
         spec.width = 296;
-        spec.height = 428;
+        window.render(&spec).unwrap();
+        spec.kind = Kind::Effect { opacity: 128 };
+        spec.width = FACE_W;
+        spec.height = spec.icons[0].face.as_ref().unwrap().effect_h;
         window.render(&spec).unwrap();
         spec.icons.clear();
         assert!(!spec.valid());

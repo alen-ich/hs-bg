@@ -119,7 +119,10 @@ struct Cached {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Preview {
+    // Two independently placed panels packed vertically into one cached texture.
     pub(crate) pixels: Vec<u8>,
+    pub(crate) card_h: i32,
+    pub(crate) effect_h: i32,
 }
 struct LastPreview {
     language: crate::i18n::Language,
@@ -236,8 +239,7 @@ impl Art {
         {
             return Some(last.preview.clone());
         }
-        let pixels = crate::native_markers::render_face(card, portrait.as_deref()).ok()?;
-        let preview = Arc::new(Preview { pixels });
+        let preview = Arc::new(crate::native_markers::render_face(card, portrait.as_deref()).ok()?);
         *cache = Some(LastPreview {
             language: crate::i18n::current(),
             card: card.clone(),
@@ -251,22 +253,26 @@ impl Art {
         &self,
         ctx: &egui::Context,
         id: Option<&str>,
-    ) -> Option<TextureId> {
+    ) -> Option<(TextureId, Arc<Preview>)> {
         let raster = self.preview(id)?;
         let mut cache = self.preview.borrow_mut();
         let last = cache.as_mut()?;
         let texture = last.texture.get_or_insert_with(|| {
-            let mut image = ColorImage::new(crate::native_markers::FACE_SIZE, egui::Color32::BLACK);
+            let size = [
+                crate::native_markers::FACE_W as usize,
+                (raster.card_h + raster.effect_h) as usize,
+            ];
+            let mut image = ColorImage::new(size, egui::Color32::BLACK);
             for (out, p) in image
                 .pixels
                 .iter_mut()
                 .zip(raster.pixels.as_chunks::<4>().0)
             {
-                *out = egui::Color32::from_rgb(p[2], p[1], p[0]);
+                *out = egui::Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]);
             }
             ctx.load_texture("build-preview", image, egui::TextureOptions::LINEAR)
         });
-        Some(texture.id())
+        Some((texture.id(), raster))
     }
     pub(crate) fn texture(&self, id: &str) -> Option<TextureId> {
         self.get(id).map(|cached| cached.texture.id())

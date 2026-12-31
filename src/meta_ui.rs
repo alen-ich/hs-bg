@@ -270,31 +270,85 @@ fn expanded_cards(ui: &mut Ui, art: &Art, build: &Build, items: &[String]) {
             for (cell, name) in cells.iter_mut().zip(row) {
                 let id = build.id(name);
                 let label = art.display(id).map_or(name.as_str(), |f| f.name.as_str());
-                cell.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(PORTRAIT, PORTRAIT), Sense::hover());
-                    build_portrait(ui, art, id, name, rect);
-                    ui.add(egui::Label::new(label).wrap());
-                })
-                .response
-                .on_hover_ui_at_pointer(|ui| card_preview(ui, art, id, name));
+                let hit = cell
+                    .horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(PORTRAIT, PORTRAIT), Sense::hover());
+                        build_portrait(ui, art, id, name, rect);
+                        ui.add(egui::Label::new(label).wrap());
+                    })
+                    .response;
+                card_preview(&hit, hit.rect, art, id, name, None);
             }
         });
     }
 }
 
-pub(crate) fn card_preview(ui: &mut Ui, art: &Art, id: Option<&str>, name: &str) {
-    if let Some(texture) = art.preview_texture(ui.ctx(), id) {
-        let h = (ui.ctx().screen_rect().height() - 70.).clamp(180., 396.);
-        let size = vec2(h * 288. / 396., h);
-        ui.set_width(size.x);
-        ui.add(egui::Image::new((texture, size)).corner_radius(8));
+pub(crate) fn card_preview(
+    hit: &egui::Response,
+    anchor: Rect,
+    art: &Art,
+    id: Option<&str>,
+    name: &str,
+    status: Option<(Color32, &str)>,
+) {
+    if !hit.hovered() {
         return;
     }
-    ui.set_width(224.);
-    let (r, _) = ui.allocate_exact_size(vec2(224., 224.), Sense::hover());
-    portrait(ui, art, id, name, r);
-    ui.label(egui::RichText::new(name).size(18.).strong().color(TEXT));
+    let ctx = &hit.ctx;
+    let Some((texture, face)) = art.preview_texture(ctx, id) else {
+        hit.clone().on_hover_ui_at_pointer(|ui| {
+            ui.set_width(224.);
+            let (r, _) = ui.allocate_exact_size(vec2(224., 224.), Sense::hover());
+            portrait(ui, art, id, name, r);
+            ui.label(RichText::new(name).size(18.).strong().color(TEXT));
+            if let Some((color, text)) = status {
+                ui.colored_label(color, text);
+            }
+        });
+        return;
+    };
+    let source = hit.id.with(id);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, source));
+    let area = ctx.screen_rect().shrink(5.);
+    let mut width = 288.;
+    let (layout, note, footer) = loop {
+        let note = status.map(|(color, text)| {
+            painter.layout(
+                text.to_owned(),
+                FontId::proportional(14.),
+                color,
+                width - 18.,
+            )
+        });
+        let footer = note.as_ref().map_or(0., |g| g.size().y.ceil() + 10.);
+        let Some(layout) = crate::card_hover::place(area, anchor, &[], Some(&face), footer) else {
+            return;
+        };
+        if width <= layout.card.width()
+            || note
+                .as_ref()
+                .is_none_or(|g| g.size().x <= layout.card.width() - 18.)
+        {
+            break (layout, note, footer);
+        }
+        width = layout.card.width();
+    };
+    let split = face.card_h as f32 / (face.card_h + face.effect_h) as f32;
+    let card = layout.card.with_max_y(layout.card.bottom() - footer);
+    if let Some(g) = note {
+        painter.rect_filled(layout.card, 8, BACKGROUND);
+        let at = egui::pos2(layout.card.center().x - g.size().x / 2., card.bottom() + 5.);
+        painter.galley(at, g, TEXT);
+    }
+    let uv = |a, b| Rect::from_min_max(egui::pos2(0., a), egui::pos2(1., b));
+    painter.image(texture, card, uv(0., split), Color32::WHITE);
+    if let Some(r) = layout.effect {
+        let alpha = crate::card_hover::opacity(ctx, source);
+        if alpha > 0 {
+            painter.image(texture, r, uv(split, 1.), Color32::from_white_alpha(alpha));
+        }
+    }
 }
 pub(crate) fn small_portrait(ui: &mut Ui, art: &Art, id: Option<&str>, label: &str, size: f32) {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -829,7 +883,7 @@ impl Browser {
             } else {
                 build_portrait(ui, v.art, b.id(name), name, rect);
                 if ui.rect_contains_pointer(rect) {
-                    hover = Some(name);
+                    hover = Some((name, rect));
                 }
             }
         }
@@ -853,10 +907,8 @@ impl Browser {
                 MUTED,
             );
         }
-        if let Some(name) = hover {
-            hit.on_hover_ui_at_pointer(|ui| {
-                card_preview(ui, v.art, b.id(name), name);
-            });
+        if let Some((name, rect)) = hover {
+            card_preview(&hit, rect, v.art, b.id(name), name, None);
         } else if ui.fonts(|f| {
             f.layout_no_wrap(
                 crate::i18n::build(&b.title),
@@ -921,6 +973,62 @@ mod tests {
         assert_eq!(selected.as_ref(), Some(&b.title));
         toggle(&mut selected, &b.title);
         assert!(selected.is_none());
+    }
+
+    #[test]
+    fn expanded_card_reveals_text_only_after_continuous_hover() {
+        let mut art = Art::new(None);
+        let mut db: crate::hero_stats::Aliases =
+            serde_json::from_str(r#"{"names":{},"skins":{}}"#).unwrap();
+        db.faces.insert(
+            "TEST CARD".into(),
+            crate::hero_stats::CardFace {
+                name: "Core".into(),
+                tier: 2,
+                text: "Taunt. Battlecry: Draw a card.".into(),
+                tribe: "Beast".into(),
+                stats: Some((2, 3)),
+                price: None,
+                health_price: false,
+            },
+        );
+        art.catalogue = Some(std::sync::Arc::new(db));
+        let mut build = sample_build();
+        build.card_ids.insert("Core".into(), "TEST CARD".into());
+        let ctx = egui::Context::default();
+        let frame = |time: f64, x: f32| {
+            let output = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 640.))),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(x, 25.))],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| expanded_cards(ui, &art, &build, &build.core));
+                },
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                        Some(m.vertices[0].color.a())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        frame(0., 800.);
+        assert_eq!(frame(0.1, 25.), [255]);
+        assert_eq!(frame(0.39, 26.), [255]);
+        let fading = frame(0.46, 25.);
+        assert_eq!(fading.len(), 2);
+        assert!((1..255).contains(&fading[1]));
+        assert_eq!(frame(0.6, 25.), [255, 255]);
+        assert!(frame(0.7, 800.).is_empty());
+        assert_eq!(frame(0.8, 25.), [255]);
     }
 
     #[test]
