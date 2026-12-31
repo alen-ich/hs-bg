@@ -8,9 +8,9 @@
   <meta name="description" content="Скачай бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, мета-сборки, прогноз боя и разбор партий без подписки." data-description="Download the free Hearthstone Battlegrounds overlay for Windows. Hero picks, meta builds, combat odds and match reviews without a subscription.">
   <link rel="icon" href="assets/crest.svg">
   <link rel="preload" href="assets/tavern.webp" as="image">
-  <link rel="stylesheet" href="style.css?v=tavern">
+  <link rel="stylesheet" href="style.css?v=release-preview">
   <script defer src="release.js?v=0.4.1"></script>
-  <script defer src="site.js?v=tavern"></script>
+  <script defer src="site.js?v=release-preview"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -89,8 +89,8 @@
         </div>
       </div>
       <button type="button" class="preview" aria-haspopup="dialog">
-        <span class="crop"><img width="1052" height="384" src="assets/overlay-preview.jpg" alt=""></span>
-        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span></span>
+        <span class="crop"><img width="1052" height="384" referrerpolicy="no-referrer" src="assets/overlay-preview.jpg" alt=""></span>
+        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span> · <span id="preview-version">v0.4.1</span></span>
       </button>
     </section>
     <section id="compare" class="wrap section split">
@@ -174,7 +174,7 @@
     <form method="dialog"><button aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
     <h2 id="demo" data-en="Windows client screenshot">Снимок из клиента</h2>
     <p data-en="On a small screen, scroll sideways to see the full overlay.">На узком экране прокручивай снимок по горизонтали.</p>
-    <div class="shot" tabindex="0"><img width="1052" height="384" loading="lazy" src="assets/overlay-preview.jpg" alt="Прогноз боя, прогресс сборки и совет по покупке"></div>
+    <div class="shot" tabindex="0"><img width="1052" height="384" referrerpolicy="no-referrer" loading="lazy" src="assets/overlay-preview.jpg" alt="Прогноз боя, прогресс сборки и совет по покупке"></div>
   </dialog>
 </body>
 </html>

@@ -317,6 +317,8 @@ h3 { font-size: 1.28rem; letter-spacing: -.025em; margin-bottom: 12px }
 .expand svg { width: 16px; height: 16px }
 .crop {
   /* The three panels share a 1052 x 384 client screenshot in each language. */
+  --width: 1052;
+  --height: 384;
   --x: 20;
   --y: 104;
   --w: 660;
@@ -331,9 +333,9 @@ h3 { font-size: 1.28rem; letter-spacing: -.025em; margin-bottom: 12px }
 .walkthrough[data-view=combat] .crop { --y: 20; --h: 78 }
 .crop img {
   display: block;
-  width: calc(100% * 1052 / var(--w));
+  width: calc(100% * var(--width) / var(--w));
   height: auto;
-  transform: translate(calc(-100% * var(--x) / 1052), calc(-100% * var(--y) / 384));
+  transform: translate(calc(-100% * var(--x) / var(--width)), calc(-100% * var(--y) / var(--height)));
 }
 .split {
   display: grid;
