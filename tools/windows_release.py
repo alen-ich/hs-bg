@@ -144,12 +144,10 @@ def publish(tag, commit, digest, previews=""):
                        name=f"Rollbert {tag[1:]}",
                        body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
                             "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
-                            "Единственный установщик для Windows — rollbert-setup.exe. Если старая версия не находит обновление, скачайте его вручную. "
                             "В мастере можно выбрать папку и ярлыки. "
                             "При удалении можно отдельно сохранить настройки и историю матчей. "
                             "В настройках выберите, сворачивать ли окно в трей с уведомлением или полностью закрывать Rollbert. "
                             "На вкладке «Матч» можно включить Power.log. Исправлены названия карт и подсказки в закреплённой сборке.\n\n"
-                            "Use rollbert-setup.exe for Windows. If your previous version cannot find the update, download the installer manually. "
                             "Choose a folder and shortcuts in the wizard. The uninstaller lets you keep settings and match history independently. "
                             "Choose whether closing the window hides Rollbert in the tray with a notification or quits the app. "
                             "Enable Power.log from Match. Pinned builds now show card names and hover previews.\n\n"

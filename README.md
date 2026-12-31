@@ -39,9 +39,7 @@ Quit with **Ctrl+Shift+Q**. In Windows, open **Settings → Apps → Installed a
 
 The two boxes are checked by default. Leave them checked to keep settings and profiles, match history and combat records for the next installation. Clear either box to delete that group permanently. Rollbert asks for confirmation before deleting personal data. Removing the application also removes its shortcuts and cache. The uninstaller leaves unrelated files, older installations and Hearthstone files alone.
 
-### Upgrading from HS BG Overlay
-
-Launch the existing desktop shortcut. After updating, Rollbert renames the standard **HS BG Overlay** shortcut and refreshes its icon automatically. It keeps the launch target, arguments, settings and match history. A manually removed shortcut stays removed, and an existing **Rollbert** shortcut is never overwritten during migration. Version 0.4.0 still needs a one-time installation to enable automatic updates.
+### Closing the window
 
 In **Settings → When closing the window**, select **Minimize to tray** (default) or **Quit Rollbert**. This choice applies across profiles. Minimizing to the tray keeps the overlay active and requests a Windows notification. Click the notification or tray icon to reopen the companion, or press **Ctrl+Shift+M**. Right-click the tray icon and choose **Quit** to exit completely. **Ctrl+Shift+Q** also exits. If Windows cannot register the icon, closing the window exits the app.
 
@@ -165,7 +163,7 @@ The Windows workflow builds and tests one installer, `rollbert-setup.exe`. Pull 
 
 The companion checks GitHub at startup and every six hours. Choose **Settings → Updates → Check now** to check manually. The client verifies the size and SHA-256 digest before offering **Open installer**. Confirm the destination in the wizard. The installer verifies the embedded client and uses the Actions run number to prevent downgrades. It registers Rollbert for the current Windows user.
 
-The public installer defaults to `%LOCALAPPDATA%\Programs\Rollbert`. Users of older clients that expect a different installer name or an archive can [download the current installer](https://alen-ich.github.io/rollbert/#install) and run it manually.
+The public installer defaults to `%LOCALAPPDATA%\Programs\Rollbert`.
 
 CI extracts only the checksum-pinned card catalogue from the public 0.4.1 ZIP and builds both executables from source. To refresh the catalogue, update the source, filename and checksum in `tools/windows_release.py`. Publication checks the uploaded asset digest before making the draft public. A slower older build can publish its own release without taking Latest from a newer build.
 
