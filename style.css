@@ -167,7 +167,7 @@ p, li { color: var(--muted); line-height: 1.62; text-wrap: pretty }
   line-height: 1.54;
 }
 .buttons { gap: 14px; margin-top: 33px }
-.notes { gap: 23px; margin-top: 20px; color: #b9b5c8; font-size: .91rem }
+.notes { flex-wrap: wrap; gap: 18px; margin-top: 20px; color: #b9b5c8; font-size: .91rem }
 .notes > span { gap: 7px }
 .notes svg { width: 18px; height: 18px; color: #73dcb5; stroke-width: 2.6 }
 .section { padding: 86px 0 }
@@ -271,6 +271,13 @@ details[open] summary::after { content: "−" }
 details:first-child summary { padding-top: 7px }
 details p, code { display:block; padding-bottom: 20px }
 code { overflow-wrap:anywhere }
+.privacy-link { color: #d1b1ff; text-decoration: underline; text-underline-offset: 4px }
+.privacy-link:hover { color: var(--gold) }
+#install .privacy-link, details .privacy-link { display: inline-block; font-size: .95rem }
+#install .privacy-link, #privacy .meta { margin-top: 14px }
+details .privacy-link { margin-bottom: 20px }
+#privacy h3:not(:first-child) { margin-top: 26px }
+#privacy code { margin-top: 12px; padding: 0; color: var(--gold); user-select: all }
 footer { border-top: 1px solid var(--line); background: #0b0a11 }
 footer .wrap { justify-content: space-between; gap: 25px; padding: 34px 0 }
 footer .brand { font-size: 1.2rem }

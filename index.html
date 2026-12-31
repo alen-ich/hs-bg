@@ -8,7 +8,7 @@
   <meta name="description" content="Скачай бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, мета-сборки, прогноз боя и разбор партий без подписки." data-description="Download the free Hearthstone Battlegrounds overlay for Windows. Hero picks, meta builds, combat odds and match reviews without a subscription.">
   <link rel="icon" href="assets/crest.svg">
   <link rel="preload" href="assets/tavern.webp" as="image">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=privacy">
   <script defer src="release.js?v=0.4.1"></script>
   <script defer src="site.js?v=939219d"></script>
 </head>
@@ -55,6 +55,7 @@
         <div class="notes">
           <span><svg aria-hidden="true"><use href="#check"/></svg><span data-en="No sign-up">Без регистрации</span></span>
           <span><svg aria-hidden="true"><use href="#check"/></svg><span data-en="All features free">Все функции бесплатны</span></span>
+          <a class="privacy-link" href="#privacy" data-en="Match data">Данные матчей</a>
         </div>
       </div>
     </section>
@@ -103,12 +104,27 @@
         <h2 data-en="Install on Windows">Установка на Windows</h2>
         <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
         <p class="meta">Windows x64 · ZIP <span id="version"></span></p>
+        <a class="privacy-link" href="#privacy" data-en="What match data is saved?">Какие данные матчей сохраняются?</a>
       </div>
       <ol>
         <li data-en="Extract all files from the ZIP into a private folder on your local drive. Keep the files together.">Распакуй весь ZIP в личную папку на локальном диске. Оставь все файлы вместе.</li>
         <li data-en="Run Setup.exe from that folder. The experimental build is unsigned, so Windows may show a warning.">Запусти Setup.exe из этой папки. Сборка экспериментальная и без цифровой подписи, поэтому Windows может показать предупреждение.</li>
         <li data-en="Open HS BG Overlay from the desktop shortcut to get automatic updates. Start a Solo Battlegrounds match. Press Ctrl + Shift + O to toggle the overlay.">Запускай HS BG Overlay через ярлык на рабочем столе, чтобы получать обновления автоматически. Начни одиночную партию на Полях сражений. Ctrl + Shift + O скрывает и показывает оверлей.</li>
       </ol>
+    </section>
+    <section id="privacy" class="wrap section split" aria-labelledby="privacy-title">
+      <div>
+        <h2 id="privacy-title" data-en="Match data">Данные матчей</h2>
+        <p data-en="Anonymized Solo combat records help compare predictions with real outcomes and improve the simulator. These files stay on your PC. The client does not upload them.">Обезличенные записи боёв в одиночном режиме помогают сравнить прогноз с реальным исходом и улучшить движок симуляции. Файлы остаются на твоём ПК. Клиент их никуда не отправляет.</p>
+        <p class="meta" data-en="Version 0.4.1 does not include combat recording. In development builds that support it, recording is on by default.">В версии 0.4.1 записи боёв ещё нет. В тестовых сборках с этой функцией запись включена по умолчанию.</p>
+      </div>
+      <div>
+        <h3 data-en="What goes into a record?">Что попадает в запись?</h3>
+        <p data-en="Both boards, minion effects, attacks and targets, the result and the forecast when available. Records exclude names, BattleTags, account IDs and raw log lines. An unusual board may still be recognizable.">Составы обоих столов, эффекты существ, атаки и их цели, результат боя и прогноз, если он был рассчитан. В файлах нет имён, BattleTag, идентификаторов аккаунтов и строк игрового лога. Необычный стол всё же можно узнать.</p>
+        <h3 data-en="How do I stop recording?">Как отключить запись?</h3>
+        <p data-en="In Settings, turn off “Save anonymized combats on this PC”. Existing files stay on disk until you remove them. To find them, paste this path into Windows File Explorer.">В настройках сними галочку «Сохранять обезличенные бои на этом ПК». Старые записи останутся на диске, пока ты их не удалишь. Чтобы найти файлы, вставь этот путь в адресную строку Проводника Windows.</p>
+        <code>%LOCALAPPDATA%\hs-bg-overlay\combats-v1</code>
+      </div>
     </section>
     <section id="faq" class="wrap section split">
       <h2 data-en="Common questions">Частые вопросы</h2>
@@ -120,7 +136,8 @@
           <p data-en="The current client is designed for Solo Battlegrounds on Windows x64. Duos and mobile devices are not supported.">Клиент рассчитан на одиночный режим Полей сражений на Windows x64. Дуэты и мобильные устройства пока не поддерживаются.</p>
         </details>
         <details><summary data-en="What information leaves my PC?">Какие данные уходят с компьютера?</summary>
-          <p data-en="The app reads Power.log and uses local text recognition for lobby minion types. Logs, screenshots and match history stay on your PC. It sends public card IDs to request portraits and hero stats.">Приложение читает Power.log и локально распознаёт типы существ в лобби. Логи, снимки экрана и история остаются на компьютере. Для загрузки портретов и статистики приложение отправляет публичные идентификаторы карт.</p>
+          <p data-en="Logs, screenshots, match history and any combat records stay on your PC. The client requests card art and statistics using public card IDs. The launcher checks GitHub for updates without sending match data.">Логи, снимки экрана, история матчей и записи боёв остаются на ПК. Для загрузки портретов и статистики клиент отправляет публичные идентификаторы карт. Лаунчер проверяет обновления на GitHub без передачи данных матчей.</p>
+          <a class="privacy-link" href="#privacy" data-en="What is recorded and how to turn it off">Состав записей и отключение сбора</a>
         </details>
         <details><summary data-en="Does the overlay play for me?">Оверлей играет за меня?</summary>
           <p data-en="No. It shows suggestions in a separate window, without reading game memory or sending commands. Predictions are estimates. Check the rules of your tournament before using it.">Нет. Оверлей показывает подсказки в отдельном окне, не читает память игры и не отправляет команды. Прогнозы приблизительны. Перед использованием на турнире проверь его правила.</p>
