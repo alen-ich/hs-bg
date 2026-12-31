@@ -82,13 +82,12 @@ sealed class WizardInstall {
     internal void Apply(string folder, string desktop, string menu, bool ru) {
         string home = Validate(folder, ru);
         var links = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         foreach (string path in new[] {desktop, menu}) {
             if (path == null) continue;
             if (String.IsNullOrWhiteSpace(path)) throw new DirectoryNotFoundException();
             string file = Path.Combine(path, "Rollbert.lnk");
             if (File.Exists(file)) {
-                dynamic link = shell.CreateShortcut(file);
+                var link = new WizardShortcut(file);
                 string target = link.TargetPath;
                 string legacy = Path.Combine(Path.GetDirectoryName(DefaultFolder), "HS BG Overlay");
                 bool ours = ((String.Equals(target, Path.Combine(home, Target), StringComparison.OrdinalIgnoreCase) ||
@@ -110,14 +109,8 @@ sealed class WizardInstall {
             try {
                 foreach (var file in links.Keys) {
                     Directory.CreateDirectory(Path.GetDirectoryName(file));
-                    dynamic link = shell.CreateShortcut(file);
-                    link.TargetPath = Path.Combine(home, Target);
-                    link.Arguments = Arguments;
-                    link.WorkingDirectory = home;
-                    link.Description = "Rollbert";
-                    link.IconLocation = Path.Combine(home, Setup.App) + ",0";
                     touched.Add(file);
-                    link.Save();
+                    WizardShortcut.Save(file, home, Target, Arguments);
                 }
                 InstalledApp.Register(bundle, home, Direct);
             } catch {

@@ -33,7 +33,7 @@ static class WizardTests {
         try {
             var assembly = Assembly.Load(File.ReadAllBytes(args[0]));
             var install = new WizardInstall(assembly);
-            string home = Path.Combine(root, "Rollbert Тест");
+            string home = Path.Combine(root, "Rollbert Тест 測試");
             string desktop = Path.Combine(root, "Desktop");
             string menu = Path.Combine(root, "Menu");
             string work = Path.GetDirectoryName(args[0]);
@@ -76,7 +76,7 @@ static class WizardTests {
             install.Apply(home, desktop, menu, true);
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             foreach (string folder in new[] {desktop, menu}) {
-                dynamic link = shell.CreateShortcut(Path.Combine(folder, "Rollbert.lnk"));
+                var link = new WizardShortcut(Path.Combine(folder, "Rollbert.lnk"));
                 Require(String.Equals(link.TargetPath, Path.Combine(home, install.Target), StringComparison.OrdinalIgnoreCase)
                     && link.Arguments == install.Arguments, "Wrong shortcut");
             }
@@ -91,7 +91,7 @@ static class WizardTests {
                 other.Arguments = direct ? "" : "--run";
                 other.Save();
                 install.Apply(home, desktop, null, true);
-                Require(String.Equals(shell.CreateShortcut(existing).TargetPath, Path.Combine(home, install.Target),
+                Require(String.Equals(new WizardShortcut(existing).TargetPath, Path.Combine(home, install.Target),
                     StringComparison.OrdinalIgnoreCase), "Legacy shortcut was not migrated");
             }
             other.TargetPath = Path.Combine(root, "unrelated.exe");

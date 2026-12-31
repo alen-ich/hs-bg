@@ -3,7 +3,65 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 using System.Text.RegularExpressions;
+
+// Use the Unicode Shell interface even on Windows installations with a different ANSI code page.
+sealed class WizardShortcut {
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink {}
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length, IntPtr data, uint flags);
+        void GetIDList(out IntPtr item);
+        void SetIDList(IntPtr item);
+        void GetDescription(IntPtr buffer, int length);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory(IntPtr buffer, int length);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int length);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out short key);
+        void SetHotkey(short key);
+        void GetShowCmd(out int command);
+        void SetShowCmd(int command);
+        void GetIconLocation(IntPtr buffer, int length, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+
+    internal readonly string TargetPath, Arguments;
+
+    internal WizardShortcut(string file) {
+        var link = (IShellLinkW)new ShellLink();
+        try {
+            ((IPersistFile)link).Load(file, 0);
+            var path = new StringBuilder(32768);
+            link.GetPath(path, path.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH, never resolve a moved target.
+            TargetPath = path.ToString();
+            var args = new StringBuilder(32768);
+            link.GetArguments(args, args.Capacity);
+            Arguments = args.ToString();
+        } finally { Marshal.ReleaseComObject(link); }
+    }
+
+    internal static void Save(string file, string home, string target, string arguments) {
+        var link = (IShellLinkW)new ShellLink();
+        try {
+            link.SetPath(Path.Combine(home, target));
+            link.SetArguments(arguments);
+            link.SetWorkingDirectory(home);
+            link.SetDescription("Rollbert");
+            link.SetIconLocation(Path.Combine(home, InstalledApp.Client), 0);
+            ((IPersistFile)link).Save(file, true);
+        } finally { Marshal.ReleaseComObject(link); }
+    }
+}
 
 static class InstalledApp {
     internal const string Client = "hs-bg-overlay.exe";
@@ -147,8 +205,7 @@ static class InstalledApp {
         if (String.IsNullOrEmpty(directory)) return;
         string path = Path.Combine(directory, "Rollbert.lnk");
         if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return;
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(path);
+        var link = new WizardShortcut(path);
         if (Same(link.TargetPath, Path.Combine(home, direct ? Client : "Launcher.exe")) &&
             link.Arguments == (direct ? "" : "--run")) File.Delete(path);
     }
