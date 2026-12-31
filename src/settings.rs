@@ -21,6 +21,7 @@ pub(crate) struct Settings {
     pub show_odds: bool,
     pub keep_shop_odds: bool,
     pub record_combats: bool,
+    pub close_to_tray: bool,
     pub practice: bool,
     pub contextual_hud: bool,
     pub templates: Vec<crate::library::Template>,
@@ -61,6 +62,7 @@ impl Default for Settings {
             show_odds: true,
             keep_shop_odds: false,
             record_combats: true,
+            close_to_tray: true,
             practice: false,
             contextual_hud: true,
             templates: vec![],
@@ -321,6 +323,18 @@ mod tests {
         settings.normalize();
         assert_eq!(settings.discover_layout.label_y, 0.777);
     }
+    #[test]
+    fn close_behavior_defaults_to_tray_and_is_shared_across_profiles() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.close_to_tray);
+        settings.close_to_tray = false;
+        settings.switch(1);
+        let mut loaded: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        loaded.switch(0);
+        assert!(!loaded.close_to_tray);
+    }
+
     #[test]
     fn settings_defaults_and_clamps_invalid_values() {
         let settings: Settings =

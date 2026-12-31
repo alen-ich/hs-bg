@@ -32,7 +32,7 @@ jobs:
           name: windows-x64
           path: |
             target/HS-BG-Overlay-Windows-x64.zip
-            target/HS-BG-Setup.exe
+            target/rollbert-setup.exe
             target/overlay-preview*.jpg
             target/overlay-preview*.json
           if-no-files-found: error
@@ -42,7 +42,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alen-ich/hs-bg'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alen-ich/rollbert'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

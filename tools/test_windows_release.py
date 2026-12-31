@@ -29,6 +29,7 @@ class ReleaseTests(unittest.TestCase):
         self.installer_digest = release.sha(release.INSTALLER.read_bytes())
         self.installer = {"name": release.INSTALLER.name, "state": "uploaded",
                           "size": release.INSTALLER.stat().st_size, "digest": "sha256:" + self.installer_digest}
+        self.legacy = dict(self.installer, name=release.LEGACY_INSTALLER.name)
         self.run = self.enterContext(patch.object(release.subprocess, "run"))
         self.api = self.enterContext(patch.object(release, "api"))
 
@@ -40,13 +41,15 @@ class ReleaseTests(unittest.TestCase):
 
     def publish_after(self, tag):
         previous = {"tag_name": tag, "draft": False, "prerelease": False}
-        self.api.side_effect = [[[previous]], {"id": 45}, {"draft": True, "assets": [self.upload, self.installer]},
+        self.api.side_effect = [[[previous]], {"id": 45}, {"draft": True, "assets": [self.upload, self.installer, self.legacy]},
                                 {"html_url": "test"}]
         release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest)
 
     def test_new_latest(self):
         self.publish_after("v0.4.8")
         self.assertIn(str(release.INSTALLER), self.run.call_args.args[0])
+        self.assertEqual(release.INSTALLER.name, "rollbert-setup.exe")
+        self.assertEqual(release.INSTALLER.read_bytes(), release.LEGACY_INSTALLER.read_bytes())
         self.api.assert_called_with("releases/45", draft=False, make_latest="true")
 
     def test_out_of_order(self):
@@ -72,7 +75,7 @@ class ReleaseTests(unittest.TestCase):
         self.api.assert_called_with("releases/45")
 
     def previews(self):
-        assets = [self.upload, self.installer]
+        assets = [self.upload, self.installer, self.legacy]
         for lang, path in release.PREVIEWS.items():
             data = b"\xff\xd8" + lang.encode() + b"\xff\xd9"
             path.write_bytes(data)

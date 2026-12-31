@@ -1,4 +1,4 @@
-param([string]$Catalogue)
+param([string]$Catalogue, [string]$BuildNumber)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -26,7 +26,6 @@ $version = ((Get-Content Cargo.toml | Select-String '^version = "([^"]+)"').Matc
 if ($LASTEXITCODE) { throw 'Overlay build failed' }
 $out = Join-Path $root 'target/dist/current'
 New-Item -Type Directory -Force -Path $out | Out-Null
-& "$PSScriptRoot/build-launcher.ps1" -OutputPath "$out\Setup.exe"
 Copy-Item -LiteralPath target/package/release/hs-bg-overlay.exe -Destination $out -Force
 Copy-Item -LiteralPath $Catalogue -Destination $out -Force
 $exeHash = (Get-FileHash -LiteralPath "$out/hs-bg-overlay.exe").Hash
@@ -34,5 +33,6 @@ $dbHash = (Get-FileHash -LiteralPath "$out/bg-names-$build.json").Hash
 $release = "$version|$([DateTime]::UtcNow.Ticks)|$build|$exeHash|$dbHash"
 Set-Content -Path "$out/release.tmp" -Value $release -Encoding Ascii
 Move-Item -LiteralPath "$out/release.tmp" -Destination "$out/release.txt" -Force
-Write-Output "$out\Setup.exe"
+& "$PSScriptRoot/build-launcher.ps1" -OutputPath "$out\Setup.exe"
+& "$PSScriptRoot/build-wizard.ps1" -BuildNumber $BuildNumber
 Write-Output $release

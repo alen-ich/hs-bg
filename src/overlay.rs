@@ -483,6 +483,9 @@ impl Overlay {
                 });
                 self.main_open = !(self.main_open && focused);
                 self.main_focus = self.main_open;
+                if !self.main_open {
+                    self.tray.notify_hidden();
+                }
             }
         }
     }
@@ -3274,6 +3277,11 @@ impl Overlay {
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::Russian, "Русский");
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::English, "English");
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("При закрытии окна", "When closing the window"));
+                ui.selectable_value(&mut cfg.close_to_tray, true, tr!("Свернуть в трей", "Minimize to tray"));
+                ui.selectable_value(&mut cfg.close_to_tray, false, tr!("Выйти из Rollbert", "Quit Rollbert"));
+            });
             ui.checkbox(&mut cfg.contextual_hud, tr!("Контекстный HUD · возвращаться к матчу при смене этапа", "Contextual HUD · return to Match when the phase changes"));
             ui.checkbox(&mut cfg.practice,tr!("Самопроверка · скрывать совет до нажатия 3", "Practice · hide tips until you press 3"));
             use crate::settings::Help;
@@ -3414,7 +3422,10 @@ impl Overlay {
         ctx.show_viewport_immediate(main_id(), viewport, |ctx, _| {
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.main_open = false;
-                if !self.tray.available() {
+                if self.settings.close_to_tray && self.tray.available() {
+                    self.tray.notify_hidden();
+                } else {
+                    self.save();
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
                 return;

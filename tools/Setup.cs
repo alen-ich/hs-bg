@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
@@ -10,22 +11,22 @@ using System.Windows.Forms;
 
 // The desktop shortcut checks for updates before starting the client.
 static class Setup {
-    const string App = "hs-bg-overlay.exe";
+    internal const string App = "hs-bg-overlay.exe";
     const string Manifest = "release.txt";
-    static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "HS BG Overlay");
+    internal static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Rollbert");
 
-    static string Hash(string file) {
+    internal static string Hash(string file) {
         using (var sha = SHA256.Create())
         using (var stream = File.OpenRead(file))
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
     }
 
-    static void Replace(string staged, string dest, string backup = null) {
+    internal static void Replace(string staged, string dest, string backup = null) {
         if (File.Exists(dest)) File.Replace(staged, dest, backup);
         else File.Move(staged, dest);
     }
 
-    static void Restore(string backup, string dest) {
+    internal static void Restore(string backup, string dest) {
         if (File.Exists(backup)) Replace(backup, dest);
         else File.Delete(dest);
     }
@@ -92,12 +93,41 @@ static class Setup {
         }
     }
 
-    internal static void Install(string home, string desktop) {
+    internal static void WriteResource(Assembly assembly, string stage, string resource, string name) {
+        using (var input = assembly.GetManifestResourceStream(resource)) {
+            if (input == null || input.Length == 0) throw new InvalidDataException("Missing " + resource);
+            using (var output = new FileStream(Path.Combine(stage, name), FileMode.CreateNew))
+                input.CopyTo(output);
+        }
+    }
+
+    internal static void InstallBundle(Assembly assembly, string home, string desktop) {
+        string stage = Path.Combine(home, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try {
+            WriteResource(assembly, stage, Manifest, Manifest);
+            var fields = File.ReadAllText(Path.Combine(stage, Manifest)).Trim().Split('|');
+            uint catalogue;
+            if (fields.Length != 5 || fields[0] != assembly.GetName().Version.ToString(3) ||
+                !uint.TryParse(fields[2], out catalogue))
+                throw new InvalidDataException("Invalid installer manifest.");
+            WriteResource(assembly, stage, App, App);
+            WriteResource(assembly, stage, "cards.json", "bg-names-" + catalogue + ".json");
+            WriteResource(assembly, stage, "Launcher.exe", "Launcher.exe");
+            Update(stage, home);
+            Install(home, desktop, Path.Combine(stage, "Launcher.exe"));
+        } finally {
+            Directory.Delete(stage, true);
+        }
+    }
+
+    internal static void Install(string home, string desktop, string source = null) {
         string launcher = Path.Combine(home, "Launcher.exe");
-        File.Copy(Application.ExecutablePath, launcher + ".new", true);
+        File.Copy(source ?? Application.ExecutablePath, launcher + ".new", true);
         Replace(launcher + ".new", launcher);
         // Older development installs remembered a directory for automatic updates.
         File.Delete(Path.Combine(home, "source.txt"));
+        if (desktop == null) return;
         RollbertShortcut.Install(desktop, home, true, null);
     }
 
@@ -140,8 +170,9 @@ static class Setup {
             MessageBox.Show("Rollbert уже запущен. Откройте окно через Ctrl+Shift+M.\n\nRollbert is already running. Press Ctrl+Shift+M to open it.", "Rollbert");
             return 0;
         }
-        TryUpdate(Home);
-        Process.Start(new ProcessStartInfo(Path.Combine(Home, App)) {WorkingDirectory = Home, UseShellExecute = false});
+        string folder = AppDomain.CurrentDomain.BaseDirectory;
+        TryUpdate(folder);
+        Process.Start(new ProcessStartInfo(Path.Combine(folder, App)) {WorkingDirectory = folder, UseShellExecute = false});
         return 0;
     }
 }
