@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -14,6 +15,7 @@ use crate::{
     planner::{Focus, Role},
     recruit::{RecruitCard, TimewarpShop},
     stats_http::{Failure, LivePatch, Refresh, agent, get_json, refresh_for_patch},
+    tavern_compass::Report,
 };
 
 const SOURCE: &str = "hsreplay_battlegrounds_timewarped";
@@ -29,6 +31,8 @@ struct Envelope {
 
 #[derive(Deserialize)]
 struct Meta {
+    #[serde(default)]
+    stale: bool,
     source_id: String,
     count: usize,
     fetched_at: String,
@@ -40,6 +44,10 @@ struct Meta {
 
 #[derive(Deserialize)]
 pub(crate) struct TimewarpStats {
+    #[serde(skip)]
+    community: bool,
+    #[serde(skip)]
+    stale: bool,
     card_id: Option<String>,
     timewarp: String,
     tier: Option<String>,
@@ -51,8 +59,22 @@ pub(crate) struct TimewarpStats {
 }
 
 impl TimewarpStats {
+    pub(crate) fn community(avg: f64, games: u32) -> Self {
+        Self {
+            community: true,
+            stale: false,
+            card_id: None,
+            timewarp: String::new(),
+            tier: None,
+            avg_placement: Some(avg),
+            games: Some(games),
+            pick_rate: None,
+            minion_types: vec![],
+        }
+    }
+
     fn signal(&self) -> Option<f64> {
-        let n = f64::from(self.games.filter(|&n| n >= MIN_SAMPLE)?);
+        let n = f64::from(self.games.filter(|&n| self.community || n >= MIN_SAMPLE)?);
         let weight = n / (n + 500.0);
         if let Some(avg) = self.avg_placement.filter(|v| (1.0..=8.0).contains(v)) {
             Some(1.0 + (4.5 - avg).clamp(-2.0, 2.0) * weight)
@@ -65,6 +87,15 @@ impl TimewarpStats {
     }
 
     pub(crate) fn label(&self) -> String {
+        let label = self.summary();
+        if self.stale {
+            format!("{} · {label}", tr!("Устарело", "Stale"))
+        } else {
+            label
+        }
+    }
+
+    fn summary(&self) -> String {
         let sample = self
             .games
             .map_or_else(|| "n=?".into(), |n| format!("n={n}"));
@@ -72,7 +103,11 @@ impl TimewarpStats {
             tf!(
                 "{}  ·  ср. {:.2}  ·  {}",
                 "{}  ·  avg. {:.2}  ·  {}",
-                self.tier.as_deref().unwrap_or("?"),
+                if self.community {
+                    "TavernCompass"
+                } else {
+                    self.tier.as_deref().unwrap_or("?")
+                },
                 avg,
                 sample
             )
@@ -85,6 +120,8 @@ impl TimewarpStats {
 }
 
 pub(crate) struct TimewarpMeta {
+    pub(crate) stale: bool,
+    backup: Option<Arc<Report>>,
     patch: LivePatch,
     by_card: HashMap<(String, String), TimewarpStats>,
 }
@@ -112,7 +149,8 @@ impl TimewarpMeta {
             return Err("Timewarp statistics are outside the current patch".into());
         }
         let mut by_card = HashMap::new();
-        for row in response.data {
+        for mut row in response.data {
+            row.stale = meta.stale;
             if let Some(id) = row.card_id.as_ref().filter(|id| !id.is_empty())
                 && matches!(row.timewarp.as_str(), "minor" | "major")
                 && by_card
@@ -126,6 +164,8 @@ impl TimewarpMeta {
             return Err("No Timewarp cards available".into());
         }
         Ok(Self {
+            stale: meta.stale,
+            backup: None,
             patch: patch.clone(),
             by_card,
         })
@@ -133,6 +173,9 @@ impl TimewarpMeta {
 
     fn stats(&self, card: &RecruitCard, visit: Option<u32>) -> Option<&TimewarpStats> {
         let id = card.card_id.as_ref()?;
+        if let Some(row) = self.backup.as_ref().and_then(|r| r.timewarp.get(id)) {
+            return Some(row);
+        }
         // The entity's tier identifies the kind of shop even for nonstandard hero visits.
         let stage = match card.tavern_tier {
             Some(3) => "minor",
@@ -165,6 +208,14 @@ pub(crate) struct TimewarpFeed {
 }
 
 impl TimewarpFeed {
+    pub(crate) fn set_backup(&mut self, report: Option<&Arc<Report>>) {
+        if let Some(meta) = &mut self.current {
+            meta.backup = report
+                .filter(|r| meta.stale && r.patch == meta.patch)
+                .cloned();
+        }
+    }
+
     pub(crate) fn poll(&mut self) {
         if let Some(pending) = &self.pending {
             match pending.try_recv() {
@@ -452,6 +503,44 @@ mod tests {
         );
         raw["meta"]["fetched_at"] = json!("2026-12-10T00:00:00Z");
         assert!(TimewarpMeta::parse(serde_json::from_value(raw).unwrap(), &patch, now).is_err());
+    }
+
+    #[test]
+    fn timewarp_reverts_when_manacost_recovers() {
+        let now = OffsetDateTime::parse("2026-12-28T00:00:00Z", &Rfc3339).unwrap();
+        let patch = LivePatch {
+            period_start: (now.unix_timestamp() - 86400) * 1000,
+            patch_version: "test".into(),
+        };
+        let report = Arc::new(Report {
+            patch: patch.clone(),
+            through: now.date(),
+            heroes: Default::default(),
+            minions: Default::default(),
+            timewarp: HashMap::from([("A".into(), TimewarpStats::community(3.2, 27))]),
+        });
+        let card = RecruitCard {
+            card_id: Some("A".into()),
+            tavern_tier: Some(3),
+            ..Default::default()
+        };
+        let mut feed = TimewarpFeed::default();
+        for stale in [false, true, false] {
+            let raw = json!({"data":[{"card_id":"A","timewarp":"minor","avg_placement":4.2,"games":500}],
+              "meta":{"source_id":SOURCE,"count":1,"fetched_at":"2026-12-27T18:00:00Z","period":PERIOD,"mmr":"ALL","stats_level":"premium","stale":stale}});
+            feed.current = Some(
+                TimewarpMeta::parse(serde_json::from_value(raw).unwrap(), &patch, now).unwrap(),
+            );
+            feed.set_backup(Some(&report));
+            let row = feed
+                .current(Some(&patch))
+                .unwrap()
+                .stats(&card, None)
+                .unwrap();
+            assert_eq!(row.community, stale);
+            assert_eq!(row.avg_placement, Some(if stale { 3.2 } else { 4.2 }));
+            assert!(row.signal().is_some());
+        }
     }
 
     #[test]

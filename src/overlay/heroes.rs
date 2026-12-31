@@ -2,6 +2,14 @@
 use super::*;
 use crate::{compositions::Build, hero_stats::HeroStats, meta_ui};
 
+pub(super) struct Placement {
+    pub(super) badge: String,
+    pub(super) avg: Option<f64>,
+    pub(super) top4: Option<f64>,
+    pub(super) first: Option<f64>,
+    pub(super) community: bool,
+}
+
 pub(super) fn hovered_slot(game: Rect, slots: &[u32], cursor: Pos2) -> Option<u32> {
     let plates = hud::hero_rects(game, slots)?;
     let h = crate::spatial::field_height(game);
@@ -95,6 +103,50 @@ fn recommendations<'a>(rows: &'a [Build], hero: &HeroContext<'_>) -> Vec<OptionR
 }
 
 impl Overlay {
+    pub(super) fn placement(&self, hero: &HeroStats) -> Placement {
+        let stale = self.stats.snapshot().is_some_and(|s| s.stale());
+        if stale
+            && let Some(r) = self
+                .compass
+                .current
+                .as_ref()
+                .and_then(|c| c.heroes.get(&hero.hero_id))
+        {
+            return Placement {
+                badge: format!("TC n={}", r.games),
+                avg: Some(r.avg()),
+                top4: Some(r.top4()),
+                first: Some(r.first()),
+                community: true,
+            };
+        }
+        let tier = hero.tier.as_deref().unwrap_or("—");
+        Placement {
+            badge: if stale {
+                format!("{tier} · {}", tr!("устар.", "stale"))
+            } else {
+                tier.to_owned()
+            },
+            avg: hero.avg_placement,
+            top4: hero.top4_rate,
+            first: hero.top1_rate,
+            community: false,
+        }
+    }
+
+    pub(super) fn hero_source(&self, ui: &mut egui::Ui) {
+        if self.stats.snapshot().is_some_and(|s| s.stale()) {
+            if let Some(report) = &self.compass.current {
+                hud::small(ui, format!("TC · TavernCompass · {}", report.through));
+            } else {
+                hud::small(
+                    ui,
+                    tr!("Manacost · данные устарели", "Manacost · stale data"),
+                );
+            }
+        }
+    }
+
     pub(super) fn offer_context<'a>(&'a self, stats: &'a HeroStats) -> HeroContext<'a> {
         HeroContext {
             stats,
@@ -118,6 +170,7 @@ impl Overlay {
     }
 
     pub(super) fn hero_comparison(&self, ui: &mut egui::Ui) {
+        self.hero_source(ui);
         let game = &self.log.game;
         let best = self.best_slot();
         let focus = self.hovered_hero;
@@ -164,14 +217,15 @@ impl Overlay {
                 hud::line(ui, title, color);
             }
             if !self.hero_plates || focus.is_some() {
+                let p = self.placement(s);
                 hud::small(
                     ui,
                     tf!(
                         "{} · место {} · топ-4 {}",
                         "{} · avg. {} · top 4 {}",
-                        s.tier.as_deref().unwrap_or("—"),
-                        stat(s.avg_placement),
-                        hud::rate(s.top4_rate)
+                        p.badge,
+                        stat(p.avg),
+                        hud::rate(p.top4)
                     ),
                 );
             }
