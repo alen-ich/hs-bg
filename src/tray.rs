@@ -35,6 +35,24 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+fn hidden_notice(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut icon = data(hwnd);
+    icon.uFlags = NIF_INFO | NIF_REALTIME;
+    icon.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    let title = tr!("Rollbert свёрнут в трей", "Rollbert is in the system tray");
+    let message = tr!(
+        "Оверлей продолжает работать. Нажмите здесь или Ctrl + Shift + M, чтобы открыть окно.",
+        "The overlay is still running. Click here or press Ctrl + Shift + M to reopen Rollbert."
+    );
+    for (dst, ch) in icon.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
+        *dst = ch;
+    }
+    for (dst, ch) in icon.szInfo.iter_mut().zip(message.encode_utf16()) {
+        *dst = ch;
+    }
+    icon
+}
+
 fn add(hwnd: HWND) -> bool {
     let mut icon = data(hwnd);
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -65,6 +83,12 @@ impl Tray {
 
     pub(crate) fn available(&self) -> bool {
         self.registered
+    }
+
+    pub(crate) fn notify_hidden(&self) {
+        if self.registered {
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &hidden_notice(self.hwnd)) };
+        }
     }
 
     pub(crate) fn poll(&mut self) -> Option<Action> {
@@ -137,7 +161,7 @@ unsafe extern "system" fn callback(
 ) -> LRESULT {
     if msg == CALLBACK && w == id {
         let action = match l as u32 {
-            WM_LBUTTONUP | NIN_SELECT => Some(Action::Open),
+            WM_LBUTTONUP | NIN_SELECT | NIN_BALLOONUSERCLICK => Some(Action::Open),
             WM_RBUTTONUP | WM_CONTEXTMENU => menu(hwnd),
             _ => None,
         };
@@ -162,6 +186,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notice_uses_existing_icon_and_terminated_text() {
+        let notice = hidden_notice(std::ptr::null_mut());
+        assert_eq!(notice.uID, ICON_ID as u32);
+        assert_ne!(notice.uFlags & NIF_INFO, 0);
+        for text in [&notice.szInfoTitle[..], &notice.szInfo[..]] {
+            assert_ne!(text[0], 0);
+            assert_eq!(text.last(), Some(&0));
+        }
+    }
+
+    #[test]
     fn native_callback_restores_companion_and_unhooks_on_drop() {
         unsafe {
             let hwnd = CreateWindowExW(
@@ -183,6 +218,9 @@ mod tests {
             SendMessageW(hwnd, CALLBACK, ICON_ID, WM_MOUSEMOVE as _);
             assert_eq!(tray.poll(), None);
             SendMessageW(hwnd, CALLBACK, ICON_ID, WM_LBUTTONUP as _);
+            assert_eq!(tray.poll(), Some(Action::Open));
+            assert_eq!(tray.poll(), None);
+            SendMessageW(hwnd, CALLBACK, ICON_ID, NIN_BALLOONUSERCLICK as _);
             assert_eq!(tray.poll(), Some(Action::Open));
             assert_eq!(tray.poll(), None);
             drop(tray);

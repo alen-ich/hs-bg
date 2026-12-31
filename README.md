@@ -11,7 +11,7 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 ## Start
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
-2. Run [HS-BG-Setup.exe](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Setup.exe) for updates you approve in the companion. For automatic updates at launch, extract all four files from the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), run `Setup.exe` once and open **Rollbert** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
+2. Run [rollbert-setup.exe](https://github.com/alen-ich/rollbert/releases/latest/download/rollbert-setup.exe). Choose the installation folder and shortcuts, click **Next → Install**, then leave **Launch Rollbert** checked and click **Finish**. The [Windows download page](https://alen-ich.github.io/rollbert/en/#install) includes the SHA-256 checksum.
 3. On a new PC, open **Матч / Match**. If you see **Включить Power.log / Enable Power.log**, click it before starting Hearthstone. Rollbert configures the `[Power]` section in `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config` and saves a backup beside any existing file. If Hearthstone is already open, finish your match and restart the game. Start a Solo Battlegrounds match. The overlay reads the game log from the running game's directory.
 4. Automatic local Windows OCR reads the five tribes below **Choose a Hero** on the top-center banner using magnified crops. If that fails, hover over Bob's deck on the right during the match until the tooltip is recognized (keep it visible for a few seconds). The **Match** tab shows whether a race was recognized by OCR or set manually. English and Russian Windows OCR language packs are supported; manual corrections remain available.
 
@@ -29,15 +29,21 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 
 Number keys work without modifiers while Hearthstone is foregrounded and the transparent overlay is enabled. They are observed without consuming game input; typing in the game can also change the HUD tab. During overlay edit mode the tabs can be clicked instead. Meta tiers list up to six builds per page, with key cards and confirmed lobby exclusions applied; the companion retains the full strategy details.
 
-Preferences are stored in `%LOCALAPPDATA%\hs-bg-overlay\settings.json`; hero statistics and card aliases are cached locally. Opponent previews and manual lobby-race confirmations reset on each new game. After a Solo reconnect within the same log, a confirmed hero choice and prior observations can be recovered when the build, game seed, local player, hero entity, hero card and turn progression agree. Pending legal actions are always read anew. Personal history stays in `%LOCALAPPDATA%\hs-bg-overlay\history-v1.json`. Closing the companion window leaves the overlay running.
+Preferences are stored in `%LOCALAPPDATA%\hs-bg-overlay\settings.json`; hero statistics and card aliases are cached locally. Opponent previews and manual lobby-race confirmations reset on each new game. After a Solo reconnect within the same log, a confirmed hero choice and prior observations can be recovered when the build, game seed, local player, hero entity, hero card and turn progression agree. Pending legal actions are always read anew. Personal history stays in `%LOCALAPPDATA%\hs-bg-overlay\history-v1.json`. By default, closing the companion window leaves the overlay running.
 
 The Match page shows the first action. Plan compares spending options in the tavern. History → Тренер opens a local turn review using recorded actions, with no account, subscription or AI service.
+
+### Uninstall Rollbert
+
+Quit with **Ctrl+Shift+Q**. In Windows, open **Settings → Apps → Installed apps → Rollbert → Uninstall**. You can also run `rollbert-uninstall.exe` in the installation folder. This option is available after installing a wizard build that includes the uninstaller.
+
+The two boxes are checked by default. Leave them checked to keep settings and profiles, match history and combat records for the next installation. Clear either box to delete that group permanently. Rollbert asks for confirmation before deleting personal data. Removing the application also removes its shortcuts and cache. The uninstaller leaves unrelated files, older installations and Hearthstone files alone.
 
 ### Upgrading from HS BG Overlay
 
 Launch the existing desktop shortcut. After updating, Rollbert renames the standard **HS BG Overlay** shortcut and refreshes its icon automatically. It keeps the launch target, arguments, settings and match history. A manually removed shortcut stays removed, and an existing **Rollbert** shortcut is never overwritten during migration. Version 0.4.0 still needs a one-time installation to enable automatic updates.
 
-Closing the companion window keeps the overlay active in the Windows notification area. Click the Rollbert icon to reopen the window or right-click and choose **Quit** to exit completely. **Ctrl+Shift+Q** also exits. If Windows cannot register the icon, closing the window exits the app.
+In **Settings → When closing the window**, select **Minimize to tray** (default) or **Quit Rollbert**. This choice applies across profiles. Minimizing to the tray keeps the overlay active and requests a Windows notification. Click the notification or tray icon to reopen the companion, or press **Ctrl+Shift+M**. Right-click the tray icon and choose **Quit** to exit completely. **Ctrl+Shift+Q** also exits. If Windows cannot register the icon, closing the window exits the app.
 
 ## Desktop companion
 
@@ -157,9 +163,9 @@ Open **История** in the desktop window. Connecting to the game's log fold
 
 The Windows workflow builds and tests the ZIP and standalone installer from the same client executable. Pull requests to `main` get a seven-day test artifact. Only a push to `main` publishes a stable GitHub Release. Both packages share one `vMAJOR.MINOR.PATCH` tag. The workflow adds the Actions run number to the patch component of the base version in Cargo.toml. Pull requests can leave gaps. Reruns keep the original version. Increase the minor or major component to start a new series. Only the runner's disposable checkout gets the generated version in Cargo.toml and Cargo.lock.
 
-The companion checks GitHub Releases at startup and every six hours. Choose **Settings → Updates → Check now** to check manually. Download and restart require separate clicks. The client checks the installer size and SHA-256 digest against GitHub metadata. The unsigned installer checks the embedded executable and restores the previous standalone version if replacement or startup fails. It uses the Actions run number to prevent downgrades, so preserve the workflow counter.
+The companion checks GitHub at startup and every six hours. Choose **Settings → Updates → Check now** to check manually. The client verifies the size and SHA-256 digest before offering **Open installer**. Confirm the destination in the wizard. The installer verifies the embedded client and uses the Actions run number to prevent downgrades. It registers Rollbert for the current Windows user.
 
-Running `HS-BG-Setup.exe` directly or via **Install and restart** switches the desktop shortcut to the standalone client in `%LOCALAPPDATA%\Programs\HS BG Overlay\GitHub`. Settings and history are shared. To keep automatic ZIP updates, close the client and reopen it from the launcher shortcut instead.
+The public installer defaults to `%LOCALAPPDATA%\Programs\Rollbert`. The release includes identical bytes under the legacy name `HS-BG-Setup.exe` so previous clients can request the same installer. The separate ZIP is for older automatic launchers.
 
 CI extracts only the checksum-pinned card catalogue from the public 0.4.1 ZIP and builds both executables from source. To refresh the catalogue, update the source, filename and checksum in `tools/windows_release.py`. Publication checks the uploaded asset digest before making the draft public. A slower older build can publish its own release without taking Latest from a newer build.
 
@@ -167,11 +173,9 @@ The Windows job also renders a sample match in Russian and English using the cli
 
 Preview export errors fail the PR check. On main an export error reports a warning and permits publication of both packages without screenshots. A mismatch during upload verification keeps the release private.
 
-Run `.\tools\publish.ps1` after source changes. The script uses the local Rust toolchain, offline dependencies and .NET Framework 4 C# compiler. It builds in `target/package` and publishes one stable folder, `target/dist/current`. To supply another catalogue use `-Catalogue <path-to-bg-names-BUILD.json>`. Run `Setup.exe` in this folder once on a trusted fixed local drive. It installs for the current user under `%LOCALAPPDATA%\Programs\HS BG Overlay` and creates a desktop shortcut. Directly opening `hs-bg-overlay.exe` skips the launcher.
+Run `.\tools\publish.ps1` to build and test a local wizard using the launcher. It writes `target/dist/standalone/rollbert-setup.exe` and stages the automatic updater files under `target/dist/current`. Supply `-Catalogue <path-to-bg-names-BUILD.json>` to override the catalogue. CI additionally passes `-BuildNumber` to build the direct installer with in-app updates.
 
-Starting with launcher 0.4.1, the desktop shortcut checks the public GitHub Releases API before starting the overlay. It automatically downloads a newer stable Windows ZIP from `alen-ich/hs-bg`, verifies the asset size and GitHub SHA-256 digest, checks the manifest version against the tag and verifies both payload hashes. Only the app and card catalogue are installed. Network and validation failures leave the installed app available. See `update-error.txt` in the installation folder for the last error. The updater trusts this repository and GitHub over HTTPS. The files are unsigned.
-
-Publish a stable release marked Latest with a higher tag such as `v0.4.2` matching `release.txt`. Attach `HS-BG-Overlay-Windows-x64.zip` containing `Setup.exe`, `release.txt`, `hs-bg-overlay.exe` and the named catalogue at the archive root. Automatic updates come exclusively from GitHub Releases. Run the new `Setup.exe` without arguments to replace an older launcher and clear any legacy `source.txt` setting. The launcher ignores that setting even if it is present.
+Starting with launcher 0.4.1, the desktop shortcut checks the public GitHub Releases API before starting the overlay. It automatically downloads a newer stable Windows ZIP from `alen-ich/rollbert`, verifies the asset size and GitHub SHA-256 digest, checks the manifest version against the tag and verifies both payload hashes. Only the app and card catalogue are installed. Network and validation failures leave the installed app available. See `update-error.txt` in the installation folder for the last error. The updater trusts this repository and GitHub over HTTPS. The files are unsigned.
 
 The game build selects the exact card catalogue. The separate catalogue worker looks in the cache and package, then fetches the matching HearthstoneJSON build and retries missing builds after a minute. The planner responds immediately to log and pin changes, with up to one second for background hero data.
 

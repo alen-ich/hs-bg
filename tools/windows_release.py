@@ -5,14 +5,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from urllib.request import urlopen
 from zipfile import ZipFile, ZIP_DEFLATED
 
-REPO = "alen-ich/hs-bg"
+REPO = "alen-ich/rollbert"
 ZIP = Path("target/HS-BG-Overlay-Windows-x64.zip")
-INSTALLER = Path("target/HS-BG-Setup.exe")
+INSTALLER = Path("target/rollbert-setup.exe")
+LEGACY_INSTALLER = Path("target/HS-BG-Setup.exe")
 PREVIEWS = {"ru": Path("target/overlay-preview.jpg"), "en": Path("target/overlay-preview-en.jpg")}
 CATALOGUE = "bg-names-258741.json"
 CATALOGUE_SHA = "5c2ad763a29f4d9efe92d6eefd434b53251df5720c96928274b08b3101dd1acc"
@@ -90,12 +92,14 @@ def build():
     catalogue.write_bytes(cards)
     subprocess.run(["cargo", "test", "--locked", "--release", "--target-dir", "target/package"], check=True)
     subprocess.run(["pwsh", "-NoProfile", "-File", "tools/publish.ps1",
-                    "-Catalogue", str(catalogue.resolve())], check=True)
+                    "-Catalogue", str(catalogue.resolve()), "-BuildNumber", os.environ["GITHUB_RUN_NUMBER"]], check=True)
     with ZipFile(ZIP, "w", ZIP_DEFLATED) as archive:
         for name in ("Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE):
             archive.write(Path("target/dist/current") / name, name)
     verify(ZIP, version)
-    subprocess.run(["pwsh", "-NoProfile", "-File", "tools/github-release.ps1"], check=True)
+    shutil.copyfile(Path("target/dist/standalone") / INSTALLER.name, INSTALLER)
+    if not 0 < INSTALLER.stat().st_size <= 96 * 1024**2:
+        raise ValueError("Installer outside the client download limit")
     try:
         previews = render_previews(catalogue)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -128,7 +132,9 @@ def publish(tag, commit, digest, installer_digest, previews=""):
     verify(ZIP, tag[1:])
     if sha(INSTALLER.read_bytes()) != installer_digest:
         raise ValueError("Installer checksum mismatch")
-    files = [ZIP, INSTALLER]
+    # Installed 0.4.x clients request the old filename. Both assets must be byte-identical.
+    shutil.copyfile(INSTALLER, LEGACY_INSTALLER)
+    files = [INSTALLER, LEGACY_INSTALLER, ZIP]
     layout = {}
     if previews:
         if preview_digest() != previews:
@@ -147,13 +153,15 @@ def publish(tag, commit, digest, installer_digest, previews=""):
     else:
         existing = api("releases", tag_name=tag, target_commitish=commit, draft=True,
                        name=f"Rollbert {tag[1:]}",
-                       body="Windows x64 · [Installation / Установка](https://alen-ich.github.io/hs-bg/#install)\n\n"
-                            "HS BG Overlay теперь называется Rollbert. Настройки и история сохраняются. "
-                            "При запуске Rollbert автоматически обновит имя и значок старого ярлыка. "
-                            "Крестик сворачивает окно в трей. Для выхода нажмите правой кнопкой на значок Rollbert и выберите «Выйти».\n\n"
-                            "HS BG Overlay is now Rollbert. Your settings and history are preserved. "
-                            "Rollbert updates the old desktop shortcut and icon on launch. "
-                            "Closing the window hides it in the system tray. Right-click the Rollbert icon and select Quit to exit.\n\n"
+                       body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
+                            "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
+                            "Мастер установки для Windows с выбором папки и ярлыков. "
+                            "При удалении можно отдельно сохранить настройки и историю матчей. "
+                            "В настройках выберите, сворачивать ли окно в трей с уведомлением или полностью закрывать Rollbert. "
+                            "На вкладке «Матч» можно включить Power.log. Исправлены названия карт и подсказки в закреплённой сборке.\n\n"
+                            "Choose a folder and shortcuts in the Windows installer. The uninstaller lets you keep settings and match history independently. "
+                            "Choose whether closing the window hides Rollbert in the tray with a notification or quits the app. "
+                            "Enable Power.log from Match. Pinned builds now show card names and hover previews.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"

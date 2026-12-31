@@ -14,8 +14,8 @@ use std::{
 };
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
-const REPO: &str = "alen-ich/hs-bg";
-const ASSET: &str = "HS-BG-Setup.exe";
+const REPO: &str = "alen-ich/rollbert";
+const ASSET: &str = "rollbert-setup.exe";
 const MAX: u64 = 96 * 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -261,7 +261,7 @@ impl Updates {
                 }
                 State::Ready(stage) => {
                     if ui
-                        .button(tr!("Установить и перезапустить", "Install and restart"))
+                        .button(tr!("Открыть мастер установки", "Open installer"))
                         .clicked()
                     {
                         match Command::new(&stage.path)
@@ -312,7 +312,7 @@ mod tests {
         serde_json::from_str(
             r#"{
             "tag_name":"v0.4.10","draft":false,"prerelease":false,
-            "assets":[{"name":"HS-BG-Setup.exe","size":6,
+            "assets":[{"name":"rollbert-setup.exe","size":6,
             "digest":"sha256:d20ddd75a42c4db549cd1fa807dd9fbaaa30d2c02391587a2ea6d27d2950795d"}]
         }"#,
         )
