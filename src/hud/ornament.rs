@@ -210,6 +210,20 @@ pub(super) fn glyph(p: &Painter, glyph: Glyph, c: Pos2, radius: f32, color: Colo
     }
 }
 
+pub(super) fn tab_font(p: &Painter, name: &str, width: f32, scale: f32) -> egui::FontId {
+    let mut font = super::semibold((13.5 * scale).max(9.));
+    let available = width - 4. * scale;
+    while font.size > 8.
+        && p.layout_no_wrap(name.to_owned(), font.clone(), TEXT)
+            .size()
+            .x
+            > available
+    {
+        font.size = (font.size - 0.5).max(8.);
+    }
+    font
+}
+
 pub(super) fn tab(
     p: &Painter,
     r: Rect,
@@ -296,7 +310,7 @@ pub(super) fn tab(
         at(0., 43.),
         egui::Align2::CENTER_CENTER,
         name,
-        super::semibold((13.5 * scale).max(9.)),
+        tab_font(p, name, r.width(), scale),
         accent,
     );
 }

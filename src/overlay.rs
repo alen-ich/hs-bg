@@ -232,6 +232,7 @@ struct Overlay {
     marker_error: Option<String>,
     live_battle: crate::battle::LiveForecast,
     odds_failed: bool,
+    updates: crate::updates::Updates,
     main_open: bool,
     main_focus: bool,
     main_tab: MainTab,
@@ -346,6 +347,7 @@ impl Overlay {
             marker_error: None,
             live_battle: Default::default(),
             odds_failed: false,
+            updates: Default::default(),
             main_open: true,
             main_focus: false,
             main_tab: MainTab::Builds,
@@ -3378,6 +3380,7 @@ impl Overlay {
                 .show(ctx, |ui| {
                     hud::style(ui, &self.settings, 1.);
                     ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                    self.updates.show(ui, self.main_tab == MainTab::Settings);
                     if self.main_tab == MainTab::Builds {
                         self.companion_meta(ui);
                         return;
@@ -4010,7 +4013,13 @@ impl eframe::App for Overlay {
             }
         }
         self.art.poll(ctx);
+        self.updates.poll();
         self.show_main(ctx, self.game.log_location().is_some());
+        if self.updates.restart {
+            self.save();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.track_search();
         if self.drag.is_none()
             && self

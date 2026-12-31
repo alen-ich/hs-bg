@@ -1,4 +1,4 @@
-"""Build the Windows ZIP on a clean Actions runner and publish it only from main."""
+"""Build Windows packages on a clean Actions runner and publish only from main."""
 import hashlib
 import io
 import json
@@ -12,6 +12,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 REPO = "alen-ich/hs-bg"
 ZIP = Path("target/HS-BG-Overlay-Windows-x64.zip")
+INSTALLER = Path("target/HS-BG-Setup.exe")
 PREVIEWS = {"ru": Path("target/overlay-preview.jpg"), "en": Path("target/overlay-preview-en.jpg")}
 CATALOGUE = "bg-names-258741.json"
 CATALOGUE_SHA = "5c2ad763a29f4d9efe92d6eefd434b53251df5720c96928274b08b3101dd1acc"
@@ -94,15 +95,17 @@ def build():
         for name in ("Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE):
             archive.write(Path("target/dist/current") / name, name)
     verify(ZIP, version)
+    subprocess.run(["pwsh", "-NoProfile", "-File", "tools/github-release.ps1"], check=True)
     try:
         previews = render_previews(catalogue)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         if os.environ.get("GITHUB_EVENT_NAME") != "push":
             raise
-        print(f"::warning::Screenshot export failed. Publishing only the ZIP. {error}")
+        print(f"::warning::Publishing without screenshots. {error}")
         previews = ""
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         print(f"tag=v{version}", f"sha256={sha(ZIP.read_bytes())}", sep="\n", file=out)
+        print(f"installer_sha256={sha(INSTALLER.read_bytes())}", file=out)
         print(f"previews={previews}", file=out)
 
 
@@ -119,11 +122,13 @@ def api(endpoint, **fields):
     return json.loads(result.stdout)
 
 
-def publish(tag, commit, digest, previews=""):
+def publish(tag, commit, digest, installer_digest, previews=""):
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or sha(ZIP.read_bytes()) != digest:
         raise ValueError("Unexpected tag or artifact")
     verify(ZIP, tag[1:])
-    files = [ZIP]
+    if sha(INSTALLER.read_bytes()) != installer_digest:
+        raise ValueError("Installer checksum mismatch")
+    files = [ZIP, INSTALLER]
     layout = {}
     if previews:
         if preview_digest() != previews:
@@ -172,6 +177,6 @@ if __name__ == "__main__":
     elif (sys.argv[1:] == ["publish"] and os.environ["GITHUB_EVENT_NAME"] == "push"
           and os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_REPOSITORY"] == REPO):
         publish(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"], os.environ["RELEASE_SHA256"],
-                os.environ["PREVIEW_SHA256"])
+                os.environ["INSTALLER_SHA256"], os.environ["PREVIEW_SHA256"])
     else:
         sys.exit("Unexpected command or event")

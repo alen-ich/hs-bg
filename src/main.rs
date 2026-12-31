@@ -58,6 +58,8 @@ mod timewarp;
 #[cfg(windows)]
 mod tribes;
 #[cfg(windows)]
+mod updates;
+#[cfg(windows)]
 mod widgets;
 #[cfg(windows)]
 mod windows;

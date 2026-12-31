@@ -9,7 +9,7 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 ## Start
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
-2. Download the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), extract all four files and run `Setup.exe` once. Users of 0.4.0 need this one-time install to enable automatic updates. Open **HS BG Overlay** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
+2. Run [HS-BG-Setup.exe](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Setup.exe) for updates you approve in the companion. For automatic updates at launch, extract all four files from the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), run `Setup.exe` once and open **HS BG Overlay** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
 3. Start a Solo Battlegrounds match. The application discovers the log directory from the running game executable.
 4. Automatic local Windows OCR reads the five tribes below **Choose a Hero** on the top-center banner using magnified crops. If that fails, hover over Bob's deck on the right during the match until the tooltip is recognized (keep it visible for a few seconds). The **Match** tab shows whether a race was recognized by OCR or set manually. English and Russian Windows OCR language packs are supported; manual corrections remain available.
 
@@ -147,13 +147,17 @@ Open **История** in the desktop window. Connecting to the game's log fold
 
 ### P5 Windows distribution and automatic updates
 
-The Windows ZIP release workflow builds and tests pull requests to `main` and uploads a seven-day test artifact. Only a push to `main` publishes a stable GitHub Release. The workflow adds the Actions run number to the patch component of the base version in Cargo.toml. Pull requests can leave gaps. Reruns keep the original version. Increase the minor or major component to start a new series. Only the runner's disposable checkout gets the generated version in Cargo.toml and Cargo.lock.
+The Windows workflow builds and tests the ZIP and standalone installer from the same client executable. Pull requests to `main` get a seven-day test artifact. Only a push to `main` publishes a stable GitHub Release. Both packages share one `vMAJOR.MINOR.PATCH` tag. The workflow adds the Actions run number to the patch component of the base version in Cargo.toml. Pull requests can leave gaps. Reruns keep the original version. Increase the minor or major component to start a new series. Only the runner's disposable checkout gets the generated version in Cargo.toml and Cargo.lock.
+
+The companion checks GitHub Releases at startup and every six hours. Choose **Settings → Updates → Check now** to check manually. Download and restart require separate clicks. The client checks the installer size and SHA-256 digest against GitHub metadata. The unsigned installer checks the embedded executable and restores the previous standalone version if replacement or startup fails. It uses the Actions run number to prevent downgrades, so preserve the workflow counter.
+
+Running `HS-BG-Setup.exe` directly or via **Install and restart** switches the desktop shortcut to the standalone client in `%LOCALAPPDATA%\Programs\HS BG Overlay\GitHub`. Settings and history are shared. To keep automatic ZIP updates, close the client and reopen it from the launcher shortcut instead.
 
 CI extracts only the checksum-pinned card catalogue from the public 0.4.1 ZIP and builds both executables from source. To refresh the catalogue, update the source, filename and checksum in `tools/windows_release.py`. Publication checks the uploaded asset digest before making the draft public. A slower older build can publish its own release without taking Latest from a newer build.
 
 The Windows job also renders a sample match in Russian and English using the client's own HUD. It loads five public portraits and does not capture the desktop or player data. The PR artifact includes both JPEGs and their panel coordinates. On main the workflow attaches the JPEGs beside the ZIP and writes the coordinates into an `hsbg-preview-v1` HTML comment in the release notes. Keep the comment when editing release notes. The landing page uses its bundled screenshots if the metadata or images are unavailable.
 
-Preview export errors fail the PR check. On main an export error reports a warning and permits a ZIP-only release. A mismatch during upload verification keeps the release private.
+Preview export errors fail the PR check. On main an export error reports a warning and permits publication of both packages without screenshots. A mismatch during upload verification keeps the release private.
 
 Run `.\tools\publish.ps1` after source changes. The script uses the local Rust toolchain, offline dependencies and .NET Framework 4 C# compiler. It builds in `target/package` and publishes one stable folder, `target/dist/current`. To supply another catalogue use `-Catalogue <path-to-bg-names-BUILD.json>`. Run `Setup.exe` in this folder once on a trusted fixed local drive. It installs for the current user under `%LOCALAPPDATA%\Programs\HS BG Overlay` and creates a desktop shortcut. Directly opening `hs-bg-overlay.exe` skips the launcher.
 
