@@ -3,7 +3,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
 
 import windows_release as release
 
@@ -14,22 +13,13 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(tmp.name)
-        release.ZIP.parent.mkdir()
-        app = b"MZclient"
-        cards = b"[]"
-        with ZipFile(release.ZIP, "w") as archive:
-            archive.writestr("Setup.exe", b"MZsetup")
-            archive.writestr("hs-bg-overlay.exe", app)
-            archive.writestr(release.CATALOGUE, cards)
-            archive.writestr("release.txt", f"0.4.9|1|258741|{release.sha(app)}|{release.sha(cards)}")
-        self.digest = release.sha(release.ZIP.read_bytes())
-        self.upload = {"name": release.ZIP.name, "state": "uploaded",
-                       "size": release.ZIP.stat().st_size, "digest": "sha256:" + self.digest}
+        self.enterContext(patch.dict(os.environ, GITHUB_RUN_NUMBER="8"))
+        Path("Cargo.toml").write_text('[package]\nversion = "0.4.1"\n')
+        release.INSTALLER.parent.mkdir()
         release.INSTALLER.write_bytes(b"MZinstaller")
         self.installer_digest = release.sha(release.INSTALLER.read_bytes())
         self.installer = {"name": release.INSTALLER.name, "state": "uploaded",
                           "size": release.INSTALLER.stat().st_size, "digest": "sha256:" + self.installer_digest}
-        self.legacy = dict(self.installer, name=release.LEGACY_INSTALLER.name)
         self.run = self.enterContext(patch.object(release.subprocess, "run"))
         self.api = self.enterContext(patch.object(release, "api"))
 
@@ -41,26 +31,37 @@ class ReleaseTests(unittest.TestCase):
 
     def publish_after(self, tag):
         previous = {"tag_name": tag, "draft": False, "prerelease": False}
-        self.api.side_effect = [[[previous]], {"id": 45}, {"draft": True, "assets": [self.upload, self.installer, self.legacy]},
+        self.api.side_effect = [[[previous]], {"id": 45}, {"draft": True, "assets": [self.installer]},
                                 {"html_url": "test"}]
-        release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest)
+        release.publish("v0.4.9", "build-sha", self.installer_digest)
 
     def test_new_latest(self):
         self.publish_after("v0.4.8")
         self.assertIn(str(release.INSTALLER), self.run.call_args.args[0])
         self.assertEqual(release.INSTALLER.name, "rollbert-setup.exe")
-        self.assertEqual(release.INSTALLER.read_bytes(), release.LEGACY_INSTALLER.read_bytes())
+        self.assertEqual(self.run.call_args.args[0][4:-3], [str(release.INSTALLER)])
+        self.assertEqual(list(release.INSTALLER.parent.iterdir()), [release.INSTALLER])
         self.api.assert_called_with("releases/45", draft=False, make_latest="true")
 
     def test_out_of_order(self):
         self.publish_after("v0.4.10")
         self.api.assert_called_with("releases/45", draft=False, make_latest="false")
 
-    def test_bad_upload_stays_draft(self):
-        self.upload["digest"] = "wrong"
-        with self.assertRaises(ValueError):
-            self.publish_after("v0.4.1")
-        self.api.assert_called_with("releases/45")
+    def test_extra_packages_block_publication_of_a_retried_draft(self):
+        for name in ("HS-BG-Setup.exe", "HS-BG-Overlay-Windows-x64.zip"):
+            with self.subTest(name=name):
+                draft = {"id": 45, "tag_name": "v0.4.9", "draft": True, "prerelease": False,
+                         "target_commitish": "build-sha", "assets": [self.installer, {"name": name}]}
+                self.api.side_effect = [[[draft]], draft]
+                with self.assertRaisesRegex(ValueError, "unexpected release contents"):
+                    release.publish("v0.4.9", "build-sha", self.installer_digest)
+                self.api.assert_called_with("releases/45")
+
+    def test_invalid_windows_file_stops_before_upload(self):
+        release.INSTALLER.write_bytes(b"PKarchive")
+        with self.assertRaisesRegex(ValueError, "Invalid Windows installer"):
+            self.publish_after("v0.4.8")
+        self.api.assert_not_called()
 
     def test_tampered_installer_stops_before_upload(self):
         release.INSTALLER.write_bytes(b"MZchanged")
@@ -75,7 +76,7 @@ class ReleaseTests(unittest.TestCase):
         self.api.assert_called_with("releases/45")
 
     def previews(self):
-        assets = [self.upload, self.installer, self.legacy]
+        assets = [self.installer]
         for lang, path in release.PREVIEWS.items():
             data = b"\xff\xd8" + lang.encode() + b"\xff\xd9"
             path.write_bytes(data)
@@ -88,18 +89,19 @@ class ReleaseTests(unittest.TestCase):
 
     def test_localized_previews_attached_to_release_only(self):
         self.previews()
-        release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest, release.preview_digest())
+        release.publish("v0.4.9", "build-sha", self.installer_digest, release.preview_digest())
         body = self.api.call_args.kwargs["body"]
         self.assertTrue(body.startswith("notes\n\n<!-- hsbg-preview-v1 "))
         for lang, path in release.PREVIEWS.items():
             self.assertIn(str(path), self.run.call_args.args[0])
             self.assertIn(f'"{lang}": {{"size": [1052, 410]}}', body)
-        self.assertEqual(release.sha(release.ZIP.read_bytes()), self.digest)
+        self.assertEqual(self.run.call_args.args[0][4:-3],
+                         [str(release.INSTALLER), *map(str, release.PREVIEWS.values())])
 
     def test_missing_uploaded_preview_stays_draft(self):
         self.previews().pop()
         with self.assertRaisesRegex(ValueError, "asset verification"):
-            release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest, release.preview_digest())
+            release.publish("v0.4.9", "build-sha", self.installer_digest, release.preview_digest())
         self.api.assert_called_with("releases/45")
 
     def test_tampered_layout_stops_before_upload(self):
@@ -107,18 +109,18 @@ class ReleaseTests(unittest.TestCase):
         digest = release.preview_digest()
         release.PREVIEWS["ru"].with_suffix(".json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
-            release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest, digest)
+            release.publish("v0.4.9", "build-sha", self.installer_digest, digest)
         self.api.assert_not_called()
 
     def test_wrong_version_stops_before_upload(self):
         with self.assertRaises(ValueError):
-            release.publish("v0.4.10", "build-sha", self.digest, self.installer_digest)
+            release.publish("v0.4.10", "build-sha", self.installer_digest)
         self.api.assert_not_called()
 
     def test_rerun_and_conflicting_commit(self):
         self.api.return_value = [[{"tag_name": "v0.4.9", "draft": False, "prerelease": False,
                                    "target_commitish": "build-sha"}]]
-        release.publish("v0.4.9", "build-sha", self.digest, self.installer_digest)
+        release.publish("v0.4.9", "build-sha", self.installer_digest)
         with self.assertRaises(ValueError):
-            release.publish("v0.4.9", "other-sha", self.digest, self.installer_digest)
+            release.publish("v0.4.9", "other-sha", self.installer_digest)
         self.run.assert_not_called()

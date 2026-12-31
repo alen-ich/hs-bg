@@ -43,6 +43,9 @@ $exe = Join-Path $work 'rollbert-setup.exe'
 $tests = Join-Path $work 'WizardTests.exe'
 & $compiler @options /target:winexe /main:Wizard "/out:$exe" @resources @sources
 if ($LASTEXITCODE) { throw 'Wizard compilation failed.' }
+if ([Reflection.AssemblyName]::GetAssemblyName($exe).Version.ToString(3) -ne $version) {
+    throw 'Installer version differs from the client version.'
+}
 & $compiler @options /target:exe /define:WIZARD_TESTS /main:WizardTests "/out:$tests" @sources "$PSScriptRoot\Uninstall.cs" "$PSScriptRoot\WizardTests.cs"
 if ($LASTEXITCODE) { throw 'Wizard test compilation failed.' }
 & $tests $exe $folder

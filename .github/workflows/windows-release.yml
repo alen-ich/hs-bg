@@ -15,7 +15,6 @@ jobs:
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.package.outputs.tag }}
-      sha256: ${{ steps.package.outputs.sha256 }}
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       previews: ${{ steps.package.outputs.previews }}
     steps:
@@ -31,7 +30,6 @@ jobs:
         with:
           name: windows-x64
           path: |
-            target/HS-BG-Overlay-Windows-x64.zip
             target/rollbert-setup.exe
             target/overlay-preview*.jpg
             target/overlay-preview*.json
@@ -48,7 +46,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: windows-zip-publication
+      group: windows-release-publication
       queue: max
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -58,11 +56,10 @@ jobs:
         with:
           name: windows-x64
           path: target
-      - name: Verify and publish the tested ZIP, installer and screenshots
+      - name: Verify and publish the Rollbert installer and screenshots
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
-          RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}
           INSTALLER_SHA256: ${{ needs.build.outputs.installer_sha256 }}
           PREVIEW_SHA256: ${{ needs.build.outputs.previews }}
         run: python3 tools/windows_release.py publish
