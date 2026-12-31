@@ -129,6 +129,10 @@ Open **История** in the desktop window. Connecting to the game's log fold
 
 ### P5 Windows distribution and automatic updates
 
+The Windows ZIP release workflow builds and tests pull requests to `main` and uploads a seven-day test artifact. Only a push to `main` publishes a stable GitHub Release. The workflow adds the Actions run number to the patch component of the base version in Cargo.toml. Pull requests can leave gaps. Reruns keep the original version. Increase the minor or major component to start a new series. Only the runner's disposable checkout gets the generated version in Cargo.toml and Cargo.lock.
+
+CI extracts only the checksum-pinned card catalogue from the public 0.4.1 ZIP and builds both executables from source. To refresh the catalogue, update the source, filename and checksum in `tools/windows_release.py`. Publication checks the uploaded asset digest before making the draft public. A slower older build can publish its own release without taking Latest from a newer build.
+
 Run `.\tools\publish.ps1` after source changes. The script uses the local Rust toolchain, offline dependencies and .NET Framework 4 C# compiler. It builds in `target/package` and publishes one stable folder, `target/dist/current`. To supply another catalogue use `-Catalogue <path-to-bg-names-BUILD.json>`. Run `Setup.exe` in this folder once on a trusted fixed local drive. It installs for the current user under `%LOCALAPPDATA%\Programs\HS BG Overlay` and creates a desktop shortcut. Directly opening `hs-bg-overlay.exe` skips the launcher.
 
 Starting with launcher 0.4.1, the desktop shortcut checks the public GitHub Releases API before starting the overlay. It automatically downloads a newer stable Windows ZIP from `alen-ich/hs-bg`, verifies the asset size and GitHub SHA-256 digest, checks the manifest version against the tag and verifies both payload hashes. Only the app and card catalogue are installed. Network and validation failures leave the installed app available. See `update-error.txt` in the installation folder for the last error. The updater trusts this repository and GitHub over HTTPS. The files are unsigned.

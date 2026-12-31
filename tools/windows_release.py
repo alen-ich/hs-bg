@@ -1,0 +1,134 @@
+"""Build the Windows ZIP on a clean Actions runner and publish it only from main."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.request import urlopen
+from zipfile import ZipFile, ZIP_DEFLATED
+
+REPO = "alen-ich/hs-bg"
+ZIP = Path("target/HS-BG-Overlay-Windows-x64.zip")
+CATALOGUE = "bg-names-258741.json"
+CATALOGUE_SHA = "5c2ad763a29f4d9efe92d6eefd434b53251df5720c96928274b08b3101dd1acc"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def stamp_version(run):
+    manifest = Path("Cargo.toml")
+    lock = Path("Cargo.lock")
+    toml = manifest.read_text(encoding="utf-8")
+    locked = lock.read_text(encoding="utf-8")
+    base = re.search(r'^version = "(\d+\.\d+\.\d+)"$', toml, re.M)[1]
+    prefix, patch = base.rsplit(".", 1)
+    version = f"{prefix}.{int(patch) + run}"
+    old = f'version = "{base}"'
+    new = f'version = "{version}"'
+    key = 'name = "hs-bg-overlay"\n'
+    if locked.count(key + old) != 1:
+        raise ValueError("Unexpected Cargo.lock package version")
+    manifest.write_text(toml.replace(old, new, 1), encoding="utf-8")
+    lock.write_text(locked.replace(key + old, key + new), encoding="utf-8")
+    return version
+
+
+def verify(path, version):
+    if not 0 < path.stat().st_size <= 96 * 1024**2:
+        raise ValueError("ZIP outside the launcher's size limit")
+    with ZipFile(path) as package:
+        names = ["Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE]
+        if sorted(package.namelist()) != sorted(names):
+            raise ValueError("Unexpected ZIP contents")
+        number, stamp, build, app_hash, db_hash = package.read("release.txt").decode("ascii").strip().split("|")
+        if number != version or not stamp.isdecimal() or f"bg-names-{build}.json" != CATALOGUE:
+            raise ValueError("Unexpected release manifest")
+        app = package.read("hs-bg-overlay.exe")
+        if not app.startswith(b"MZ") or not package.read("Setup.exe").startswith(b"MZ"):
+            raise ValueError("Invalid Windows executable")
+        if sha(app) != app_hash.lower() or sha(package.read(CATALOGUE)) != db_hash.lower():
+            raise ValueError("Package checksum mismatch")
+
+
+def build():
+    version = stamp_version(int(os.environ["GITHUB_RUN_NUMBER"]))
+    print(f"Building v{version}", flush=True)
+    # Only extract the pinned card catalogue. Never reuse or run a previous client.
+    with urlopen(f"https://github.com/{REPO}/releases/download/v0.4.1/{ZIP.name}", timeout=60) as response:
+        with ZipFile(io.BytesIO(response.read(16 * 1024**2))) as baseline:
+            cards = baseline.read(CATALOGUE)
+    if sha(cards) != CATALOGUE_SHA:
+        raise ValueError("Unexpected card catalogue")
+    ZIP.parent.mkdir(exist_ok=True)
+    catalogue = ZIP.parent / CATALOGUE
+    catalogue.write_bytes(cards)
+    subprocess.run(["cargo", "test", "--locked", "--release", "--target-dir", "target/package"], check=True)
+    subprocess.run(["pwsh", "-NoProfile", "-File", "tools/publish.ps1",
+                    "-Catalogue", str(catalogue.resolve())], check=True)
+    with ZipFile(ZIP, "w", ZIP_DEFLATED) as archive:
+        for name in ("Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE):
+            archive.write(Path("target/dist/current") / name, name)
+    verify(ZIP, version)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        print(f"tag=v{version}", f"sha256={sha(ZIP.read_bytes())}", sep="\n", file=out)
+
+
+def api(endpoint, **fields):
+    command = ["gh", "api", f"repos/{REPO}/{endpoint}"]
+    if endpoint.startswith("releases?"):
+        command.extend(["--paginate", "--slurp"])
+    if fields:
+        command.extend(["--method", "POST" if endpoint == "releases" else "PATCH", "--input", "-"])
+    result = subprocess.run(command, input=json.dumps(fields) if fields else None,
+                            capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def publish(tag, commit, digest):
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or sha(ZIP.read_bytes()) != digest:
+        raise ValueError("Unexpected tag or artifact")
+    verify(ZIP, tag[1:])
+    releases = [r for page in api("releases?per_page=100") for r in page]
+    existing = next((r for r in releases if r["tag_name"] == tag), None)
+    if existing:
+        if existing["target_commitish"] != commit or existing["prerelease"]:
+            raise ValueError("Release tag already in use")
+        if not existing["draft"]:
+            print(f"{tag} already published for {commit}")
+            return
+    else:
+        existing = api("releases", tag_name=tag, target_commitish=commit, draft=True,
+                       name=f"HS BG Overlay {tag[1:]}",
+                       body=f"Windows x64 · [Installation / Установка](https://alen-ich.github.io/hs-bg/#install)\n\nCommit: {commit}")
+    subprocess.run(["gh", "release", "upload", tag, str(ZIP), "--repo", REPO, "--clobber"], check=True)
+    endpoint = f"releases/{existing['id']}"
+    uploaded = api(endpoint)
+    assets = [a for a in uploaded["assets"] if a["name"] == ZIP.name]
+    if (not uploaded["draft"] or len(assets) != 1 or assets[0]["state"] != "uploaded"
+            or assets[0]["size"] != ZIP.stat().st_size or assets[0]["digest"] != "sha256:" + digest):
+        raise ValueError("GitHub asset verification failed")
+    # Parallel Windows jobs can finish out of order. Publication is serialized.
+    versions = [tuple(map(int, r["tag_name"].lstrip("v").split("."))) for r in releases
+                if not r["draft"] and not r["prerelease"] and re.fullmatch(r"v?\d+\.\d+\.\d+", r["tag_name"])]
+    latest = tuple(map(int, tag[1:].split("."))) > max(versions, default=())
+    result = api(endpoint, draft=False, make_latest="true" if latest else "false")
+    print(result["html_url"])
+
+
+if __name__ == "__main__":
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        sys.exit("Run this script only in a disposable GitHub Actions checkout.")
+    if sys.argv[1:] == ["build"]:
+        build()
+    elif (sys.argv[1:] == ["publish"] and os.environ["GITHUB_EVENT_NAME"] == "push"
+          and os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_REPOSITORY"] == REPO):
+        publish(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"], os.environ["RELEASE_SHA256"])
+    else:
+        sys.exit("Unexpected command or event")
