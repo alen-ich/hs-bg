@@ -98,14 +98,33 @@ pub(crate) fn build_suggestion(ui: &mut Ui, next: &crate::planner::Pivot) -> boo
         })
         .inner
 }
-pub(crate) fn waiting(ui: &mut Ui) {
+pub(crate) fn waiting(
+    ui: &mut Ui,
+    message: &str,
+    config: &mut crate::log_config::Status,
+    game: Option<std::time::SystemTime>,
+) {
+    use crate::log_config::Status;
     surface().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.colored_label(GOLD, tr!("Ожидание матча", "Waiting for a match"));
-        ui.label(tr!(
-            "Открой одиночные «Поля сражений». Подсказки появятся при выборе героя.",
-            "Start a solo Battlegrounds match. Tips appear at hero selection."
-        ));
+        ui.colored_label(GOLD, tr!("Подключение к игре", "Game connection"));
+        if matches!(config, Status::Missing) {
+            ui.label(tr!(
+                "Для подсказок Hearthstone должен записывать события матча в Power.log на этом ПК. Rollbert настроит раздел [Power] в log.config и сохранит копию файла, если он уже есть.",
+                "Tips require Hearthstone to write match events to Power.log on this PC. Rollbert will configure [Power] in log.config and back up any existing file."
+            ));
+            if ui.button(tr!("Включить Power.log", "Enable Power.log")).clicked() {
+                config.enable(game);
+            }
+        } else {
+            ui.label(message);
+            if let Status::Error(error) = config {
+                small(ui, error.as_str());
+                if ui.button(tr!("Проверить снова", "Check again")).clicked() {
+                    *config = Status::check();
+                }
+            }
+        }
         small(ui, crate::overlay::hud_help());
     });
 }

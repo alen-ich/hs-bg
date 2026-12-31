@@ -28,6 +28,8 @@ mod knowledge;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod log_config;
+#[cfg(windows)]
 mod meta_ui;
 #[cfg(windows)]
 mod minion_meta;

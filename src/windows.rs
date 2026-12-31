@@ -3,7 +3,7 @@ use std::{
     io,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use windows_sys::Win32::{
@@ -150,35 +150,45 @@ pub(crate) struct ForegroundGame {
     last_process: u32,
     process: Option<GameProcess>,
     checked_non_game: Option<u32>,
+    last_search: Option<Instant>,
 }
 
 impl ForegroundGame {
-    // The companion itself can have focus when launched from the desktop.
-    // Discover the log once without enabling the foreground-only overlay or OCR.
-    pub(crate) fn at_startup() -> Self {
-        let title: Vec<u16> = "Hearthstone\0".encode_utf16().collect();
+    // Hearthstone can start or replace its window while the companion has focus.
+    // Finding the log does not grant permission to display the HUD or capture OCR.
+    fn refresh_game(&mut self) {
+        if self
+            .last_search
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_search = Some(Instant::now());
+        if self.log_location().is_some() {
+            return;
+        }
+        *self = Self {
+            last_search: self.last_search,
+            ..Self::default()
+        };
         let mut pid = 0;
         // SAFETY: The nul-terminated title stays alive for the lookup. Verify
         // the owner executable before trusting the window's log location.
         let hwnd = unsafe {
             let hwnd = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(
                 std::ptr::null(),
-                title.as_ptr(),
+                windows_sys::w!("Hearthstone"),
             );
             if hwnd.is_null() {
-                return Self::default();
+                return;
             }
             GetWindowThreadProcessId(hwnd, &mut pid);
             hwnd
         };
-        let Some(process) = hearthstone_process(pid) else {
-            return Self::default();
-        };
-        Self {
-            last_window: hwnd,
-            last_process: pid,
-            process: Some(process),
-            checked_non_game: None,
+        if let Some(process) = hearthstone_process(pid) {
+            self.last_window = hwnd;
+            self.last_process = pid;
+            self.process = Some(process);
         }
     }
 
@@ -204,6 +214,7 @@ impl ForegroundGame {
     }
 
     pub(crate) fn client_bounds(&mut self, editing_window: Option<HWND>) -> Option<ClientBounds> {
+        self.refresh_game();
         // SAFETY: The handle comes from Win32. Calls below tolerate a window closing mid-poll.
         unsafe {
             let foreground = GetForegroundWindow();

@@ -12,12 +12,12 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
 2. Run [HS-BG-Setup.exe](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Setup.exe) for updates you approve in the companion. For automatic updates at launch, extract all four files from the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), run `Setup.exe` once and open **Rollbert** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
-3. Start a Solo Battlegrounds match. The application discovers the log directory from the running game executable.
+3. On a new PC, open **Матч / Match**. If you see **Включить Power.log / Enable Power.log**, click it before starting Hearthstone. Rollbert configures the `[Power]` section in `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config` and saves a backup beside any existing file. If Hearthstone is already open, finish your match and restart the game. Start a Solo Battlegrounds match. The overlay reads the game log from the running game's directory.
 4. Automatic local Windows OCR reads the five tribes below **Choose a Hero** on the top-center banner using magnified crops. If that fails, hover over Bob's deck on the right during the match until the tooltip is recognized (keep it visible for a few seconds). The **Match** tab shows whether a race was recognized by OCR or set manually. English and Russian Windows OCR language packs are supported; manual corrections remain available.
 
 | Shortcut | Action |
 |---|---|
-| Ctrl+Shift+O | Toggle overlay |
+| Ctrl+Shift+O | Show or hide the in-game overlay. While waiting for a Solo match, show the connection status in Hearthstone. |
 | Ctrl+Shift+E | Toggle overlay editing; drag to reposition |
 | Ctrl+Shift+R | Reset anchor, opacity, panel and text scale, and label positions |
 | Ctrl+Shift+M | Open or bring desktop companion to the foreground; hide it when focused |
