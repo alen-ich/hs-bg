@@ -17,6 +17,7 @@ pub(crate) struct Browser {
     query: String,
     tier: Option<String>,
     expanded: Option<String>,
+    reveal_expanded: bool,
 }
 pub(crate) struct View<'a> {
     pub feed: &'a BuildsFeed,
@@ -89,6 +90,62 @@ pub(crate) fn guide(b: &Build, patch: &str) -> (String, Option<&'static str>) {
     } else {
         (crate::i18n::build(&b.title), None)
     }
+}
+pub(crate) fn strategy<'a>(b: &'a Build, patch: &str) -> Option<&'a str> {
+    let Some(text) = b.description.as_deref().map(str::trim) else {
+        return guide(b, patch).1;
+    };
+    if crate::i18n::english() {
+        return Some(text);
+    }
+    // Match the feed's wording, not a title that can change meaning across patches.
+    Some(match text.trim_end_matches('.') {
+        "Cast spells to consume buffed shop" => {
+            "Усиливай существ в лавке и разыгрывай заклинания, чтобы демоны их поглощали."
+        }
+        "Cast tavern 3 spells to scale Murlocs" => {
+            "Усиливай мурлоков заклинаниями таверны третьего уровня."
+        }
+        "Play gems end of turn" => "Собирай эффекты, которые разыгрывают самоцветы в конце хода.",
+        "Use self-damage to scale" => "Усиливай стол за счёт урона своему герою.",
+        "Scale undead attack with infinite gold" => {
+            "Возвращай золото за розыгрыши и наращивай атаку нежити."
+        }
+        "Scale elementals using deathrattles" => {
+            "Повторяй предсмертные хрипы, чтобы усиливать элементалей."
+        }
+        "Buff Elementals in shop" => "Усиливай элементалей прямо в лавке.",
+        "Discard oozes to buff abberation" => "Сбрасывай слизней, чтобы усиливать аберрации.",
+        "Overflow your board to scale" => {
+            "Заполни стол и вызывай существ сверх лимита для усиления."
+        }
+        "Cast targetted spells to scale all tribes" => {
+            "Собери разные расы и разыгрывай направленные заклинания."
+        }
+        "Cycle battlecries to scale dragons" => {
+            "Разыгрывай боевые кличи, чтобы усиливать драконов."
+        }
+        "Cast Dragonstorm to buff dragons end of turn" => {
+            "Разыгрывай «Драконий шторм» для усиления драконов в конце хода."
+        }
+        "Scale all tribes end of turn" => "Собери разные расы и повторяй усиления конца хода.",
+        "Scale summoned beasts in combat" => "Усиливай зверей, которых призываешь во время боя.",
+        "Add keywords to scale board" => "Давай существам ключевые эффекты, чтобы усилить стол.",
+        "Target spells to scale beasts" => "Усиливай зверей направленными заклинаниями.",
+        "Scale Dragons end of turn" => "Повторяй усиления драконов в конце хода.",
+        "Put gems on all minions end of turn" => "Разыгрывай самоцветы на весь стол в конце хода.",
+        "Buff a spell in hand to scale murlocs" => {
+            "Усиливай заклинание в руке, чтобы растить мурлоков."
+        }
+        "Use infinite money to scale pirates" => {
+            "Возвращай золото за розыгрыши и усиливай пиратов."
+        }
+        "Cast spells to scale dragons" => "Разыгрывай заклинания, чтобы усиливать драконов.",
+        "Play spells to buff Divine Shields" => {
+            "Разыгрывай заклинания для усиления существ с божественным щитом."
+        }
+        _ => text,
+    })
 }
 fn difficulty(s: Option<&str>) -> &str {
     match s {
@@ -193,6 +250,39 @@ pub(crate) fn build_portrait(ui: &Ui, art: &Art, id: Option<&str>, name: &str, r
     ));
 }
 
+fn expanded_cards(ui: &mut Ui, art: &Art, build: &Build, items: &[String]) {
+    const PORTRAIT: f32 = 48.;
+    let gap = ui.spacing().item_spacing.x;
+    // In short windows allow narrower labels so the cards fit in fewer rows.
+    let row_height = PORTRAIT + ui.spacing().item_spacing.y;
+    let label_em = if ui.clip_rect().height() < row_height * items.len() as f32 + row_height {
+        6.5
+    } else {
+        10.
+    };
+    let min_width = PORTRAIT + gap + label_em * egui::TextStyle::Body.resolve(ui.style()).size;
+    let columns = ((ui.available_width() + gap) / (min_width + gap))
+        .floor()
+        .max(1.) as usize;
+    for row in items.chunks(columns) {
+        // Each row takes the height of its longest wrapped name.
+        ui.columns(columns, |cells| {
+            for (cell, name) in cells.iter_mut().zip(row) {
+                let id = build.id(name);
+                let label = art.display(id).map_or(name.as_str(), |f| f.name.as_str());
+                cell.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(PORTRAIT, PORTRAIT), Sense::hover());
+                    build_portrait(ui, art, id, name, rect);
+                    ui.add(egui::Label::new(label).wrap());
+                })
+                .response
+                .on_hover_ui_at_pointer(|ui| card_preview(ui, art, id, name));
+            }
+        });
+    }
+}
+
 pub(crate) fn card_preview(ui: &mut Ui, art: &Art, id: Option<&str>, name: &str) {
     if let Some(texture) = art.preview_texture(ui.ctx(), id) {
         let h = (ui.ctx().screen_rect().height() - 70.).clamp(180., 396.);
@@ -211,7 +301,7 @@ pub(crate) fn small_portrait(ui: &mut Ui, art: &Art, id: Option<&str>, label: &s
     portrait(ui, art, id, label, rect);
     resp.on_hover_text(label);
 }
-fn draw_star(ui: &Ui, c: Pos2, selected: bool, hovered: bool) {
+pub(crate) fn draw_star(ui: &Ui, c: Pos2, selected: bool, hovered: bool) {
     let points: Vec<_> = (0..=10)
         .map(|i| {
             let a = (i as f32 * 0.2 - 0.5) * std::f32::consts::PI;
@@ -480,6 +570,9 @@ impl Browser {
         if before != (self.query.clone(), self.tier.clone(), v.grid) {
             scroll = scroll.vertical_scroll_offset(0.);
         }
+        // Measure on the frame after the click. An old panel above the
+        // selection may still have occupied space on the click frame.
+        let reveal = std::mem::take(&mut self.reveal_expanded);
         scroll.show(ui, |ui| {
             if rows.is_empty() {
                 ui.label(tr!("Подходящих сборок нет", "No matching builds"));
@@ -504,7 +597,7 @@ impl Browser {
                     vec2(
                         width,
                         if v.grid {
-                            137.
+                            149.
                         } else {
                             (ui.text_style_height(&egui::TextStyle::Body) * 2. + 26.).max(72.)
                         },
@@ -524,7 +617,7 @@ impl Browser {
                     .iter()
                     .find(|b| self.expanded.as_deref() == Some(&b.title))
                 {
-                    companion::surface().show(ui, |ui| {
+                    let panel = companion::surface().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
                             RichText::new(crate::i18n::build(&b.title))
@@ -553,12 +646,13 @@ impl Browser {
                                 pin = Some(b.title.clone());
                             }
                         }
-                        if let Some(tip) = guide(b, &data.patch.patch_version).1 {
+                        if let Some(tip) = strategy(b, &data.patch.patch_version) {
                             ui.label(tip);
                         }
                         if let Some(reason) = hero.and_then(|h| h.build_reason(b)) {
                             ui.colored_label(GOLD, reason);
                         }
+                        let cards_top = ui.next_widget_position().y;
                         for (title, items) in [
                             (tr!("Основа", "Core"), &b.core),
                             (tr!("Дополнительно", "Additional cards"), &b.synergy),
@@ -566,29 +660,23 @@ impl Browser {
                         ] {
                             if !items.is_empty() {
                                 hud::small(ui, title);
-                                ui.horizontal_wrapped(|ui| {
-                                    for name in items {
-                                        ui.horizontal(|ui| {
-                                            let (rect, _) = ui.allocate_exact_size(
-                                                vec2(32., 32.),
-                                                Sense::hover(),
-                                            );
-                                            build_portrait(ui, v.art, b.id(name), name, rect);
-                                            ui.label(
-                                                v.art
-                                                    .display(b.id(name))
-                                                    .map_or(name.as_str(), |f| f.name.as_str()),
-                                            );
-                                        })
-                                        .response
-                                        .on_hover_ui_at_pointer(|ui| {
-                                            card_preview(ui, v.art, b.id(name), name)
-                                        });
-                                    }
-                                });
+                                expanded_cards(ui, v.art, b, items);
                             }
                         }
+                        let mut cards = ui.min_rect();
+                        cards.min.y = cards_top;
+                        cards
                     });
+                    if reveal {
+                        let available = ui.clip_rect().height() - 2. * ui.spacing().item_spacing.y;
+                        if panel.response.rect.height() <= available {
+                            ui.scroll_to_rect(panel.response.rect, None);
+                        } else if panel.inner.height() <= available {
+                            ui.scroll_to_rect(panel.inner, Some(egui::Align::BOTTOM));
+                        } else {
+                            ui.scroll_to_rect(panel.inner, Some(egui::Align::TOP));
+                        }
+                    }
                 }
             }
         });
@@ -617,6 +705,8 @@ impl Browser {
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if hit.clicked() {
             toggle(&mut self.expanded, &b.title);
+            self.reveal_expanded = self.expanded.is_some();
+            ui.ctx().request_repaint();
         }
         if star.clicked() {
             *pin = Some(b.title.clone());
@@ -664,7 +754,13 @@ impl Browser {
             vec2(34., 36.),
         );
         hud::tier_badge(ui, badge, b.tier.as_deref());
-        let s = if v.grid { 40. } else { 48. };
+        let s = if v.grid {
+            ((r.width() - 20.) / b.core.len().max(1) as f32 - 6.)
+                .floor()
+                .clamp(36., 48.)
+        } else {
+            56.
+        };
         let capacity = if v.grid {
             ((r.width() - 20.) / (s + 6.)).floor()
         } else {
@@ -795,6 +891,7 @@ mod tests {
     use super::*;
     fn sample_build() -> Build {
         Build {
+            description: None,
             title: "Magnetic engine".into(),
             tier: Some("A".into()),
             difficulty: Some("Medium".into()),
@@ -824,6 +921,52 @@ mod tests {
         assert_eq!(selected.as_ref(), Some(&b.title));
         toggle(&mut selected, &b.title);
         assert!(selected.is_none());
+    }
+
+    #[test]
+    fn expanded_names_wrap_without_clipping_or_overlapping() {
+        let art = Art::new(None);
+        let mut build = sample_build();
+        build.core = vec![
+            "Тит Ривендер".into(),
+            "Безудержный танцор".into(),
+            "Земляной боронильщик".into(),
+            "Добрый джинн".into(),
+            "Сверхдлинноеназваниебезпробелов".into(),
+            "Timewarped Sanctifier".into(),
+            "Very Hungry Winterfinner".into(),
+        ];
+        let ctx = egui::Context::default();
+        hud::install(&ctx);
+        for (width, scale) in [(240., 1.), (490., 1.3), (810., 1.), (810., 1.3)] {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1200.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        hud::style(ui, &Default::default(), scale);
+                        let max = ui.available_width();
+                        expanded_cards(ui, &art, &build, &build.core);
+                        assert!(ui.min_rect().width() <= max + 1.);
+                    });
+                },
+            );
+            let mut labels = Vec::new();
+            for shape in output.shapes {
+                if let egui::Shape::Text(text) = shape.shape
+                    && build.core.iter().any(|n| n == text.galley.text())
+                {
+                    let bounds = text.visual_bounding_rect();
+                    assert!(!text.galley.elided);
+                    assert!(shape.clip_rect.contains_rect(bounds));
+                    assert!(labels.iter().all(|r| !bounds.intersects(*r)));
+                    labels.push(bounds);
+                }
+            }
+            assert_eq!(labels.len(), build.core.len());
+        }
     }
 
     #[test]
@@ -861,6 +1004,14 @@ mod tests {
                                 hud::style(ui, &Default::default(), 1.);
                                 ui.spacing_mut().item_spacing = vec2(8., 8.);
                                 let max = ui.available_width();
+                                if !grid {
+                                    v.pin = None;
+                                    let next = crate::planner::Pivot {
+                                        title: "Magnetic engine".into(),
+                                        reason: "Лавка №2 · Модуль   /   На столе · Отражатор   /   Есть 1/4 основы".into(),
+                                    };
+                                    assert!(!companion::build_suggestion(ui, &next));
+                                }
                                 assert!(browser.show(ui, &mut v).is_none());
                                 assert!(
                                     ui.min_rect().width() <= max + 1.,
@@ -920,6 +1071,106 @@ mod tests {
             None
         );
         assert_eq!(frame(vec![button(false)]).as_deref(), Some("Test"));
+    }
+
+    #[test]
+    fn opening_a_build_brings_all_cards_into_view_once() {
+        let art = Art::new(None);
+        let names = [
+            "Тит Ривендер",
+            "Безудержный танцор",
+            "Земляной боронильщик",
+            "Добрый джинн",
+            "Страшный ара",
+        ];
+        let feed = BuildsFeed::sample(
+            (0..14)
+                .map(|i| {
+                    let mut b = sample_build();
+                    b.title = format!("Build {i}");
+                    b.core = names.iter().map(|n| n.to_string()).collect();
+                    b.synergy.clear();
+                    b.commit.clear();
+                    b
+                })
+                .collect(),
+        );
+        for (grid, width, height, target) in [
+            (true, 840., 540., "Build 6"),
+            (false, 840., 540., "Build 4"),
+            (true, 392., 370., "Build 0"),
+        ] {
+            let ctx = egui::Context::default();
+            hud::install(&ctx);
+            let mut browser = Browser::default();
+            let mut view = View {
+                feed: &feed,
+                hero: None,
+                lobby: None,
+                art: &art,
+                pin: None,
+                grid,
+            };
+            let mut frame = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            hud::style(ui, &Default::default(), 1.);
+                            ui.spacing_mut().item_spacing = vec2(8., 8.);
+                            browser.show(ui, &mut view);
+                        });
+                    },
+                )
+            };
+            let pos = frame(vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == target => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)]);
+            for _ in 0..30 {
+                frame(vec![]);
+            }
+            let visible = |out: egui::FullOutput| {
+                out.shapes
+                    .iter()
+                    .filter(|s| {
+                        let egui::Shape::Text(t) = &s.shape else {
+                            return false;
+                        };
+                        names.contains(&t.galley.text())
+                            && s.clip_rect.contains_rect(t.visual_bounding_rect())
+                    })
+                    .count()
+            };
+            assert_eq!(visible(frame(vec![])), names.len(), "{grid} {width}");
+            frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -480.),
+                modifiers: Default::default(),
+            }]);
+            for _ in 0..30 {
+                frame(vec![]);
+            }
+            assert!(visible(frame(vec![])) < names.len());
+        }
     }
 
     #[test]

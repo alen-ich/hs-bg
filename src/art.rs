@@ -32,6 +32,35 @@ fn persist(path: &Path, data: &[u8]) {
         }
     }
 }
+// The JPEG canvas is square, but the illustration may be off-center.
+fn portrait_crop(img: &image::RgbImage) -> (u32, u32, u32) {
+    let padding = |vertical: bool, reverse: bool| {
+        let width = (0..64)
+            .take_while(|&i| {
+                let k = if reverse { 255 - i } else { i };
+                // Sample away from the corners. JPEG ringing can darken
+                // isolated pixels several columns before the actual seam.
+                (48..208)
+                    .step_by(4)
+                    .filter(|&j| {
+                        let (x, y) = if vertical { (k, j) } else { (j, k) };
+                        img.get_pixel(x, y).0.iter().all(|&v| v >= 230)
+                    })
+                    .count()
+                    >= 36
+            })
+            .count() as u32;
+        // Leave the antialiased seam out of the resize filter.
+        if width > 0 { (width + 2).min(64) } else { 0 }
+    };
+    let left = padding(true, false);
+    let top = padding(false, false);
+    let w = 256 - left - padding(true, true);
+    let h = 256 - top - padding(false, true);
+    let side = w.min(h);
+    (left + (w - side) / 2, top + (h - side) / 2, side)
+}
+
 fn decode(bytes: &[u8]) -> Result<ColorImage, Failure> {
     if bytes.len() as u64 > MAX_IMAGE {
         return Err("Portrait too large".into());
@@ -46,27 +75,10 @@ fn decode(bytes: &[u8]) -> Result<ColorImage, Failure> {
     if img.width() != 256 || img.height() != 256 {
         return Err("Unexpected portrait size".into());
     }
-    // Portraits and landscape spell art can have white padding on opposite edges.
     let img = img.to_rgb8();
-    let padding = |transpose: bool, reverse: bool| {
-        (0..60)
-            .take_while(|&i| {
-                let k = if reverse { 255 - i } else { i };
-                [48, 80, 112, 144, 176, 208].iter().all(|&j| {
-                    let (x, y) = if transpose { (j, k) } else { (k, j) };
-                    img.get_pixel(x, y).0.iter().all(|&v| v >= 236)
-                })
-            })
-            .count() as u32
-    };
-    let border = [false, true]
-        .into_iter()
-        .map(|axis| padding(axis, false).max(padding(axis, true)))
-        .max()
-        .unwrap_or_default();
-    let inset = if border >= 8 { (border + 4).min(62) } else { 0 };
+    let (x, y, side) = portrait_crop(&img);
     let rgb = image::DynamicImage::ImageRgb8(img)
-        .crop_imm(inset, inset, 256 - 2 * inset, 256 - 2 * inset)
+        .crop_imm(x, y, side, side)
         .resize_exact(
             ART_SIDE as u32,
             ART_SIDE as u32,
@@ -288,6 +300,43 @@ mod tests {
             assert!(!valid(id));
         }
     }
+    #[test]
+    fn asymmetric_padding_centers_the_illustration_on_both_axes() {
+        // A narrow left margin and a much wider right one, as on BG25_354.
+        let image = image::RgbImage::from_fn(256, 256, |x, y| {
+            if (4..222).contains(&x) {
+                image::Rgb([40, 60, 80])
+            } else if y == 112 {
+                image::Rgb([220; 3])
+            } else if y % 16 == 0 {
+                image::Rgb([235, 250, 255])
+            } else {
+                image::Rgb([255; 3])
+            }
+        });
+        assert_eq!(portrait_crop(&image), (6, 21, 214));
+        assert_eq!(
+            portrait_crop(&image::imageops::rotate90(&image)),
+            (21, 6, 214)
+        );
+        assert_eq!(
+            portrait_crop(&image::imageops::flip_horizontal(&image)),
+            (36, 21, 214)
+        );
+    }
+
+    #[test]
+    fn narrow_padding_is_removed_without_zooming_unpadded_art() {
+        let mut image = image::RgbImage::from_pixel(256, 256, image::Rgb([45; 3]));
+        assert_eq!(portrait_crop(&image), (0, 0, 256));
+        for x in 0..256 {
+            for y in 0..3 {
+                image.put_pixel(x, y, image::Rgb([255; 3]));
+            }
+        }
+        assert_eq!(portrait_crop(&image), (2, 5, 251));
+    }
+
     #[test]
     fn portraits_trim_white_side_padding() {
         let image = image::RgbImage::from_fn(256, 256, |x, _| {

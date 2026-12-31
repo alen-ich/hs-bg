@@ -392,16 +392,58 @@ pub(crate) struct Plan {
 struct Evidence<'a> {
     build: &'a Build,
     have: usize,
-    offer: Option<(&'a str, u32)>,
+    first_board: Option<&'a str>,
+    hand: Vec<&'a str>,
+    offers: Vec<(i32, u32, &'a str)>,
     commit: Option<&'a str>,
 }
 impl Evidence<'_> {
+    fn offer(&self) -> Option<(&str, u32)> {
+        self.offers.first().map(|&(_, slot, key)| (key, slot))
+    }
+    fn rank(&self) -> (usize, usize, usize, bool) {
+        (
+            self.have + self.hand.len(),
+            self.have,
+            self.offers.len(),
+            self.commit.is_some(),
+        )
+    }
+    fn suggestion(&self) -> Pivot {
+        let mut cues = Vec::new();
+        for &(_, slot, key) in self.offers.iter().take(2) {
+            let name = crate::i18n::name(key);
+            cues.push(tf!("Лавка №{slot} · {name}", "Shop #{slot} · {name}"));
+        }
+        if let Some(key) = self.first_board {
+            cues.push(tf!(
+                "На столе · {}",
+                "On board · {}",
+                crate::i18n::name(key)
+            ));
+        }
+        if let Some(key) = self.hand.first() {
+            cues.push(tf!("В руке · {}", "In hand · {}", crate::i18n::name(key)));
+        }
+        let owned = self.have + self.hand.len();
+        if owned > 0 {
+            cues.push(tf!(
+                "Есть {owned}/{} основы",
+                "Own {owned}/{} core",
+                self.build.core.len()
+            ));
+        }
+        Pivot {
+            title: self.build.title.clone(),
+            reason: cues.join("   /   "),
+        }
+    }
     fn strength(&self) -> usize {
         // A confirmed core card outweighs a shop offer and a transition cue.
-        self.have * 4 + usize::from(self.offer.is_some()) * 2 + usize::from(self.commit.is_some())
+        self.have * 4 + usize::from(self.offer().is_some()) * 2 + usize::from(self.commit.is_some())
     }
     fn qualifies(&self) -> bool {
-        self.have >= 2 || (self.have == 1 && (self.offer.is_some() || self.commit.is_some()))
+        self.have >= 2 || (self.have == 1 && (self.offer().is_some() || self.commit.is_some()))
     }
 }
 #[cfg(test)]
@@ -417,6 +459,17 @@ pub(crate) fn evaluate_offers<'a>(
     s: &'a RecruitSnapshot,
     rows: &[&Build],
     pin: Option<&str>,
+    special_offers: Option<&'a [RecruitCard]>,
+    available: impl Fn(&str) -> bool,
+    name: impl Fn(&'a RecruitCard) -> &'a str,
+) -> Plan {
+    evaluate_for_hero(s, rows, pin, None, special_offers, available, name)
+}
+pub(crate) fn evaluate_for_hero<'a>(
+    s: &'a RecruitSnapshot,
+    rows: &[&Build],
+    pin: Option<&str>,
+    power_tribe: Option<&str>,
     special_offers: Option<&'a [RecruitCard]>,
     available: impl Fn(&str) -> bool,
     name: impl Fn(&'a RecruitCard) -> &'a str,
@@ -438,6 +491,9 @@ pub(crate) fn evaluate_offers<'a>(
             continue;
         }
         let is_card = |key: &str, c: &'a RecruitCard| {
+            if c.spell {
+                return false;
+            }
             let id = c.card_id.as_deref();
             let label = if b.id(key).is_none() || id.is_none_or(|id| id.starts_with("TB_BaconUps_"))
             {
@@ -451,7 +507,9 @@ pub(crate) fn evaluate_offers<'a>(
         let mut ev = Evidence {
             build: b,
             have: 0,
-            offer: None,
+            first_board: None,
+            hand: Vec::new(),
+            offers: Vec::new(),
             commit: b
                 .commit
                 .iter()
@@ -460,19 +518,26 @@ pub(crate) fn evaluate_offers<'a>(
         };
         let mut pieces = Vec::new();
         for key in &b.core {
+            let held = s.actions.hand_minions.iter().find(|c| is_card(key, c));
             let state = if have(key) {
                 ev.have += 1;
+                ev.first_board.get_or_insert(key);
                 State::Board
-            } else if let Some(card) = s
-                .shop
-                .iter()
-                .filter(|c| is_card(key, c))
-                .min_by_key(|c| c.buy_cost.unwrap_or(i32::MAX))
-            {
-                if matches!((card.buy_cost,s.gold),(Some(p),Some(g)) if (0..=g).contains(&p))
-                    && ev.offer.is_none()
+            } else if held.is_some() {
+                ev.hand.push(key);
+                State::Hand
+            } else if let Some(card) = s.shop.iter().filter(|c| is_card(key, c)).min_by_key(|c| {
+                (
+                    c.health_cost.is_some(),
+                    c.buy_cost.unwrap_or(i32::MAX),
+                    c.slot,
+                )
+            }) {
+                if let Some(price) = card.buy_cost
+                    && price >= 0
+                    && card.health_cost.is_none()
                 {
-                    ev.offer = Some((key, card.slot));
+                    ev.offers.push((price, card.slot, key));
                 }
                 State::Shop(card.slot)
             } else {
@@ -487,7 +552,6 @@ pub(crate) fn evaluate_offers<'a>(
                 // These two minions cast Sanctify with different triggers. Only the
                 // pinned checklist accepts the substitute. Never merge triple IDs or scores.
                 if state != State::Board {
-                    let held = s.actions.hand_minions.iter().find(|c| is_card(key, c));
                     let sanctifier = piece.id.as_deref().map_or_else(
                         || key.eq_ignore_ascii_case("Surging Sanctifier"),
                         |id| id == "BG37_173",
@@ -503,16 +567,27 @@ pub(crate) fn evaluate_offers<'a>(
                         piece.state = State::Substitute;
                         piece.name = "Timewarped Sanctifier".to_owned();
                         piece.id.clone_from(&card.card_id);
-                    } else if let Some(card) = held {
-                        piece.state = State::Hand;
-                        if card.card_id.is_some() {
-                            piece.id.clone_from(&card.card_id);
-                        }
+                    } else if let Some(card) = held
+                        && card.card_id.is_some()
+                    {
+                        piece.id.clone_from(&card.card_id);
                     }
                 }
                 pieces.push(piece);
             }
         }
+        // Count only distinct missing pieces that can be bought together now.
+        ev.offers.sort_unstable();
+        ev.offers
+            .truncate(10usize.saturating_sub(s.actions.hand_size));
+        let mut gold = s.gold.unwrap_or(-1);
+        ev.offers.retain(|&(price, _, _)| {
+            if price > gold {
+                return false;
+            }
+            gold -= price;
+            true
+        });
         let evidence = (ev.have, ev.commit.is_some());
         if ev.have >= 2 || (ev.have == 1 && ev.commit.is_some()) {
             if evidence > strongest {
@@ -529,14 +604,10 @@ pub(crate) fn evaluate_offers<'a>(
                 pieces,
             });
             active = Some(ev);
-        } else if ev.qualifies() {
+        } else if ev.have > 0 || !ev.hand.is_empty() || !ev.offers.is_empty() {
             alternatives.push(ev);
         }
     }
-    // Preserve the hero-aware feed order for ties. Score only distinct pieces
-    // already owned, actual affordable opportunities and commitment cards.
-    alternatives.sort_by_key(|ev| std::cmp::Reverse(ev.strength()));
-    let best = alternatives.first();
     let build = active
         .as_ref()
         .map(|ev| ev.build)
@@ -569,6 +640,23 @@ pub(crate) fn evaluate_offers<'a>(
             ..Default::default()
         };
     }
+    if pin.is_some() && active.is_none() {
+        return plan;
+    }
+    // A single core card can suggest a build without committing the action
+    // planner to it. Preserve hero-aware feed order for equally good fits.
+    if pin.is_none() && build.is_none() {
+        plan.pivot = alternatives
+            .iter()
+            .filter(|ev| power_tribe.is_none() || ev.build.race == power_tribe)
+            .min_by_key(|ev| std::cmp::Reverse(ev.rank()))
+            .map(Evidence::suggestion);
+        return plan;
+    }
+    // Changing course still needs the stronger board evidence and risk checks.
+    alternatives.retain(Evidence::qualifies);
+    alternatives.sort_by_key(|ev| std::cmp::Reverse(ev.strength()));
+    let best = alternatives.first();
     if let Some(current) = active.as_ref().or_else(|| {
         alternatives
             .iter()
@@ -577,7 +665,7 @@ pub(crate) fn evaluate_offers<'a>(
         .iter()
         .find(|ev| ev.build.title != current.build.title)
     {
-        let gained = usize::from(other.offer.is_some());
+        let gained = usize::from(other.offer().is_some());
         let shared = current
             .build
             .core
@@ -631,9 +719,9 @@ pub(crate) fn evaluate_offers<'a>(
         } else {
             tr!("Сохрани курс", "Stay the course")
         };
-        let gain = other
-            .offer
-            .map_or(String::new(), |(label, slot)| format!(" · №{slot} {label}"));
+        let gain = other.offer().map_or(String::new(), |(label, slot)| {
+            format!(" · №{slot} {}", crate::i18n::name(label))
+        });
         for key in &current.build.core {
             if let Some(c) = s.board.iter().find(|c| {
                 current
@@ -670,6 +758,8 @@ pub(crate) fn evaluate_offers<'a>(
                 .min_by_key(|c| c.buy_cost.unwrap_or(i32::MAX));
             let (label, state) = if has {
                 (tr!("Уже есть", "Owned"), State::Board)
+            } else if other.hand.contains(&key.as_str()) {
+                (tr!("В руке", "In hand"), State::Hand)
             } else if let Some(c) = offer {
                 let funded = c.health_cost.is_none()
                     && c.buy_cost
@@ -717,6 +807,9 @@ pub(crate) fn evaluate_offers<'a>(
             ),
         });
         if !stronger {
+            if pin.is_none() {
+                plan.pivot = Some(current.suggestion());
+            }
             return plan;
         }
     }
@@ -728,24 +821,7 @@ pub(crate) fn evaluate_offers<'a>(
         {
             return plan;
         }
-        let cue = if let Some((name, slot)) = next.offer {
-            let name = crate::i18n::name(name);
-            tf!("в лавке №{slot} {name}", "in shop #{slot} {name}")
-        } else if let Some(name) = next.commit {
-            let name = crate::i18n::name(name);
-            tf!("есть {name}", "own {name}")
-        } else {
-            tr!("на столе", "on board").to_owned()
-        };
-        plan.pivot = Some(Pivot {
-            title: next.build.title.clone(),
-            reason: tf!(
-                "{}/{} основы · {cue}",
-                "{}/{} core · {cue}",
-                next.have,
-                next.build.core.len()
-            ),
-        });
+        plan.pivot = Some(next.suggestion());
     }
     plan
 }
@@ -1148,6 +1224,7 @@ mod tests {
     use super::*;
     fn build(title: &str, keys: &[&str]) -> Build {
         Build {
+            description: None,
             title: title.into(),
             core: keys.iter().map(|k| k.to_string()).collect(),
             card_ids: keys
@@ -1605,6 +1682,107 @@ mod tests {
     }
 
     #[test]
+    fn suggests_from_one_core_without_pinning_or_assuming_a_playable_hand() {
+        let mut s = snapshot();
+        let b = build("Plan", &["AA", "BB", "CC"]);
+        let manual = build("Manual", &["DD"]);
+        s.shop.clear();
+        let plan = evaluate(&s, &[&b], None, |_| "");
+        let next = plan.pivot.unwrap();
+        assert_eq!(next.title, "Plan");
+        assert!(next.reason.contains("На столе · AA") && next.reason.contains("1/3"));
+        assert!(!plan.focus.active() && plan.pinned.is_none());
+
+        s.board.clear();
+        s.actions.hand_minions.push(card(1, "CC_G"));
+        let next = evaluate(&s, &[&b], None, |_| "").pivot.unwrap();
+        assert!(next.reason.contains("В руке · CC") && next.reason.contains("1/3"));
+        let plan = evaluate(&s, &[&b, &manual], Some("Manual"), |_| "");
+        assert_eq!(plan.pinned.unwrap().title, "Manual");
+        assert!(plan.pivot.is_none());
+        s.actions.hand_minions.clear();
+        assert!(evaluate(&s, &[&b], None, |_| "").pivot.is_none());
+    }
+
+    #[test]
+    fn a_single_shop_card_respects_the_hero_tribe_and_manual_pin() {
+        let mut s = snapshot();
+        s.board.clear();
+        let mut other = build("Other", &["BB"]);
+        other.race = Some("MURLOC");
+        let mut pirates = build("Pirates", &["CC"]);
+        pirates.race = Some("PIRATE");
+        let plan = |s: &RecruitSnapshot, pin| {
+            evaluate_for_hero(
+                s,
+                &[&other, &pirates],
+                pin,
+                Some("PIRATE"),
+                None,
+                |_| true,
+                |_| "",
+            )
+        };
+        assert!(plan(&s, None).pivot.is_none());
+        s.shop.push(card(2, "CC"));
+        assert_eq!(plan(&s, None).pivot.unwrap().title, "Pirates");
+        assert_eq!(plan(&s, Some("Other")).pinned.unwrap().title, "Other");
+    }
+
+    #[test]
+    fn shop_only_suggestion_requires_a_current_affordable_minion() {
+        let mut s = snapshot();
+        s.board.clear();
+        let b = build("Plan", &["BB", "CC"]);
+        let suggest = |s: &RecruitSnapshot| evaluate(s, &[&b], None, |_| "").pivot;
+        let next = suggest(&s).unwrap();
+        assert_eq!(next.title, "Plan");
+        assert!(next.reason.contains("Лавка №1 · BB"));
+        assert!(
+            evaluate_offers(&s, &[&b], None, Some(&[]), |_| true, |_| "")
+                .pivot
+                .is_none()
+        );
+        s.actions.hand_size = 10;
+        assert!(suggest(&s).is_none());
+        s.actions.hand_size = 0;
+        s.gold = None;
+        assert!(suggest(&s).is_none());
+        s.gold = Some(2);
+        assert!(suggest(&s).is_none());
+        s.gold = Some(3);
+        s.shop[0].spell = true;
+        assert!(suggest(&s).is_none());
+        s.shop[0].spell = false;
+        s.shop[0].health_cost = Some(1);
+        assert!(suggest(&s).is_none());
+        s.shop[0].health_cost = None;
+        s.shop[0].buy_cost = None;
+        assert!(suggest(&s).is_none());
+        s.shop = vec![card(1, "DD")];
+        assert!(suggest(&s).is_none());
+    }
+
+    #[test]
+    fn suggestion_ranks_distinct_owned_cards_then_jointly_affordable_offers() {
+        let mut s = snapshot();
+        s.board.clear();
+        s.shop.extend([card(2, "CC"), card(3, "DD"), card(4, "BB")]);
+        let a = build("First", &["BB", "XX"]);
+        let b = build("Second", &["CC", "DD"]);
+        let suggest = |s: &RecruitSnapshot| evaluate(s, &[&a, &b], None, |_| "").pivot.unwrap();
+        assert_eq!(suggest(&s).title, "First");
+        s.gold = Some(6);
+        assert_eq!(suggest(&s).title, "Second");
+        s.actions.hand_minions.push(card(1, "BB"));
+        let next = suggest(&s);
+        assert_eq!(next.title, "First");
+        assert!(!next.reason.contains("Лавка"));
+        s.board.push(card(1, "CC"));
+        assert_eq!(suggest(&s).title, "Second");
+    }
+
+    #[test]
     fn pivot_needs_evidence_and_respects_cost_active_build_and_hero_order() {
         let mut s = snapshot();
         let a = build("first", &["AA", "BB", "CC"]);
@@ -1620,7 +1798,10 @@ mod tests {
         );
         assert!(evaluate(&s, &rows, Some("second"), |_| "").pivot.is_none());
         s.shop[0].buy_cost = None;
-        assert!(evaluate(&s, &rows, None, |_| "").pivot.is_none());
+        let suggestion = evaluate(&s, &rows, None, |_| "").pivot.unwrap();
+        assert_eq!(suggestion.title, "first");
+        assert!(suggestion.reason.contains("AA") && !suggestion.reason.contains("BB"));
+        assert!(evaluate(&s, &rows, Some("target"), |_| "").pivot.is_none());
         s.board.push(card(3, "BB"));
         assert!(evaluate(&s, &rows, None, |_| "").pivot.is_some());
         s.board.push(card(4, "DD"));

@@ -811,7 +811,7 @@ impl History {
                                     art.display(c.card_id.as_deref())
                                         .map_or_else(|| r.name(c), |f| &f.name)
                                 },
-                                false,
+                                None,
                             );
                         }
                         if r.reviews.is_empty() {
@@ -979,6 +979,7 @@ mod tests {
         let mut h = History::default();
         h.poll(&mut log, &[]);
         let row = Build {
+            description: None,
             title: "Test build".into(),
             core: vec!["A".into(), "B".into()],
             card_ids: Default::default(),
