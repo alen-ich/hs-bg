@@ -33,7 +33,25 @@ fn read_wide(buf: &[u16]) -> OsString {
 
 fn same_path(a: &Path, b: &Path) -> bool {
     use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-    unsafe { CompareStringOrdinal(wide(a).as_ptr(), -1, wide(b).as_ptr(), -1, 1) == CSTR_EQUAL }
+    // Shell links expand 8.3 components even when the install root uses a short name.
+    fn expanded(path: &Path) -> Vec<u16> {
+        use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+        let raw = wide(path);
+        if !raw.contains(&u16::from(b'~')) {
+            return raw;
+        }
+        let mut buf = vec![0; 1024];
+        let len =
+            unsafe { GetLongPathNameW(raw.as_ptr(), buf.as_mut_ptr(), buf.len() as _) } as usize;
+        if len == 0 || len >= buf.len() {
+            return raw;
+        }
+        buf.truncate(len + 1);
+        buf
+    }
+    unsafe {
+        CompareStringOrdinal(expanded(a).as_ptr(), -1, expanded(b).as_ptr(), -1, 1) == CSTR_EQUAL
+    }
 }
 
 fn folder(id: u32) -> Option<PathBuf> {
@@ -183,6 +201,20 @@ mod tests {
         let desktop = root.join("Desktop");
         fs::create_dir(&desktop)?;
         fs::create_dir_all(home.join("GitHub"))?;
+        // Some volumes disable short names. Exercise a real alias when available.
+        let mut short = [0; 1024];
+        let len = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                wide(&home).as_ptr(),
+                short.as_mut_ptr(),
+                short.len() as _,
+            )
+        } as usize;
+        if len > 0 && len < short.len() {
+            let alias = PathBuf::from(read_wide(&short));
+            assert!(same_path(&home, &alias));
+            assert!(!same_path(&desktop, &alias));
+        }
         let old = desktop.join(OLD);
         let new = desktop.join(NEW);
         assert!(!migrate(&home, &desktop)?);
@@ -206,7 +238,11 @@ mod tests {
             assert_eq!(fs::read(&new)?, b"not ours");
             assert_eq!(fs::read(&old)?, before);
             fs::remove_file(&new)?;
-            assert_eq!(migrate(&home, &desktop)?, ours);
+            assert_eq!(
+                migrate(&home, &desktop)?,
+                ours,
+                "target {target:?}, arguments {args:?}"
+            );
             if !ours {
                 assert_eq!(fs::read(&old)?, before);
                 fs::remove_file(&old)?;
