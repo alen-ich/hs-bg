@@ -10,7 +10,7 @@ pub(super) fn example_odds() -> MarkerSpec {
         kind: Kind::Odds {
             values: [68, 9, 23],
             partial: true,
-            impact: [
+            impact: Some([
                 crate::battle::Impact {
                     damage_tenths: Some(84),
                     lethal_pct: Some(21),
@@ -19,30 +19,27 @@ pub(super) fn example_odds() -> MarkerSpec {
                     damage_tenths: Some(22),
                     lethal_pct: Some(5),
                 },
-            ],
+            ]),
         },
         x: 0,
         y: 0,
         width: 660,
-        height: 68,
+        height: 104,
         icons: vec![],
         marker: Marker {
             title: tr!("Бой 10", "Fight 10").into(),
-            detail: String::new(),
+            detail: "×10 000".into(),
             accent: Accent::Neutral,
         },
     }
 }
 pub(super) fn marker_image(spec: &MarkerSpec) -> RgbImage {
-    use windows_sys::Win32::Graphics::Gdi::GetPixel;
-    let (dc, key) = MarkerWindow::paint(spec).unwrap();
+    let mut dc = MarkerWindow::paint(spec).unwrap();
+    let pixels = dc.pixels().unwrap();
     image::RgbImage::from_fn(spec.width as u32, spec.height as u32, |x, y| {
-        // SAFETY: Read only our own compatible bitmap inside its allocated bounds.
-        let mut pixel = unsafe { GetPixel(dc.mem, x as i32, y as i32) };
-        if pixel == key {
-            pixel = ink(crate::hud::BACKGROUND);
-        }
-        image::Rgb([pixel as u8, (pixel >> 8) as u8, (pixel >> 16) as u8])
+        let [b, g, r, a] = pixels[(y * spec.width as u32 + x) as usize];
+        let over = |v: u8, bg: u16| v + (bg * u16::from(255 - a) / 255) as u8;
+        image::Rgb([over(r, 13), over(g, 14), over(b, 17)])
     })
 }
 
@@ -51,6 +48,77 @@ pub(super) fn save(image: &RgbImage, path: &str) {
     image::codecs::jpeg::JpegEncoder::new_with_quality(out, 100)
         .encode_image(image)
         .unwrap();
+}
+
+#[test]
+#[ignore = "needs cached card art and a bilingual catalogue"]
+fn export_card_faces() {
+    let db: crate::hero_stats::Aliases = serde_json::from_slice(
+        &std::fs::read(std::env::var_os("HS_BG_TEST_NAMES").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("HS_BG_TEST_PORTRAITS").unwrap());
+    let ids = [
+        "BG37_006",
+        "BG29_611",
+        "BG25_354",
+        "BG37_008",
+        "BG_BOT_911",
+        "BG28_503",
+        "BG37_019",
+        "BG25_016",
+        "BG37_Giant_816",
+        "BG37_Giant_900",
+        "BG_CFM_315t",
+        "BG37_180",
+    ];
+    let ctx = egui::Context::default();
+    let mut art = crate::art::Art::new(Some(dir.clone()));
+    art.catalogue = Some(Arc::new(db));
+    for id in ids {
+        assert!(dir.join(format!("card-{id}.jpg")).is_file());
+        art.texture(id);
+    }
+    for _ in 0..100 {
+        art.poll(&ctx);
+        if ids.iter().all(|id| art.texture(id).is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for russian in [true, false] {
+        art.russian = russian;
+        crate::i18n::set(if russian {
+            crate::i18n::Language::Russian
+        } else {
+            crate::i18n::Language::English
+        });
+        let mut sheet = RgbImage::from_pixel(924, 1659, image::Rgb([13, 14, 17]));
+        for (i, id) in ids.into_iter().enumerate() {
+            let face = art.preview(Some(id)).unwrap();
+            let image = RgbImage::from_fn(FACE_W as u32, FACE_H as u32, |x, y| {
+                let k = (y * FACE_W as u32 + x) as usize * 4;
+                image::Rgb([face.pixels[k + 2], face.pixels[k + 1], face.pixels[k]])
+            });
+            if russian && i == 0 {
+                save(&image, "target/card-napper.jpg");
+            }
+            image::imageops::replace(
+                &mut sheet,
+                &image,
+                15 + (i as i64 % 3) * 303,
+                15 + (i as i64 / 3) * 411,
+            );
+        }
+        save(
+            &sheet,
+            if russian {
+                "target/cards-ru.jpg"
+            } else {
+                "target/cards-en.jpg"
+            },
+        );
+    }
 }
 
 // Rasterize egui's actual clipped meshes on a headless test runner.
@@ -281,11 +349,11 @@ fn draw_preview() {
         },
     };
     let panel = panel_image(&art, &ctx);
-    let mut img = RgbImage::from_pixel(1052, 384, image::Rgb([13, 14, 17]));
+    let mut img = RgbImage::from_pixel(1052, 410, image::Rgb([13, 14, 17]));
     let mut stamp =
         |x, y, s: &MarkerSpec| image::imageops::replace(&mut img, &marker_image(s), x, y);
     stamp(20, 20, &example_odds());
-    stamp(20, 104, &pinned);
+    stamp(20, 130, &pinned);
     for (x, w, title, detail, accent) in [
         (
             20,
@@ -318,7 +386,7 @@ fn draw_preview() {
     ] {
         stamp(
             x,
-            320,
+            346,
             &MarkerSpec {
                 kind: Kind::Standard,
                 x: 0,
@@ -334,8 +402,8 @@ fn draw_preview() {
             },
         );
     }
-    assert!(panel.height() < 384);
-    image::imageops::replace(&mut img, &panel, 700, i64::from(384 - panel.height()) / 2);
+    assert!(panel.height() < 410);
+    image::imageops::replace(&mut img, &panel, 700, i64::from(410 - panel.height()) / 2);
     save(
         &img,
         tr!(

@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::hero_log::{number, token};
 
+pub(crate) mod recording;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecruitSnapshot {
     pub(crate) turn: u32,
@@ -159,11 +161,11 @@ pub(crate) struct RecruitCard {
     // Capture the per-card amount before combat. Do not use later buff events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) elemental_buff: Option<[i32; 2]>,
-    #[serde(skip)]
+    #[serde(default)]
     pub(crate) battle_values: [i32; 2],
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resilient: Option<bool>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stealth: Option<bool>,
 }
 
@@ -293,6 +295,13 @@ pub(crate) enum RecruitView<'a> {
 
 #[derive(Default)]
 struct Entity {
+    creator: Option<u32>,
+    set_aside: bool,
+    secret: bool,
+    shields: u8,
+    component: u32,
+    deity_id: u32,
+    deity_stats: [i32; 2],
     card_id: Option<String>,
     controller: Option<u32>,
     player_id: Option<u32>,
@@ -365,6 +374,7 @@ struct Playback {
 
 #[derive(Default)]
 pub(crate) struct RecruitLog {
+    anomaly: Option<u32>,
     playback: Playback,
     entities: HashMap<u32, Entity>,
     players: HashMap<u32, u32>,
@@ -377,6 +387,8 @@ pub(crate) struct RecruitLog {
     local_player: Option<u32>,
     combat_visual: bool,
     in_combat: bool,
+    pending_returns: BTreeMap<u32, RecruitCard>,
+    salvaged: BTreeMap<u32, RecruitCard>,
     shop_ready: bool,
     choice_open: bool,
     collecting_choices: bool,
@@ -403,6 +415,8 @@ pub(crate) struct RecruitLog {
     timewarp_choice: Option<u32>,
     timewarp: TimewarpShop,
     current_opponent: Option<u32>,
+    // Combat buffs can use a renamed tavern player in TAG_CHANGE events.
+    combat_proxy: Option<String>,
     combat_captured: bool,
     opening: Option<crate::battle::Opening>,
     finished_opening: Option<crate::battle::Opening>,
@@ -420,6 +434,10 @@ pub(crate) struct RecruitLog {
 }
 
 impl RecruitLog {
+    pub(crate) fn replay_seed(&self) -> Option<i64> {
+        self.game_seed.filter(|&seed| seed != 0)
+    }
+
     pub(crate) fn ready_to_resume(&self, old: &Self) -> bool {
         self.spatial_shop_ready()
             && self.continuity_key().is_some()
@@ -1238,9 +1256,9 @@ impl RecruitLog {
         self.current_entity = None;
 
         // Opponent tags can reference player names not represented by local player entities.
-        if event.starts_with("TAG_CHANGE Entity=")
-            && let Some((_, value)) =
-                event.rsplit_once(" tag=BACON_CURRENT_COMBAT_PLAYER_ID value=")
+        if let Some(change) = event.strip_prefix("TAG_CHANGE Entity=")
+            && let Some((reference, value)) =
+                change.rsplit_once(" tag=BACON_CURRENT_COMBAT_PLAYER_ID value=")
             && let Ok(id) = value.parse::<u32>()
             && self.in_combat
             && !self.combat_captured
@@ -1249,6 +1267,7 @@ impl RecruitLog {
             && Some(id) != self.tavern_player
         {
             self.current_opponent = Some(id);
+            self.combat_proxy = Some(reference.to_owned());
         }
 
         let moment = if event.starts_with("BLOCK_START BlockType=PLAY ") {
@@ -1369,7 +1388,9 @@ impl RecruitLog {
             .or_else(|| event.strip_prefix("HIDE_ENTITY - Entity="))
             && let Some((reference, tag)) = change.rsplit_once(" tag=")
             && let Some((tag, value)) = tag.split_once(" value=")
-            && let Some(entity) = self.reference(reference)
+            && let Some(entity) = self
+                .buff_owner(reference, tag)
+                .or_else(|| self.reference(reference))
         {
             if let Some(card_id) = token(reference, "cardId=").filter(|id| !id.is_empty()) {
                 let state = self.entities.entry(entity).or_default();
@@ -1385,6 +1406,22 @@ impl RecruitLog {
         self.entities.entry(entity).or_default().card_id =
             card_id.filter(|id| !id.is_empty()).map(str::to_owned);
         self.current_entity = Some(entity);
+    }
+
+    fn buff_owner(&self, reference: &str, tag: &str) -> Option<u32> {
+        if matches!(
+            tag,
+            "BACON_BLOODGEMBUFFATKVALUE"
+                | "BACON_BLOODGEMBUFFHEALTHVALUE"
+                | "TAVERN_SPELL_ATTACK_INCREASE"
+                | "TAVERN_SPELL_HEALTH_INCREASE"
+        ) && self.in_combat
+            && !self.combat_captured
+            && self.combat_proxy.as_deref() == Some(reference)
+        {
+            return self.players.get(&self.tavern_player?).copied();
+        }
+        None
     }
 
     fn reference(&self, reference: &str) -> Option<u32> {
@@ -1460,6 +1497,9 @@ impl RecruitLog {
                 self.action_ids.clear();
             }
             match tag {
+                "BACON_GLOBAL_ANOMALY_DBID" => {
+                    self.anomaly = value.parse().ok().filter(|&id| id > 0)
+                }
                 "GAME_SEED" => self.game_seed = value.parse().ok(),
                 "BACON_ALT_TAVERN_IN_PROGRESS" if value == "1" => {
                     self.timewarp_active = true;
@@ -1494,7 +1534,14 @@ impl RecruitLog {
                         self.playback = Playback::default();
                     }
                     if self.in_combat != in_combat {
+                        self.pending_returns.clear();
+                        self.salvaged.clear();
                         self.current_opponent = None;
+                        self.combat_proxy = None;
+                        if let Some(owner) = self.tavern_player.and_then(|id| self.players.get(&id))
+                        {
+                            self.player_effects.remove(owner);
+                        }
                         self.combat_captured = false;
                         self.finished_opening = if in_combat { None } else { self.opening.take() };
                         self.opening = None;
@@ -1551,6 +1598,32 @@ impl RecruitLog {
             // The refresh button and player enchantment report the same total.
             self.player_effects.entry(player).or_default().free = value.parse().unwrap_or_default();
         }
+        if self.in_combat
+            && !self.combat_captured
+            && matches!((tag, value), ("ZONE", "GRAVEYARD") | ("ZONE_POSITION", "0"))
+            && let Some(c) = self.entities.get(&entity)
+            && c.in_play
+            && c.kind == CardKind::Minion
+            && let Some(owner) = c.controller
+        {
+            for (&id, v) in &self.entities {
+                if tag == "ZONE"
+                    && v.attached == Some(entity)
+                    && v.card_id.as_deref() == Some("BG25_HERO_103pe")
+                {
+                    self.pending_returns.insert(owner, c.recruit_card(entity));
+                }
+                if tag == "ZONE_POSITION"
+                    && c.slot > 0
+                    && v.in_play
+                    && v.controller == Some(owner)
+                    && v.slot == c.slot
+                    && matches!(v.card_id.as_deref(), Some("BG31_999" | "BG31_999_G"))
+                {
+                    self.salvaged.insert(id, c.recruit_card(entity));
+                }
+            }
+        }
         let card = self.entities.entry(entity).or_default();
         match tag {
             "BACON_PLAYER_EXTRA_GOLD_NEXT_TURN"
@@ -1569,6 +1642,15 @@ impl RecruitLog {
                 }
             }
             "ATTACHED" => card.attached = value.parse().ok(),
+            "MODULAR_ENTITY_PART_1" | "471" => card.component = value.parse().unwrap_or_default(),
+            "CREATOR" => card.creator = value.parse().ok(),
+            "BACON_EVOLUTION_CARD_ID" => card.deity_id = value.parse().unwrap_or_default(),
+            "BACON_EVOLUTION_CARD_OVERWRITE_ATK" => {
+                card.deity_stats[0] = value.parse().unwrap_or_default()
+            }
+            "BACON_EVOLUTION_CARD_OVERWRITE_HEALTH" => {
+                card.deity_stats[1] = value.parse().unwrap_or_default()
+            }
             "TAG_SCRIPT_DATA_NUM_1" => card.script[0] = value.parse().unwrap_or_default(),
             "TAG_SCRIPT_DATA_NUM_2" => card.script[1] = value.parse().unwrap_or_default(),
             "PLAYER_TRIPLES" => card.triples = value.parse().ok(),
@@ -1595,6 +1677,8 @@ impl RecruitLog {
             "ZONE" => {
                 card.in_play = value == "PLAY";
                 card.in_hand = value == "HAND";
+                card.secret = value == "SECRET";
+                card.set_aside = value == "SETASIDE";
             }
             "FROZEN" => card.frozen = value == "1",
             "ZONE_POSITION" => card.slot = value.parse().unwrap_or_default(),
@@ -1623,10 +1707,13 @@ impl RecruitLog {
             "BACON_TRIPLE_UPGRADE_MINION_ID" => {
                 card.triple_id = value.parse().ok().filter(|id| *id > 0);
             }
-            "RESILIENT" => card.resilient = Some(value == "1"),
+            "RESILIENT" | "KEYWORD_RESILIENT" => card.resilient = Some(value == "1"),
             "STEALTH" => card.stealth = Some(value == "1"),
             "DEATHRATTLE" => card.combat.deathrattle = value == "1",
-            "DIVINE_SHIELD" => card.combat.divine_shield = value == "1",
+            "DIVINE_SHIELD" => {
+                card.shields = value.parse::<u32>().unwrap_or_default().min(255) as u8;
+                card.combat.divine_shield = card.shields > 0;
+            }
             "MAGNETIC" => card.combat.magnetic = value == "1",
             "REBORN" => card.combat.reborn = value == "1",
             "TAUNT" => card.combat.taunt = value == "1",
@@ -1648,6 +1735,8 @@ impl RecruitLog {
 
     fn battle_inputs(&self, s: &RecruitSnapshot, live: bool) -> [crate::battle::Inputs; 2] {
         let mut sides: [crate::battle::Inputs; 2] = Default::default();
+        let mut secrets: [Vec<_>; 2] = Default::default();
+        let mut returned = [false; 2];
         let Some(local) = self.local_id() else {
             return sides;
         };
@@ -1659,6 +1748,12 @@ impl RecruitLog {
             .collect();
         sides[0].spells_bonus = s.actions.counters.spells;
         sides[0].beasts = s.actions.counters.beasts;
+        if live
+            && let Some(foe) = self.tavern_player.and_then(|id| self.players.get(&id))
+            && let Some(c) = self.player_effects.get(foe)
+        {
+            sides[1].spells_bonus = c.spells;
+        }
         if !live {
             sides[0].spells = self
                 .combat_spells
@@ -1675,10 +1770,100 @@ impl RecruitLog {
                 continue;
             };
             let input = &mut sides[side];
-            if side == 0 && c.in_hand && c.slot > 0 {
+            if live
+                && c.kind == CardKind::Minion
+                && let Some(creator) = c.creator
+                && let Some(power) = self.entities.get(&creator)
+                && power.in_play
+            {
+                match power.card_id.as_deref() {
+                    Some("BG31_999" | "BG31_999_G" | "BG35_MagicItem_732") if c.set_aside => {
+                        // Set-aside copies carry a base body and separate stat enchantments.
+                        let mut saved = c.recruit_card(id);
+                        for effect in self
+                            .entities
+                            .values()
+                            .filter(|e| e.in_play && e.attached == Some(id))
+                        {
+                            if matches!(
+                                effect.card_id.as_deref(),
+                                Some(
+                                    "BG28_503e"
+                                        | "BG_DEEP_015e"
+                                        | "BG33_811e"
+                                        | "BG33_812e"
+                                        | "BG28_845e"
+                                        | "BG28_168e"
+                                        | "EBG_Spell_014e"
+                                        | "BG28_897e"
+                                        | "BG20_GEMe"
+                                )
+                            ) {
+                                saved.attack =
+                                    saved.attack.map(|v| v.saturating_add(effect.script[0]));
+                                saved.health =
+                                    saved.health.map(|v| v.saturating_add(effect.script[1]));
+                            }
+                        }
+                        if power.card_id.as_deref() == Some("BG35_MagicItem_732") {
+                            input.souls.push(saved);
+                        } else {
+                            input.stored.push((creator, saved));
+                        }
+                    }
+                    Some("BG22_HERO_000p_Alt") if c.in_play => input.launched = Some(id),
+                    Some("BG25_HERO_103p") if c.in_play => returned[side] = true,
+                    Some("BG27_556" | "BG27_556_G") if c.in_play => {
+                        input.from_hand.push(creator);
+                        input.forager_summons.push(id);
+                    }
+                    Some("BG37_018" | "BG37_018_G") if c.in_play => {
+                        input.built.push(creator);
+                    }
+                    Some("BG25_HERO_103p") if c.set_aside => {
+                        input.pending_id = Some(id);
+                        if !input.pending_buffed {
+                            input.pending = Some(c.recruit_card(id));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if c.in_hand && c.slot > 0 {
                 input.hand_size += 1;
-                if c.kind == CardKind::Minion {
+                if side == 0 && c.kind == CardKind::Minion {
                     input.hand.push(c.recruit_card(id));
+                }
+            }
+            // A Scout copy publicly links back to its source. Only use the
+            // copy's visible stats, not the opponent's hidden card data.
+            if side == 1
+                && c.in_play
+                && matches!(c.card_id.as_deref(), Some("BG32_330" | "BG32_330_G"))
+                && let Some(source) = c.creator.and_then(|id| self.entities.get(&id))
+                && source.in_hand
+                && source.controller == c.controller
+            {
+                input.scouts.push(id);
+            }
+            if c.secret
+                && let Some(key) = c.card_id.as_deref()
+            {
+                if let Some(secret) = crate::battle::Secret::parse(key) {
+                    secrets[side].push((id, secret));
+                } else if key == "BG_OldGod"
+                    && matches!(
+                        c.deity_id,
+                        130610 | 132510 | 132532 | 134633 | 134634 | 135991
+                    )
+                    && c.script[0] > 0
+                    && c.deity_stats[1] > 0
+                {
+                    input.sigil = Some(crate::battle::Sigil {
+                        id: c.deity_id,
+                        remaining: c.script[0],
+                        stats: c.deity_stats.map(i64::from),
+                    });
                 }
             }
             if !c.in_play {
@@ -1687,16 +1872,59 @@ impl RecruitLog {
             let Some(key) = c.card_id.as_deref() else {
                 continue;
             };
+            match key {
+                "BG22_HERO_000p_Alt" if live && c.script[0] > 0 => input.loaded_cannon = true,
+                "BG22_HERO_003p" => input.storm = c.script[0] > 0,
+                "BG22_HERO_002p" => input.frostwolf = c.script[0] > 0,
+                "BG20_HERO_100p" => input.glory = true,
+                "BG27_Reward_803" => input.tombs = true,
+                "BG25_008pe" => input.knights = i64::from(c.script[0].max(0)),
+                "BG23_HERO_201p" => input.tentacle = i64::from(c.script[0].max(0)),
+                "TB_BaconShop_HP_107" => input.roots = true,
+                "BG25_HERO_103p" if live && c.script[0] > 0 => {
+                    input.return_slot = Some(c.script[0] as usize - 1);
+                    if let Some(card) = c.controller.and_then(|p| self.pending_returns.get(&p)) {
+                        input.first_death = Some(card.clone());
+                        input.pending = Some(card.clone());
+                        input.pending_buffed = true;
+                    }
+                }
+                "BG22_HERO_305p" => input.whelp = i64::from(c.script[0].max(1)),
+                "BG30_MagicItem_442" => input.blood_golem = true,
+                "BG30_MagicItem_540" => input.beast_doublers += 1,
+                _ => {}
+            }
             if !live
                 && c.kind == CardKind::HeroPower
                 && matches!(key, "TB_BaconShop_HP_069" | "TB_BaconShop_HP_086")
             {
                 input.powers.push(key.to_owned());
             }
+            if c.shields > 1 {
+                input.shields.push((id, c.shields));
+            }
+            if c.component != 0 {
+                input.stitched.push((id, c.component));
+            }
             let Some(target) = c.attached else {
                 continue;
             };
             match key {
+                "BG34_Giant_362pe"
+                    if c.controller.and_then(|p| self.players.get(&p)) == Some(&target) =>
+                {
+                    input.beasts = c.script;
+                }
+                "BG36_305pe"
+                    if c.controller.and_then(|p| self.players.get(&p)) == Some(&target) =>
+                {
+                    input.ooze_level = i64::from(c.script[0].max(0));
+                }
+                "BG_TTN_401pe"
+                    if c.controller.and_then(|p| self.players.get(&p)) == Some(&target) =>
+                {
+                    input.automata = i64::from(c.script[0].max(0));
+                }
                 "BG28_843e" | "BG28_603e"
                     if c.controller.and_then(|p| self.players.get(&p)) == Some(&target) =>
                 {
@@ -1705,19 +1933,77 @@ impl RecruitLog {
                         input.spells.push(spell.to_owned());
                     }
                 }
-                "BG37_900e"
+                "BG26_805pe" if live => input.bird = input.bird.saturating_add(c.script[0]),
+                "BG26_805e" if live => input.bird_targets.push(target),
+                "BG31_HERO_801ptde" => input.cannons.push((target, c.script[0])),
+                "BG32_172e" => {
+                    // Identical magnetics can share an enchantment. Buffed shop bodies
+                    // make the stack size ambiguous, so only infer small symmetric stacks.
+                    let [a, h] = c.script;
+                    let count = if a == h && matches!(a, 4 | 6) { 2 } else { 1 };
+                    for _ in 0..count {
+                        input.attached.push((target, key.to_owned()));
+                    }
+                }
+                "BG36_MidGameEffect_000t22e"
+                | "BG36_MidGameEffect_000t12e"
+                | "BG22_HERO_001p_t1e" => input.attached.push((target, key.to_owned())),
+                "BG20_GEMe" => input.gem_stats.push((target, c.script)),
+                "BG26_354e" => input.choral.push((target, c.script)),
+                "BG20_HERO_282e2"
+                | "BG36_MidGameEffect_000t29e"
+                | "TB_BaconShop_HP_069e"
+                | "BG37_900e"
                 | "BG36_MidGameEffect_000te2"
                 | "BG36_MidGameEffect_000t61e"
-                | "BG32_172e"
                 | "BG32_172_Ge"
                 | "BG25_HERO_103pe"
                 | "TB_BaconShop_HP_024e2" => input.attached.push((target, key.to_owned())),
                 _ => {}
             }
         }
-        for input in &mut sides {
+        for (side, ((input, mut known), was_returned)) in
+            sides.iter_mut().zip(secrets).zip(returned).enumerate()
+        {
+            if was_returned {
+                input.pending = None;
+                input.return_slot = None;
+                input.pending_buffed = false;
+            }
+            input.beasts[0] = input.beasts[0].saturating_add(input.bird);
+            input.bird_targets.sort();
+            input.stored.sort_by_key(|(_, card)| card.entity_id);
+            for (&id, card) in &self.salvaged {
+                if !input.stored.iter().any(|(creator, _)| *creator == id)
+                    && self.entities.get(&id).is_some_and(|v| {
+                        v.in_play
+                            && v.controller
+                                == if side == 0 {
+                                    Some(local)
+                                } else {
+                                    self.tavern_player
+                                }
+                    })
+                {
+                    input.stored.push((id, card.clone()));
+                    input.salvaged.push(id);
+                }
+            }
+            input.souls.sort_by_key(|card| card.entity_id);
+            input.built.sort();
+            input.scouts.sort();
+            input.cannons.sort();
+            input.shields.sort();
+            input.stitched.sort();
+            input.from_hand.sort();
+            input.forager_summons.sort();
+            known.sort_by_key(|(id, _)| *id);
+            input.secrets = known.into_iter().map(|(_, secret)| secret).collect();
+            input.anomaly = self.anomaly;
             input.hand.sort_by_key(|c| c.slot);
             input.attached.sort();
+            input.gem_stats.sort();
+            input.choral.sort();
             input.powers.sort();
         }
         sides
@@ -1752,7 +2038,16 @@ impl RecruitLog {
                 }
                 inputs
             },
-            gems: [s.actions.counters.gems, [0; 2]],
+            gems: [
+                s.actions.counters.gems,
+                live.then(|| {
+                    self.tavern_player
+                        .and_then(|id| self.players.get(&id))
+                        .and_then(|owner| self.player_effects.get(owner))
+                })
+                .flatten()
+                .map_or([0; 2], |c| c.gems),
+            ],
             tier: [s.tier, foe.and_then(|h| h.player_tier)],
             life: [s.effective_health, enemy_life],
             cap: match self.cap_enabled {
@@ -1980,6 +2275,103 @@ fn tag_value(event: &str) -> Option<(&str, &str)> {
     event.strip_prefix("tag=")?.split_once(" value=")
 }
 
+// Feed the frozen HSReplay state through the same tag and board conversion as Power.log.
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+pub(crate) struct ReplayBoard {
+    #[serde(default)]
+    salvaged: Vec<(u32, (u32, String, BTreeMap<String, String>))>,
+    #[serde(default)]
+    pending: Vec<(u32, String, BTreeMap<String, String>)>,
+    game: u32,
+    owners: [u32; 2],
+    players: [u32; 2],
+    entities: Vec<(u32, String, BTreeMap<String, String>)>,
+}
+
+#[cfg(test)]
+impl ReplayBoard {
+    pub(crate) fn opening(&self, attacker: u32) -> Option<crate::battle::Opening> {
+        let mut log = RecruitLog {
+            game_entity: Some(self.game),
+            local_player: Some(self.owners[0]),
+            tavern_player: Some(self.owners[1]),
+            ..Default::default()
+        };
+        log.players
+            .extend(self.owners.into_iter().zip(self.players));
+        for (creator, (id, card, tags)) in &self.salvaged {
+            log.apply_card_id(*id, Some(card));
+            for (tag, value) in tags {
+                log.apply_tag(*id, tag, value);
+            }
+            let old = log.entities.remove(id)?;
+            log.salvaged.insert(*creator, old.recruit_card(*id));
+        }
+        for (id, card, tags) in &self.pending {
+            log.apply_card_id(*id, Some(card));
+            for (tag, value) in tags {
+                log.apply_tag(*id, tag, value);
+            }
+            let old = log.entities.remove(id)?;
+            log.pending_returns
+                .insert(old.controller?, old.recruit_card(*id));
+        }
+        for (id, card, tags) in &self.entities {
+            log.apply_card_id(*id, Some(card));
+            for (tag, value) in tags {
+                log.apply_tag(*id, tag, value);
+            }
+        }
+        log.current_opponent = Some(log.next_player()?);
+        log.in_combat = true;
+        log.capture_opponent(Some(attacker));
+        log.opening
+    }
+}
+
+// Replay labels are collected after the opening is frozen. Indices follow
+// Report::outcomes (friendly win, enemy win, draw).
+#[derive(Default)]
+pub(crate) struct ReplayOutcome {
+    empty_at_end: Option<(u64, u32)>,
+}
+
+impl ReplayOutcome {
+    pub(crate) fn observe(
+        &mut self,
+        game: &crate::hero_log::MatchLog,
+        line: &str,
+    ) -> Option<((u64, u32), usize)> {
+        let log = &game.recruit;
+        let key = (game.id, log.opening.as_ref()?.turn);
+        if !line.contains("GameState.DebugPrintPower()") {
+            return None;
+        }
+        // Build 258741 ends minion combat with 3534=0 before hero damage.
+        // Only confirm empty boards after a later return to the tavern.
+        if line.contains("TAG_CHANGE Entity=GameEntity tag=3534 value=0") {
+            self.empty_at_end = (!log.entities.values().any(|c| {
+                c.kind == CardKind::Minion
+                    && c.in_play
+                    && c.slot > 0
+                    && (c.controller == log.local_id() || c.controller == log.tavern_player)
+            }))
+            .then_some(key);
+        } else if line.contains("TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1") {
+            return (self.empty_at_end.take() == Some(key)).then_some((key, 2));
+        } else if line.contains("BLOCK_START BlockType=ATTACK ") && log.in_combat {
+            let attacker = log.entities.get(&number(line, "id=")?)?;
+            if attacker.kind == CardKind::Hero {
+                let controller = attacker.controller?;
+                let local = log.local_id()?;
+                return Some((key, usize::from(controller != local)));
+            }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1998,6 +2390,100 @@ mod tests {
         for event in events {
             game.line(&format!("D 00 GameState.{method}() - {event}"));
         }
+    }
+
+    #[test]
+    fn opponent_buffs_follow_the_active_combat_alias_only() {
+        let mut game = MatchLog::default();
+        feed(
+            &mut game,
+            "DebugPrintPower",
+            &[
+                "CREATE_GAME",
+                "GameEntity EntityID=1",
+                "Player EntityID=5 PlayerID=2",
+                "Player EntityID=6 PlayerID=13",
+                "tag=BACON_DUMMY_PLAYER value=1",
+                "TAG_CHANGE Entity=5 tag=BACON_BLOODGEMBUFFATKVALUE value=8",
+                "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1",
+                "TAG_CHANGE Entity=Opponent A tag=BACON_CURRENT_COMBAT_PLAYER_ID value=3",
+                "TAG_CHANGE Entity=Opponent A tag=BACON_BLOODGEMBUFFATKVALUE value=5",
+                "TAG_CHANGE Entity=Other tag=BACON_BLOODGEMBUFFHEALTHVALUE value=99",
+                "TAG_CHANGE Entity=Opponent A tag=TAVERN_SPELL_HEALTH_INCREASE value=2",
+                "FULL_ENTITY - Creating ID=90 CardID=BG31_149",
+                "tag=KEYWORD_RESILIENT value=1",
+            ],
+        );
+        assert_eq!(game.recruit.player_effects[&5].gems, [8, 0]);
+        assert_eq!(game.recruit.player_effects[&6].gems, [5, 0]);
+        assert_eq!(game.recruit.player_effects[&6].spells, [0, 2]);
+        assert_eq!(game.recruit.entities[&90].resilient, Some(true));
+        feed(
+            &mut game,
+            "DebugPrintPower",
+            &[
+                "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0",
+                "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1",
+                "TAG_CHANGE Entity=Opponent B tag=BACON_CURRENT_COMBAT_PLAYER_ID value=4",
+                "TAG_CHANGE Entity=Opponent A tag=BACON_BLOODGEMBUFFATKVALUE value=7",
+                "TAG_CHANGE Entity=90 tag=KEYWORD_RESILIENT value=0",
+            ],
+        );
+        assert!(!game.recruit.player_effects.contains_key(&6));
+        assert_eq!(game.recruit.entities[&90].resilient, Some(false));
+    }
+
+    #[test]
+    fn combat_flags_use_current_zones_both_players_and_positive_shield_counts() {
+        let mut log = RecruitLog {
+            local_player: Some(1),
+            tavern_player: Some(9),
+            game_entity: Some(1),
+            ..Default::default()
+        };
+        log.players.extend([(1, 2), (9, 3)]);
+        log.apply_tag(2, "TURN", "4");
+        log.apply_tag(1, "BACON_GLOBAL_ANOMALY_DBID", "102177");
+        for (id, card, zone) in [
+            (20, "TB_Bacon_Secrets_15", "SECRET"),
+            (21, "BG_TTN_401pe", "PLAY"),
+            (22, "BG_OldGod", "SECRET"),
+            (23, "BG34_Giant_362pe", "PLAY"),
+        ] {
+            log.apply_card_id(id, Some(card));
+            log.apply_tag(id, "ZONE", zone);
+            log.apply_tag(id, "CONTROLLER", "9");
+            log.apply_tag(id, "TAG_SCRIPT_DATA_NUM_1", "4");
+            log.apply_tag(id, "ATTACHED", "3");
+        }
+        log.apply_tag(22, "BACON_EVOLUTION_CARD_ID", "132532");
+        log.apply_tag(22, "BACON_EVOLUTION_CARD_OVERWRITE_ATK", "41");
+        log.apply_tag(22, "BACON_EVOLUTION_CARD_OVERWRITE_HEALTH", "17");
+        let snap = log.snapshot().unwrap();
+        let inputs = log.battle_inputs(&snap, true);
+        assert_eq!(inputs[1].automata, 4);
+        assert_eq!(inputs[1].beasts, [4, 0]);
+        assert_eq!(inputs[1].sigil.unwrap().stats, [41, 17]);
+        assert_eq!(inputs[1].secrets, [crate::battle::Secret::Pack]);
+        assert_eq!(inputs[0].anomaly, Some(102177));
+        assert!(inputs[0].secrets.is_empty());
+        log.apply_tag(20, "ZONE", "GRAVEYARD");
+        assert!(log.battle_inputs(&snap, true)[1].secrets.is_empty());
+        for (value, expected) in [("1", true), ("3", true), ("0", false)] {
+            log.apply_tag(24, "DIVINE_SHIELD", value);
+            assert_eq!(log.entities[&24].combat.divine_shield, expected);
+            assert_eq!(log.entities[&24].shields, value.parse::<u8>().unwrap());
+        }
+        log.apply_card_id(25, Some("BG26_805pe"));
+        for (key, value) in [
+            ("ZONE", "PLAY"),
+            ("CONTROLLER", "9"),
+            ("ATTACHED", "3"),
+            ("TAG_SCRIPT_DATA_NUM_1", "2"),
+        ] {
+            log.apply_tag(25, key, value);
+        }
+        assert_eq!(log.battle_inputs(&snap, true)[1].beasts, [6, 0]);
     }
 
     #[test]
@@ -3792,7 +4278,7 @@ mod tests {
         let mut deferred = 0;
         let mut brier = 0.0;
         let mut draws = [0usize; 2];
-        let mut empty_at_end = None;
+        let mut observed = ReplayOutcome::default();
         let mut draw_brier = 0.;
         let mut spell_plays = std::collections::BTreeSet::new();
         let mut unknown = BTreeMap::new();
@@ -3801,33 +4287,15 @@ mod tests {
         for line in BufReader::new(File::open(path)?).lines() {
             let line = line?;
             game.line(&line);
-            // Build 258741 ends minion combat with 3534=0 before hero damage
-            // and before restoring the recruitment entities. Require both
-            // rows to be empty and a later confirmed return to the tavern.
             if line.contains("GameState.DebugPrintPower()")
                 && line.contains("BlockType=PLAY ")
                 && let Some((id, _)) = game.recruit.combat_spells.last()
             {
                 spell_plays.insert((game.id, *id));
             }
-            if line.contains("TAG_CHANGE Entity=GameEntity tag=3534 value=0")
-                && line.contains("GameState.DebugPrintPower()")
-                && let Some(o) = game.recruit.opening.as_ref()
-                && !game.recruit.entities.values().any(|c| {
-                    c.kind == CardKind::Minion
-                        && c.in_play
-                        && c.slot > 0
-                        && (c.controller == game.recruit.local_id()
-                            || c.controller == game.recruit.tavern_player)
-                })
-            {
-                empty_at_end = Some((game.id, o.turn));
-            }
-            if line.contains("TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1")
-                && line.contains("GameState.DebugPrintPower()")
-                && let Some(o) = game.recruit.opening.as_ref()
-                && empty_at_end.take() == Some((game.id, o.turn))
-                && let Some((_, outcomes, _)) = results.remove(&(game.id, o.turn))
+            let outcome = observed.observe(&game, &line);
+            if let Some((key, 2)) = outcome
+                && let Some((_, outcomes, _)) = results.remove(&key)
             {
                 let outcomes: [u32; 3] = outcomes;
                 let n = f64::from(outcomes.iter().sum::<u32>());
@@ -3852,18 +4320,9 @@ mod tests {
             // A hero attack is positive evidence of a decisive combat. Never
             // infer a draw from a missing event or feed a result into prediction.
             if open.live
-                && line.contains("GameState.DebugPrintPower()")
-                && live
-                && let Some(id) = number(&line, "id=")
-                && let Some(attacker) = game
-                    .recruit
-                    .entities
-                    .get(&id)
-                    .filter(|a| a.kind == CardKind::Hero)
-                && let Some(controller) = attacker.controller
-                && let Some((odds, outcomes, partial)) = results.remove(&(game.id, open.turn))
+                && let Some((key, winner @ 0..=1)) = outcome
+                && let Some((odds, outcomes, partial)) = results.remove(&key)
             {
-                let winner = usize::from(Some(controller) != game.recruit.local_id());
                 let odds: [u32; 3] = odds;
                 let outcomes: [u32; 3] = outcomes;
                 let n = f64::from(outcomes.iter().sum::<u32>());

@@ -1,18 +1,23 @@
 //! Local Solo combat estimates. Historical boards are practice inputs only.
 mod engine;
+mod live;
+pub(crate) use live::LiveForecast;
+#[cfg(test)]
+mod benchmark;
 mod order;
 mod rules;
 use crate::{hero_stats::CardFace, recruit::RecruitCard};
 use engine::Report;
-pub(crate) use rules::Inputs;
 #[cfg(test)]
 pub(crate) use rules::check_catalogue;
+pub(crate) use rules::{Inputs, Secret, Sigil};
 use rules::{Pool, Tribe};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Opening {
     pub turn: u32,
     pub seen: u32,
+    #[serde(skip)]
     pub player: u32,
     pub live: bool,
     pub rows: [Vec<RecruitCard>; 2],
@@ -39,6 +44,11 @@ enum Trigger {
         mech: bool,
     },
     Crasher,
+    Saurolisk,
+    JungleKing,
+    Hydralisk,
+    GemVolley,
+    Nightmare,
     Abomination,
     Deflect,
     Camper,
@@ -65,6 +75,25 @@ enum Trigger {
     Monkey,
     Automaton,
     Assembler,
+    Replicator,
+    Festergut,
+    Spirit,
+    Air,
+    Converter,
+    DeitySpawn,
+    Harbinger,
+    Nzoth,
+    Yshaarj,
+    Cthun,
+    Gnawer,
+    Magician,
+    Generator,
+    Mindbender,
+    Ooze,
+    OozeRattle,
+    GrowingOoze,
+    Rylak,
+    Sergeant,
     Kangor,
     RandomDeath,
     Pirates,
@@ -124,6 +153,31 @@ enum Trigger {
     RecruitDeity,
     GemRelay,
     ShieldMission,
+    UndeadMission,
+    FullBoardMission,
+    GemSplitter,
+    EternalKnight,
+    EternalSummoner,
+    Landscaper,
+    BrannEgg,
+    ChoralNeighbours,
+    Seaglass,
+    UndeadAura,
+    Nerubian,
+    Defender,
+    VoidRay,
+    ProtossColossus,
+    Collector,
+    Illidari,
+    Shadow,
+    Hyena,
+    Cruiser,
+    Peggy,
+    Pagle,
+    Fish,
+    Ghoulacabra,
+    Gibling,
+    Moroes,
 }
 
 impl Trigger {
@@ -132,8 +186,12 @@ impl Trigger {
             self,
             Self::Spawn { .. }
                 | Self::Skull
+                | Self::Fish
+                | Self::Gibling
+                | Self::Moroes
                 | Self::Mummifier
                 | Self::Plague
+                | Self::Nightmare
                 | Self::Champion
                 | Self::Underrot
                 | Self::Infestor
@@ -147,12 +205,25 @@ impl Trigger {
                 | Self::Sewer
                 | Self::Monkey
                 | Self::Assembler
+                | Self::Replicator
+                | Self::Festergut
+                | Self::Spirit
+                | Self::Air
+                | Self::Converter
+                | Self::DeitySpawn
+                | Self::Nzoth
+                | Self::Yshaarj
+                | Self::Rylak
+                | Self::Sergeant
+                | Self::OozeRattle
                 | Self::Kangor
                 | Self::RandomDeath
                 | Self::Pirates
                 | Self::Bassgill
                 | Self::Salvager
                 | Self::Striker
+                | Self::EternalSummoner
+                | Self::BrannEgg
                 | Self::Sacrifice
                 | Self::Transfer
                 | Self::Leapfrog
@@ -170,6 +241,11 @@ struct Unit {
     tier: Option<i32>,
     taunt: bool,
     shield: bool,
+    extra_shields: u8,
+    full_reborn: bool,
+    earth: bool,
+    inherited: bool,
+    pending_automata: u8,
     reborn: bool,
     venom: bool,
     poison: bool,
@@ -178,6 +254,11 @@ struct Unit {
     returned: bool,
     base_attack: i64,
     base_shield: bool,
+    base_taunt: bool,
+    base_wind: bool,
+    base_reborn: bool,
+    base_resilient: bool,
+    gained_all: bool,
     base_venom: bool,
     undead: bool,
     mech: bool,
@@ -191,12 +272,19 @@ struct Unit {
     base_hp: i64,
     max_hp: i64,
     amount: i64,
+    secondary: i64,
+    gem_stats: [i64; 2],
+    phylactery: bool,
+    death_embrace: bool,
+    nightmares: u8,
+    wing: bool,
     progress: i64,
     sacrifice: bool,
     golem: bool,
     battlecry: bool,
     grants_card: bool,
     hp_per_gain: i64,
+    hand_slot: u32,
     rituals: u8,
     assemblers: [u8; 2],
     frogs: i64,
@@ -231,7 +319,7 @@ fn unit(
     let (atk, hp) = crate::strength::stats(c)?;
     let text = face.map_or("", |f| f.text.as_str());
     let base = id.strip_suffix("_G").unwrap_or(id);
-    let golden = base != id || id.starts_with("TB_BaconUps_");
+    let golden = base != id || id.starts_with("TB_BaconUps_") || id == "BG32_236";
     let mult = if golden { 2 } else { 1 };
     let t = c.combat;
     let spawn = |count, attack, health, taunt, reborn, undead, mech| Trigger::Spawn {
@@ -246,6 +334,11 @@ fn unit(
     let trigger = match base {
         "BG30_124" => Trigger::Abomination,
         "BG30_129" => Trigger::Crasher,
+        "BG34_Giant_202" => Trigger::Saurolisk,
+        "BG34_PreMadeChamp_004" => Trigger::JungleKing,
+        "BG31_HERO_811t4" => Trigger::Hydralisk,
+        "BG34_Giant_102" => Trigger::GemVolley,
+        "BG37_Giant_822" => Trigger::Nightmare,
         "BGS_071" | "TB_BaconUps_123" => Trigger::Deflect,
         "BG33_886" => Trigger::Camper,
         "BG37_019" => Trigger::Hammer,
@@ -254,6 +347,9 @@ fn unit(
         "BG37_039" => Trigger::Colossus,
         "BG37_182" => Trigger::Defense,
         "BG20_104" => Trigger::Bonker,
+        "BG34_Giant_041" => Trigger::Landscaper,
+        "BG34_Giant_321" => Trigger::ChoralNeighbours,
+        "TB_BaconShop_HERO_43_Buddy" => Trigger::BrannEgg,
         _ if rules::ability(base) != Trigger::None => rules::ability(base),
         _ if !t.deathrattle => Trigger::None,
         "BG23_318" => Trigger::Leeroy,
@@ -271,13 +367,15 @@ fn unit(
         "BG28_300" => spawn(2 * mult as u8, 1, 1, false, false, true, false),
         "BG30_125" => spawn(3 * mult as u8, 1, 1, false, false, true, false),
         "BG25_010" => spawn(mult as u8, 2, 1, false, true, true, false),
+        "BG26_RLK_833" => spawn(1, 7 * mult, 7 * mult, false, false, true, false),
         "BG29_611" => spawn(1, mult, mult, false, false, false, true),
         "BG19_010" => spawn(1, 2 * mult, 3 * mult, true, false, false, false),
         "BG26_800" => spawn(2 * mult as u8, 0, 1, true, false, false, false),
         "BG37_Giant_900" => spawn(2 * mult as u8, 1, 1, false, false, false, false),
         _ => rules::rattle(base, text),
     };
-    let cleave = matches!(base, "BG26_817" | "BG_LOOT_078") || text.contains("Also damages the");
+    let cleave = matches!(base, "BG26_817" | "BG_LOOT_078" | "BG34_Giant_680")
+        || text.contains("Also damages the");
     let complex = [
         "Rally:",
         "Avenge",
@@ -304,10 +402,22 @@ fn unit(
             .or_else(|| face.map(|f| f.tribe.as_str()))
             .unwrap_or(""),
     );
-    let resolved = if trigger == Trigger::Goldrinn && base == "BG34_Giant_362" {
-        2 * mult
-    } else {
-        rules::amount(trigger, mult, c.battle_values)
+    let [first, second] = c.battle_values.map(i64::from);
+    let (resolved, secondary) = match trigger {
+        Trigger::Goldrinn if base == "BG34_Giant_362" => (2 * mult, 0),
+        Trigger::UndeadMission => (first, second.max(10 * mult)),
+        Trigger::FullBoardMission => (first, second.max(2 * mult)),
+        Trigger::Scourfin => (first.max(7), 0),
+        Trigger::Hyena => (first.max(3 * mult), second.max(4 * mult)),
+        Trigger::Ghoulacabra => (first.max(4 * mult), second.max(3 * mult)),
+        Trigger::Peggy => (first.max(2), second.max(3)),
+        Trigger::ProtossColossus => (second.max(first + 2 * mult), 0),
+        Trigger::Crasher => (first.max(2 * mult), second.max(2 * mult)),
+        Trigger::Abomination | Trigger::Plague | Trigger::GemVolley => (first.max(2 * mult), 0),
+        Trigger::Saurolisk | Trigger::JungleKing => (first.max(4 * mult), second.max(3 * mult)),
+        Trigger::Colossus => (first.max(10 * mult), second.max(10 * mult)),
+        Trigger::Jazzer => (second.max(2 * mult), 0),
+        _ => (rules::amount(trigger, mult, c.battle_values), 0),
     };
     Some(Unit {
         id: c.entity_id,
@@ -320,16 +430,39 @@ fn unit(
             .map(i32::from),
         taunt: t.taunt,
         shield: t.divine_shield,
+        extra_shields: 0,
+        full_reborn: false,
+        earth: false,
+        inherited: false,
+        pending_automata: 0,
         reborn: t.reborn,
         venom: t.venomous || t.poisonous,
         poison: t.poisonous,
         wind: t.windfury,
         cleave,
         returned: false,
-        base_attack: face
-            .and_then(|f| f.stats)
-            .map_or(i64::from(atk), |(a, _)| i64::from(a)),
-        base_shield: rules::keyword(text, "Divine Shield"),
+        base_attack: if matches!(base, "BGS_018" | "TB_BaconUps_085") {
+            6 * mult
+        } else if base == "BG37_014" {
+            // Build 258741 returns 9/1 (golden 18/1) despite the 8/3 catalogue.
+            9 * mult
+        } else if matches!(base, "BG37_005" | "BG37_018") {
+            2 * mult
+        } else if matches!(base, "BG34_Giant_306" | "BG34_690" | "BG37_034") {
+            6 * mult
+        } else if matches!(base, "BG37_521" | "BG35_432") {
+            4 * mult
+        } else {
+            face.and_then(|f| f.stats)
+                .map_or(i64::from(atk), |(a, _)| i64::from(a))
+        },
+        base_shield: base == "BG37_173" || rules::keyword(text, "Divine Shield"),
+        base_taunt: rules::keyword(text, "Taunt"),
+        base_wind: rules::keyword(text, "Windfury"),
+        base_reborn: rules::keyword(text, "Reborn"),
+        base_resilient: rules::keyword(text, "Resilient")
+            || matches!(base, "BG37_005" | "BG37_006" | "BG37_008"),
+        gained_all: false,
         base_venom: rules::keyword(text, "Venomous") || t.poisonous,
         undead: matches!(tribe, Tribe::Undead | Tribe::All)
             || face.is_some_and(|v| v.tribe.split(" / ").any(|r| r == "Undead")),
@@ -344,7 +477,7 @@ fn unit(
                 || matches!(base, "BG37_005" | "BG37_006" | "BG37_008")
         }),
         stealth: c.stealth.unwrap_or_else(|| rules::keyword(text, "Stealth")),
-        rally: text.contains("Rally")
+        rally: text.contains("Rally:")
             || matches!(
                 trigger,
                 Trigger::Camper
@@ -357,20 +490,38 @@ fn unit(
                     | Trigger::Ravager
                     | Trigger::Last
                     | Trigger::Underdog
+                    | Trigger::Collector
+                    | Trigger::Cruiser
+                    | Trigger::ProtossColossus
+                    | Trigger::Hydralisk
+                    | Trigger::GemVolley
+                    | Trigger::Seaglass
+                    | Trigger::Landscaper
             ),
         deity: base.starts_with("BGFYM_") && text.contains("Deity ("),
-        base_hp: face
-            .and_then(|f| f.stats)
-            .map_or(i64::from(hp), |(_, v)| i64::from(v)),
+        base_hp: if base == "BG37_521" {
+            6 * mult
+        } else {
+            face.and_then(|f| f.stats)
+                .map_or(i64::from(hp), |(_, v)| i64::from(v))
+        },
         max_hp: hp.into(),
         amount: resolved,
+        secondary,
+        gem_stats: [0; 2],
+        phylactery: false,
+        death_embrace: false,
+        nightmares: 0,
+        wing: false,
         progress: 0,
         sacrifice: false,
         golem: false,
         battlecry: text.contains("Battlecry:") || text.starts_with("Battlecry "),
-        grants_card: text.contains("Get ")
-            && (text.contains("Deathrattle") || text.contains("Rally")),
+        grants_card: matches!(base, "BG33_821" | "BG26_LOOT_534" | "BG34_694")
+            || (text.contains("Get ") || trigger == Trigger::Festergut)
+                && (text.contains("Deathrattle") || text.contains("Rally")),
         hp_per_gain: 0,
+        hand_slot: 0,
         rituals: 0,
         assemblers: [0; 2],
         frogs: 0,
@@ -417,11 +568,101 @@ impl Opening {
                     f.first = Some((side, index));
                 }
                 self.inputs[side].attach(&mut u);
+                if u.trigger == Trigger::Hydralisk {
+                    u.amount = i64::from(f.tier[side].unwrap_or(1));
+                }
                 f.rows[side].push(u);
             }
         }
         for (i, input) in self.inputs.iter().enumerate() {
             f.sides[i] = input.prepare(&face, self.live, &mut f.partial);
+            let side = &mut f.sides[i];
+            if input.pending_buffed
+                && let Some(u) = side.waiting.first_mut()
+            {
+                // The public pre-death snapshot already contains the opening aura.
+                if u.undead {
+                    u.atk = (u.atk - i64::from(f.undead[i])).max(u.base_attack);
+                }
+                if u.is(Tribe::Beast) {
+                    u.atk = (u.atk - side.beasts[0]).max(u.base_attack);
+                    u.hp = (u.hp - side.beasts[1]).max(u.base_hp);
+                }
+            }
+            side.tier = f.tier[i];
+            for (id, u) in &mut side.saved {
+                if u.undead && input.salvaged.contains(id) {
+                    u.atk = (u.atk - i64::from(f.undead[i])).max(0);
+                }
+            }
+            side.turn = self.turn;
+            side.storm &= self.turn >= 7;
+            side.frostwolf &= self.turn >= 7;
+            if self.live && f.rows[i].len() < 7 && !f.rows.iter().flatten().any(|u| u.wing) {
+                // A first ordinary attack with free slots means these powers already resolved.
+                side.storm = false;
+                side.frostwolf = false;
+                side.tentacle = 0;
+            }
+            // When a live aura is on a non-Beast it also covers new tokens of that type.
+            for u in &f.rows[i] {
+                if !u.is(Tribe::Beast) && input.bird_targets.contains(&u.id) {
+                    side.bird_types |= 1 << u.tribe as u32;
+                }
+            }
+            side.hidden_hand = i == 1 && side.hand_size > 0;
+            if side.hidden_hand {
+                for u in &f.rows[i] {
+                    if input.scouts.contains(&u.id) && side.hand.len() < side.hand_size {
+                        let mut card = *u;
+                        card.atk /= u.mult;
+                        card.hp /= u.mult;
+                        card.max_hp = card.hp;
+                        side.hand.push(card);
+                    }
+                }
+                f.partial |= f.rows.iter().flatten().any(|u| u.wing);
+                // Choral's public buff reveals an aggregate, never the cards or their order.
+                for (id, stats) in &input.choral {
+                    if let Some(c) = f.rows[i]
+                        .iter()
+                        .find(|u| u.id == *id && u.trigger == Trigger::Choral)
+                    {
+                        let mut unseen = stats.map(|n| i64::from(n).max(0) / c.mult);
+                        // Scout copies are already represented in hand. Their
+                        // source stats are part of Choral's aggregate too.
+                        // Start-of-combat summons have also left the hand
+                        // since Choral counted it. Only use public bodies.
+                        let summoned = f.rows[i]
+                            .iter()
+                            .filter(|u| input.forager_summons.contains(&u.id));
+                        for card in side.hand.iter().chain(summoned) {
+                            unseen[0] = (unseen[0] - card.atk).max(0);
+                            unseen[1] = (unseen[1] - card.hp).max(0);
+                        }
+                        // Similar stats across several unrelated minions
+                        // suggest a shared buff rather than a single carry.
+                        let slots = side.hand_size.saturating_sub(side.hand.len()) as i64;
+                        if slots >= 3 {
+                            side.shared_hand_buff = f.rows[i]
+                                .iter()
+                                .filter(|u| {
+                                    !u.is(Tribe::Murloc)
+                                        && [u.atk, u.hp].into_iter().zip(unseen).all(
+                                            |(value, sum)| (value * slots - sum).abs() * 4 <= sum,
+                                        )
+                                })
+                                .count()
+                                >= 3;
+                        }
+                        side.hand_total = Some(unseen);
+                        break;
+                    }
+                }
+                f.partial |= f.rows[i]
+                    .iter()
+                    .any(|u| matches!(u.trigger, Trigger::Bassgill | Trigger::Forager));
+            }
         }
         if self.live && f.first.is_none() {
             return None;
@@ -446,7 +687,9 @@ impl Fight {
     }
 }
 
-const RUNS: u32 = 1024;
+pub(crate) const LIVE_RUNS: u32 = 10_000;
+// Reordering and hypothetical purchases compare equal-sized, fixed samples.
+const PRACTICE_RUNS: u32 = 1024;
 const SEED: u64 = 0x493e_7127_026d_3bc5;
 
 #[derive(Default)]
@@ -458,9 +701,9 @@ pub(crate) struct Cache {
     pool: Option<std::sync::Arc<Pool>>,
 }
 pub(crate) struct Estimate {
+    pub trials: u32,
     pub title: String,
     pub impact: [Impact; 2],
-    #[cfg(test)]
     pub outcomes: [u32; 3],
     pub odds: [u32; 3], // friendly wins, enemy wins, draws
     pub details: String,
@@ -479,47 +722,40 @@ pub(crate) struct Impact {
 }
 
 impl Impact {
-    pub fn label(self, target: &str, compact: bool) -> String {
-        let damage = self
-            .damage_tenths
-            .map_or("—".into(), |n| tf!("{},{}", "{}.{}", n / 10, n % 10));
-        let lethal = self.lethal_pct.map_or("—".into(), |p| format!("{p}%"));
-        if compact {
-            tf!(
-                "{target} {damage} · летал {lethal}",
-                "{target} {damage} · lethal {lethal}"
-            )
-        } else {
-            tf!(
-                "Ср. урон {} {damage}  ·  Летал {lethal}",
-                "Avg. damage {} {damage}  ·  Lethal {lethal}",
-                target.to_lowercase()
-            )
-        }
+    pub fn damage_label(self) -> String {
+        self.damage_tenths
+            .map_or_else(|| "—".into(), |n| tf!("{},{}", "{}.{}", n / 10, n % 10))
+    }
+    pub fn lethal_label(self) -> String {
+        self.lethal_pct
+            .map_or_else(|| "—".into(), |p| format!("{p}%"))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CombatOdds {
+    pub trials: u32,
+    pub running: bool,
     pub impact: [Impact; 2],
     pub turn: u32,
     pub values: [u32; 3],
     pub partial: bool,
 }
 
-impl Cache {
-    // The persistent HUD strip must never switch to a practice simulation.
-    pub(crate) fn live_odds(&self) -> Option<CombatOdds> {
-        let (opening, _) = self.key.as_ref()?;
-        let result = self.result.as_ref()?;
+impl Estimate {
+    fn live_odds(&self, opening: &Opening, running: bool) -> Option<CombatOdds> {
         opening.live.then(|| CombatOdds {
             turn: opening.turn,
-            impact: result.impact,
-            values: result.win_draw_loss(),
-            partial: result.partial,
+            impact: self.impact,
+            values: self.win_draw_loss(),
+            partial: self.partial || self.trials < LIVE_RUNS,
+            trials: self.trials,
+            running,
         })
     }
+}
 
+impl Cache {
     pub fn poll(&mut self) {
         if let Some(order) = self.search.poll()
             && let Some(r) = self.result.as_mut()
@@ -555,7 +791,9 @@ impl Cache {
                     .get_or_insert_with(|| std::sync::Arc::new(Pool::build(db, banned)))
                     .clone();
             }
-            let r = Report::run(&fight, RUNS, SEED)?;
+            // Offline replay checks use the full live sample without a wall-clock limit.
+            let runs = if o.live { LIVE_RUNS } else { PRACTICE_RUNS };
+            let r = Report::run(&fight, runs, SEED)?;
             let mut estimate = Estimate::new(o, &fight, &r);
             if !o.live
                 && let Some(preview) = &o.inputs[0].preview
@@ -565,15 +803,12 @@ impl Cache {
             }
             if let Some(growth) = fight.growth
                 && let Some(test) = fight.stronger_opponent()
-                && let Some(projected) = Report::run(&test, RUNS, SEED)
+                && let Some(projected) = Report::run(&test, runs, SEED)
             {
-                let pct = |k: u32| (100 * k + RUNS / 2) / RUNS;
-                let risk = projected.lethal[0].map_or(String::new(), |k| {
-                    tf!(" · вылет {}%", " · eliminated {}%", pct(k))
-                });
+                let pct = |k: u32| (100 * k + runs / 2) / runs;
                 estimate.details.push_str(&tf!(
-                    "\nЕсли враг вырос на {growth}% · победа {}%{risk}",
-                    "\nIf they grow by {growth}% · win {}%{risk}",
+                    "\nЕсли враг вырос на {growth}% · победа {}%",
+                    "\nIf they grow by {growth}% · win {}%",
                     pct(projected.outcomes[0])
                 ));
             }
@@ -613,8 +848,8 @@ impl crate::purchase::Preview {
             ""
         };
         row.push(bought);
-        let after = Report::run(&trial, RUNS, SEED)?;
-        let pct = |result: &Report| (result.outcomes[0] * 100 + RUNS / 2) / RUNS;
+        let after = Report::run(&trial, r.trials, SEED)?;
+        let pct = |result: &Report| (result.outcomes[0] * 100 + result.trials / 2) / result.trials;
         Some(tf!(
             "{change}Лавка №{} в конец · победа {}% → {}%{suffix}",
             "{change}Shop #{} last · win {}% → {}%{suffix}",
@@ -640,12 +875,17 @@ impl Estimate {
                 o.seen
             )
         };
-        let pct = |x: u32| (100 * x + r.trials / 2) / r.trials;
-        let mut odds = r.outcomes.map(pct);
+        let pct = |x: u32, count: u32| (100 * x + count / 2) / count;
+        let mut odds = r.outcomes.map(|n| pct(n, r.trials));
         let largest = (0..3).max_by_key(|&i| r.outcomes[i]).unwrap();
         odds[largest] = (odds[largest] + 100) - odds.iter().sum::<u32>();
         let mut lines = Vec::new();
         if !o.live {
+            let [win, loss, draw] = odds;
+            lines.push(tf!(
+                "Победа {win}% · Ничья {draw}% · Поражение {loss}%",
+                "Win {win}% · Tie {draw}% · Loss {loss}%"
+            ));
             let hero = o.inputs[0].powers.len()
                 + o.inputs[0]
                     .spells
@@ -676,19 +916,24 @@ impl Estimate {
                 ));
             }
         }
-        // Engine arrays are indexed by victim. Present outgoing damage first.
-        let trials = i64::from(r.trials);
-        let impact = [1, 0].map(|victim| Impact {
-            damage_tenths: r.damage[victim].map(|n| (10 * n + trials / 2) / trials),
-            lethal_pct: r.lethal[victim].map(pct),
+        // Both rows use the exact number of wins for this side, before rounding.
+        let impact = [0, 1].map(|winner| {
+            let victim = 1 - winner;
+            let wins = r.outcomes[winner];
+            if wins == 0 {
+                return Impact::default();
+            }
+            let count = i64::from(wins);
+            Impact {
+                damage_tenths: r.damage[victim].map(|total| (10 * total + count / 2) / count),
+                lethal_pct: r.lethal[victim].map(|n| pct(n, wins)),
+            }
         });
-        lines.push(impact[0].label(tr!("Врагу", "To them"), false));
-        lines.push(impact[1].label(tr!("Нам", "To us"), false));
         Self {
+            trials: r.trials,
             title,
             impact,
             odds,
-            #[cfg(test)]
             outcomes: r.outcomes,
             details: lines.join("\n"),
             order: None,
@@ -736,8 +981,7 @@ impl Estimate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn incomplete_and_cleared_snapshots_do_not_reuse_old_odds() {
+    pub(super) fn mirrored_opening() -> Opening {
         let card = |id| RecruitCard {
             card_id: Some("X".into()),
             entity_id: id,
@@ -746,7 +990,7 @@ mod tests {
             health: Some(3),
             ..Default::default()
         };
-        let mut o = Opening {
+        Opening {
             turn: 4,
             seen: 4,
             player: 6,
@@ -759,22 +1003,95 @@ mod tests {
             tier: [None; 2],
             life: [None; 2],
             cap: None,
-        };
+        }
+    }
+
+    #[test]
+    fn choral_budget_excludes_scout_and_existing_forager_summon() {
+        let mut o = mirrored_opening();
+        let mut card = o.rows[1][0].clone();
+        o.rows[1].clear();
+        for (slot, key, attack, health) in [
+            (1, "BG26_354_G", 212, 252),
+            (2, "BG32_330_G", 40, 60),
+            (3, "BG27_556_G", 8, 10),
+            (4, "BG22_403", 18, 25),
+        ] {
+            card.slot = slot;
+            card.entity_id = slot + 1;
+            card.card_id = Some(key.into());
+            card.attack = Some(attack);
+            card.health = Some(health);
+            o.rows[1].push(card.clone());
+        }
+        let input = &mut o.inputs[1];
+        input.hand_size = 2;
+        input.choral.push((2, [200, 240]));
+        input.scouts.push(3);
+        input.from_hand.push(4);
+        input.forager_summons.push(5);
+        let f = o.prepare(|_| None).unwrap();
+        assert_eq!(f.sides[1].hand_total, Some([62, 65]));
+        assert_eq!(f.rows[1][2].progress, 1);
+    }
+
+    #[test]
+    fn damage_uses_exact_outcome_counts_even_when_the_display_rounds_to_zero() {
+        let o = mirrored_opening();
+        let fight = o.prepare(|_| None).unwrap();
+        for (outcomes, damage, expected) in [
+            ([1, 0, 1023], [Some(0), Some(12)], [Some(120), None]),
+            ([0, 1, 1023], [Some(8), Some(0)], [None, Some(80)]),
+            ([1, 1, 1022], [None, Some(9)], [Some(90), None]),
+        ] {
+            let rare = Report {
+                outcomes,
+                trials: 1024,
+                damage,
+                lethal: [None; 2],
+            };
+            let result = Estimate::new(&o, &fight, &rare);
+            assert_eq!(result.win_draw_loss(), [0, 100, 0]);
+            assert_eq!(result.impact.map(|v| v.damage_tenths), expected);
+        }
+    }
+
+    #[test]
+    fn lethal_chance_uses_only_the_corresponding_outcome() {
+        let o = mirrored_opening();
+        let fight = o.prepare(|_| None).unwrap();
+        for (outcomes, lethal, expected) in [
+            ([6, 3, 1], [Some(1), Some(4)], [Some(67), Some(33)]),
+            ([6, 3, 991], [Some(1), Some(4)], [Some(67), Some(33)]),
+            ([1, 0, 1023], [Some(0), Some(1)], [Some(100), None]),
+            ([0, 1, 1023], [Some(1), Some(0)], [None, Some(100)]),
+            ([0, 0, 1024], [Some(0), Some(0)], [None, None]),
+            ([2, 5, 3], [None, Some(0)], [Some(0), None]),
+        ] {
+            let report = Report {
+                outcomes,
+                trials: outcomes.iter().sum(),
+                damage: [Some(10); 2],
+                lethal,
+            };
+            let estimate = Estimate::new(&o, &fight, &report);
+            assert_eq!(estimate.impact.map(|v| v.lethal_pct), expected);
+        }
+    }
+
+    #[test]
+    fn incomplete_and_cleared_snapshots_do_not_reuse_old_odds() {
+        let mut o = mirrored_opening();
         let mut c = Cache::default();
         c.refresh(Some(o.clone()), None, |_| None);
         assert_eq!(c.result.as_ref().unwrap().win_draw_loss(), [0, 100, 0]);
         c.refresh(Some(o.clone()), None, |_| {
             panic!("unchanged input must hit cache")
         });
-        let last = c.live_odds().unwrap();
-        assert_eq!(
-            last.impact[0],
-            Impact {
-                damage_tenths: Some(0),
-                lethal_pct: None
-            }
-        );
-        assert_eq!(Impact::default().label("Нам", true), "Нам — · летал —");
+        let last = c.result.as_ref().unwrap().live_odds(&o, false).unwrap();
+        assert_eq!(last.impact, [Impact::default(); 2]);
+        assert_eq!(Impact::default().damage_label(), "—");
+        assert_eq!(Impact::default().lethal_label(), "—");
         let report = Report {
             outcomes: [6, 3, 1],
             trials: 10,
@@ -782,20 +1099,17 @@ mod tests {
             lethal: [Some(1), Some(4)],
         };
         let estimate = Estimate::new(&o, &o.prepare(|_| None).unwrap(), &report);
-        assert_eq!(
-            estimate.impact[0].label("Врагу", false),
-            "Ср. урон врагу 5,5  ·  Летал 40%"
-        );
-        assert_eq!(
-            estimate.impact[1].label("Нам", false),
-            "Ср. урон нам 1,9  ·  Летал 10%"
-        );
+        assert_eq!(estimate.impact.map(Impact::damage_label), ["9,2", "6,3"]);
+        assert_eq!(estimate.impact.map(Impact::lethal_label), ["67%", "33%"]);
+        assert!(estimate.details.is_empty());
         assert_eq!((last.turn, last.values), (4, [0, 100, 0]));
         let mut practice = o.clone();
         practice.live = false;
         practice.attacker = None;
+        let trial = Estimate::new(&practice, &practice.prepare(|_| None).unwrap(), &report);
+        assert_eq!(trial.details, "Победа 60% · Ничья 10% · Поражение 30%");
+        assert!(trial.live_odds(&practice, false).is_none());
         c.refresh(Some(practice), None, |_| None);
-        assert!(c.live_odds().is_none());
         o.rows[0][0].health = None;
         c.refresh(Some(o.clone()), None, |_| None);
         assert!(c.result.is_none());
@@ -843,7 +1157,7 @@ mod tests {
             health_price: false,
         };
         let f = o.prepare(|_| Some(&face)).unwrap();
-        let r = Report::run(&f, RUNS, SEED).unwrap();
+        let r = Report::run(&f, PRACTICE_RUNS, SEED).unwrap();
         let mut preview = crate::purchase::Preview {
             buy: card(3, 10),
             sell: None,

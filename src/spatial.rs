@@ -40,6 +40,7 @@ pub(crate) fn gutter(game: Rect, right: bool, min_width: f32) -> Option<Rect> {
     let mid = game.center().x;
     [right, !right].into_iter().find_map(|side| {
         let mut r = game.shrink(5.);
+        r.max.y = game.bottom() - game.height() * 0.1;
         if side {
             r.min.x = (mid + h * 0.67).ceil();
         } else {
@@ -49,7 +50,7 @@ pub(crate) fn gutter(game: Rect, right: bool, min_width: f32) -> Option<Rect> {
     })
 }
 
-pub(crate) fn protected(game: Rect) -> [Rect; 3] {
+pub(crate) fn protected(game: Rect) -> [Rect; 4] {
     let h = field_height(game);
     let center = game.center();
     let at = |x, y| center + Vec2::new(x, y) * h;
@@ -60,6 +61,8 @@ pub(crate) fn protected(game: Rect) -> [Rect; 3] {
         Rect::from_min_max(at(-0.32, 0.345), at(0.67, 0.5)),
         // Friends and chat.
         Rect::from_min_max(at(-0.695, 0.425), at(-0.32, 0.5)),
+        // Client controls at the screen edges are outside the centered field.
+        game.with_min_y(game.bottom() - game.height() * 0.1),
     ]
 }
 

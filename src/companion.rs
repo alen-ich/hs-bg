@@ -31,6 +31,29 @@ pub(crate) fn heading(ui: &mut Ui, title: &str) {
     ui.label(egui::RichText::new(title).font(semibold(27.)).color(TEXT));
     ui.add_space(7.);
 }
+pub(crate) fn build_suggestion(ui: &mut Ui, next: &crate::planner::Pivot) -> bool {
+    surface()
+        .fill(tint(SURFACE, GREEN, 8))
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let pin = ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(tf!(
+                        "Предлагаю сборку «{}»",
+                        "Suggested build · {}",
+                        crate::i18n::build(&next.title)
+                    ))
+                    .font(semibold(16.))
+                    .color(GREEN),
+                );
+                ui.button(tr!("Закрепить", "Pin build")).clicked()
+            });
+            small(ui, &next.reason);
+            pin.inner
+        })
+        .inner
+}
 pub(crate) fn waiting(ui: &mut Ui) {
     surface().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -291,16 +314,16 @@ pub(crate) fn strip<'a>(
     art: &crate::art::Art,
     cards: &'a [crate::recruit::RecruitCard],
     name: impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
-    shop: bool,
+    shop_core: Option<&dyn Fn(&crate::recruit::RecruitCard) -> bool>,
 ) {
     let gap = 6.;
-    let cols = if shop {
+    let cols = if shop_core.is_some() {
         cards.len().max(1)
     } else {
         ((ui.available_width() + gap) / 106.).floor().max(1.) as usize
     };
     for row in cards.chunks(cols) {
-        strip_row(ui, art, row, &name, shop, gap);
+        strip_row(ui, art, row, &name, shop_core, gap);
     }
 }
 
@@ -309,9 +332,10 @@ fn strip_row<'a>(
     art: &crate::art::Art,
     cards: &'a [crate::recruit::RecruitCard],
     name: &impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
-    shop: bool,
+    shop_core: Option<&dyn Fn(&crate::recruit::RecruitCard) -> bool>,
     gap: f32,
 ) {
+    let shop = shop_core.is_some();
     let item = ((ui.available_width() + gap) / cards.len().max(1) as f32 - gap)
         .floor()
         .clamp(38., if shop { 94. } else { 140. });
@@ -355,6 +379,15 @@ fn strip_row<'a>(
         );
         let label = name(c);
         crate::meta_ui::portrait(ui, art, c.card_id.as_deref(), label, r);
+        let core = shop_core.is_some_and(|matches| matches(c));
+        if core {
+            ui.painter()
+                .rect_stroke(r, 7, Stroke::new(2_f32, GREEN), egui::StrokeKind::Inside);
+            let mark = r.min + vec2(9., 9.);
+            ui.painter().circle_filled(mark, 9., GREEN);
+            ui.painter()
+                .text(mark, Align2::CENTER_CENTER, "★", semibold(13.), BACKGROUND);
+        }
         if let Some(finish) = c.finish() {
             let p = ui.painter();
             p.rect_stroke(r, 7, Stroke::new(2_f32, GOLD), egui::StrokeKind::Inside);
@@ -414,6 +447,9 @@ fn strip_row<'a>(
         .on_hover_ui_at_pointer(|ui| {
             ui.set_max_width(280.);
             ui.strong(format!("№{}  {label}", c.slot));
+            if core {
+                ui.colored_label(GREEN, tr!("Основа сборки", "Build core"));
+            }
             if let Some(t) = c.tavern_tier {
                 ui.colored_label(GOLD, tf!("Уровень таверны {t}", "Tavern Tier {t}"));
             }

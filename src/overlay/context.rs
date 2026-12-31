@@ -13,6 +13,10 @@ pub(super) enum Phase {
 }
 
 impl Phase {
+    pub(super) fn shows_previous_odds(self, enabled: bool, fight: u32) -> bool {
+        enabled && matches!(self, Self::Tavern(turn) if fight.checked_add(1) == Some(turn))
+    }
+
     pub(super) fn current(game: &MatchLog) -> Option<Self> {
         if game.pick.visible() {
             return Some(Self::Heroes);
@@ -98,9 +102,20 @@ impl Overlay {
             title = tf!("Бери №{} · {}", "Pick #{} · {}", card.slot, self.name(card));
             detail = why;
         } else if let Some(Phase::Heroes) = phase
-            && let Some(slot) = self.best_slot()
+            && let Some(slot) = self.hovered_hero.or_else(|| self.best_slot())
+            && let Some(id) = self.log.game.pick.offers.get(&slot)
+            && let Some(hero) = self.stats.hero(self.log.game.pick.build, id)
         {
-            title = tf!("Лучшее среднее · №{slot}", "Best average · #{slot}");
+            let name = crate::i18n::card(id, hud::hero_name(hero, crate::i18n::english()));
+            title = format!("№{slot} · {name}");
+            let context = self.offer_context(hero);
+            if let Some(option) = self.offer_builds(&context).first() {
+                detail = option.label();
+            } else if !self.stats.patch_unverified()
+                && let Some(note) = context.tribe_note()
+            {
+                detail = note;
+            }
         } else if let Some(Phase::Tavern(turn)) = phase
             && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
         {
@@ -127,37 +142,16 @@ impl Overlay {
 
     pub(super) fn draw_context(&self, ui: &mut egui::Ui, phase: Phase) {
         let game = &self.log.game;
-        let (title, icon, color) = phase.heading();
-        hud::phase_heading(ui, title, icon, color);
+        if !matches!(phase, Phase::Tavern(_)) {
+            let (title, icon, color) = phase.heading();
+            hud::phase_heading(ui, title, icon, color);
+        }
         if self.hidden() {
             self.draw_match(ui, true);
             return;
         }
         match phase {
-            Phase::Heroes => {
-                let pick = &game.pick;
-                if let Some(slot) = self.best_slot()
-                    && let Some(id) = pick.offers.get(&slot)
-                    && let Some(hero) = self.stats.verified_hero(pick.build, id)
-                {
-                    let name = crate::i18n::card(id, hud::hero_name(hero, crate::i18n::english()));
-                    self.focus_card(
-                        ui,
-                        tf!("№{slot} · Лучшее среднее", "#{slot} · Best average"),
-                        name,
-                        Some(id.clone()),
-                        vec![tf!(
-                            "Место {}  ·  Топ-4 {}",
-                            "Avg. {}  ·  Top 4 {}",
-                            stat(hero.avg_placement),
-                            hud::rate(hero.top4_rate)
-                        )],
-                        GREEN,
-                    );
-                } else {
-                    self.draw_hero_stats(ui, true);
-                }
-            }
+            Phase::Heroes => self.hero_comparison(ui),
             Phase::Tavern(_) => self.draw_match(ui, true),
             Phase::Discover(_) => {
                 if let Some((offers, Some(s))) = game.recruit.hud_choices()
@@ -184,7 +178,6 @@ impl Overlay {
                 }
             }
             Phase::Combat => {
-                self.inline_combat(ui);
                 if let Some(RecruitView::Combat(Some(s))) = game.hud_view() {
                     hud::line(
                         ui,
@@ -274,22 +267,9 @@ impl Overlay {
                 }
             }
         }
-        if phase != Phase::Combat
-            && self.inline_odds
-            && let Some(b) = self.last_odds
-        {
-            let [win, draw, loss] = b.values;
-            let approx = if b.partial { "≈ " } else { "" };
-            hud::small(
-                ui,
-                tf!(
-                    "Бой {} · {approx}В {win}% / Н {draw}% / П {loss}%",
-                    "Combat {} · {approx}W {win}% / D {draw}% / L {loss}%",
-                    b.turn
-                ),
-            );
+        if !matches!(phase, Phase::Heroes | Phase::Tavern(_)) {
+            hud::phase_keys(ui, &phase.keys());
         }
-        hud::phase_keys(ui, &phase.keys());
     }
 
     fn focus_card(
@@ -361,6 +341,23 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_percentages_are_opt_in_and_only_for_the_next_shop() {
+        assert!(Phase::Tavern(6).shows_previous_odds(true, 5));
+        assert!(!Phase::Tavern(6).shows_previous_odds(false, 5));
+        for phase in [
+            Phase::Heroes,
+            Phase::Tavern(5),
+            Phase::Tavern(7),
+            Phase::Combat,
+            Phase::Discover(None),
+            Phase::Timewarp(None),
+            Phase::Result,
+        ] {
+            assert!(!phase.shows_previous_odds(true, 5));
+        }
+    }
 
     #[test]
     fn phase_controls_fit_small_and_large_panels_in_both_languages() {

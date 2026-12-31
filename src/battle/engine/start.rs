@@ -102,10 +102,10 @@ pub(super) fn prepare(us: &mut Row, them: &mut Row, tier: Option<i32>, rng: &mut
         match c.trigger {
             Bird => {
                 us.side.beasts[0] += c.mult;
+                us.side.bird += c.mult;
+                us.side.bird_types = u32::MAX;
                 for u in &mut us.units {
-                    if u.is(Tribe::Beast) {
-                        u.buff(c.mult, 0);
-                    }
+                    u.buff(c.mult, 0);
                 }
             }
             Amber => {
@@ -142,6 +142,7 @@ pub(super) fn prepare(us: &mut Row, them: &mut Row, tier: Option<i32>, rng: &mut
                     us.units[i].buff(h.atk * c.mult, h.hp * c.mult);
                 }
             }
+            ChoralNeighbours => us.choral_neighbours(i),
             Costume => {
                 if let Some(a) = us.side.hand.iter().map(|h| h.atk).max() {
                     us.units[i].buff(a * c.mult, 0);
@@ -150,12 +151,13 @@ pub(super) fn prepare(us: &mut Row, them: &mut Row, tier: Option<i32>, rng: &mut
             Blast => {
                 for row in [&mut *us, &mut *them] {
                     let old = row.shields();
+                    let mut blocked = 0;
                     for u in &mut row.units {
                         if u.id != id {
-                            u.damage(3 * c.mult);
+                            blocked += u.damage(3 * c.mult);
                         }
                     }
-                    row.shields_lost(old);
+                    row.shields_lost(old, blocked);
                 }
                 settle(us, them, rng);
             }
@@ -198,13 +200,106 @@ pub(super) fn prepare(us: &mut Row, them: &mut Row, tier: Option<i32>, rng: &mut
     us.space(rng);
 }
 impl Row {
+    // Wings can hit a hand-buff minion before the enemy Scout is visible.
+    // Sample eligible minions from the public pool, never from later attack frames.
+    pub(super) fn sample_wings_hand(&mut self, rng: &mut Random) {
+        if !self.side.hidden_hand || !self.side.hand.is_empty() {
+            return;
+        }
+        let tier = self.side.tier.unwrap_or(1);
+        let murlocs = self
+            .units
+            .iter()
+            .any(|u| matches!(u.trigger, Forager | Hungry | Scourfin));
+        let scaling =
+            self.side.turn >= 9 && self.units.iter().any(|u| u.trigger == ChoralNeighbours);
+        for slot in 1..=self.side.hand_size.min(10) {
+            if let Some(mut card) = self.draw(rng, |u| {
+                u.tier.is_some_and(|t| t <= tier) && (!murlocs || u.is(Tribe::Murloc))
+            }) {
+                card.hand_slot = slot as u32;
+                if scaling && card.is(Tribe::Murloc) {
+                    // Late Murloc hands can be much larger than the visible row.
+                    let (a, h) = self.estimate_murloc(rng);
+                    let slots = self.side.hand_size.max(1) as i64;
+                    card.buff(a / slots, h / slots);
+                }
+                self.side.hand.push(card);
+            }
+        }
+    }
+    fn choral_neighbours(&mut self, i: usize) {
+        let m = self.units[i].mult;
+        for j in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
+            if let Some(u) = self.units.get_mut(j)
+                && u.is(Tribe::Murloc)
+            {
+                for h in &self.side.hand {
+                    u.buff(h.atk * m, h.hp * m);
+                }
+            }
+        }
+    }
+
+    // A first attack made by a hero power can precede ordinary start effects.
+    // Only finish the hand effects still pending at this point.
+    pub(super) fn finish_wings(&mut self, rng: &mut Random) {
+        // In 258741 the delayed Humming Bird buff covers the whole row.
+        if self.side.bird == 0 {
+            let n: i64 = self
+                .units
+                .iter()
+                .filter(|u| u.trigger == Bird)
+                .map(|u| u.mult)
+                .sum();
+            if n > 0 {
+                self.side.bird = n;
+                self.side.beasts[0] += n;
+                self.side.bird_types = u32::MAX;
+                for u in &mut self.units {
+                    u.buff(n, 0);
+                }
+            }
+        }
+        for u in &mut self.units {
+            if u.trigger == Choral {
+                for h in &self.side.hand {
+                    u.buff(h.atk * u.mult, h.hp * u.mult);
+                }
+            }
+        }
+        for j in 0..self.side.hand.len() {
+            let mut h = self.side.hand[j];
+            if h.trigger == Scout && self.units.len() < 7 {
+                h.atk *= h.mult;
+                h.hp *= h.mult;
+                self.insert(self.units.len(), h, rng);
+            }
+        }
+        for i in 0..self.units.len() {
+            if self.units[i].trigger == ChoralNeighbours {
+                self.choral_neighbours(i);
+            }
+        }
+        self.space(rng);
+    }
+
     fn battlecry(&mut self, rng: &mut Random) {
         let Some(i) = self.choose(rng, |u| u.battlecry) else {
             return;
         };
+        self.battlecry_at(i, rng);
+    }
+    pub(super) fn battlecry_at(&mut self, i: usize, rng: &mut Random) {
+        for _ in 0..1 + usize::from(self.side.anomaly == Some(102177)) {
+            self.battlecry_once(i, rng);
+        }
+    }
+    fn battlecry_once(&mut self, i: usize, rng: &mut Random) {
         let c = self.units[i];
         let m = c.mult;
         match c.trigger {
+            OozeRattle => self.gain_cards(c, rng),
             Cat => {
                 self.insert(i + 1, Unit::body(m, m, Tribe::Beast), rng);
             }
