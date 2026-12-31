@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d0c14">
-  <title data-en="HS BG Overlay | Free Hearthstone Battlegrounds companion">HS BG Overlay | бесплатный компаньон для Полей сражений</title>
-  <meta name="description" content="Скачай бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, мета-сборки, прогноз боя и разбор партий без подписки." data-description="Download the free Hearthstone Battlegrounds overlay for Windows. Hero picks, meta builds, combat odds and match reviews without a subscription.">
-  <link rel="icon" href="assets/crest.svg">
+  <title data-en="Rollbert | Free Hearthstone Battlegrounds companion">Rollbert | Бесплатный оверлей для Полей сражений</title>
+  <meta name="description" content="Rollbert — бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, сборки, прогноз боя и разбор партий без подписки." data-description="Rollbert is a free Hearthstone Battlegrounds overlay for Windows. Hero picks, builds, combat odds and match reviews without a subscription.">
+  <link rel="icon" type="image/png" sizes="128x128" href="assets/rollbert-icon.png">
   <link rel="preload" href="assets/tavern.webp" as="image">
-  <link rel="stylesheet" href="style.css?v=release-preview">
-  <script defer src="release.js?v=0.4.1"></script>
-  <script defer src="site.js?v=release-preview"></script>
+  <link rel="stylesheet" href="style.css?v=rollbert-v0.4.12">
+  <script defer src="release.js?v=0.4.12"></script>
+  <script defer src="site.js?v=rollbert-v0.4.12"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -22,7 +22,7 @@
   </svg>
   <header>
     <div class="wrap bar">
-      <a class="brand" href="#home"><img src="assets/crest.svg" width="44" height="44" alt="">HS BG <span>Overlay</span></a>
+      <a class="brand" href="#home"><img src="assets/rollbert.png" width="187" height="55" alt="Rollbert"></a>
       <nav id="nav">
         <a href="#features" data-en="Example match">Пример матча</a>
         <a href="#compare" data-en="Comparison">Сравнение</a>
@@ -45,9 +45,9 @@
     <section class="hero">
       <div class="art"></div>
       <div class="wrap">
-        <div class="tag"><svg aria-hidden="true"><use href="#swords"/></svg> Hearthstone <span>Solo</span></div>
-        <h1><span data-en="Overlay for">Оверлей для</span><br><em data-en="Battlegrounds">Полей сражений</em></h1>
-        <p data-en="Compare heroes by average placement. Pin a build and the overlay marks the minions you need in the Tavern. All tips are free in every match.">Сравни героев по среднему месту. Закрепи сборку, и оверлей отметит нужных существ в таверне. Все подсказки бесплатны в каждой партии.</p>
+        <div class="tag"><svg aria-hidden="true"><use href="#swords"/></svg> Hearthstone Battlegrounds <span>Solo</span></div>
+        <h1><span data-en="Your partner">Твой напарник</span><br><em data-en="in the Tavern">в таверне</em></h1>
+        <p data-en="Rollbert is a free overlay for Solo Battlegrounds. Compare heroes and pin a build. Rollbert highlights the minions you need and shows your odds before each fight.">Rollbert — бесплатный оверлей для Полей сражений. Сравни героев и закрепи сборку. Гоблин подсветит нужных существ в лавке и покажет шансы на победу перед боем.</p>
         <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
         <div class="notes">
           <a href="https://github.com/alen-ich/hs-bg/releases/latest">x64 · ZIP <span id="version"></span></a>
@@ -89,18 +89,18 @@
         </div>
       </div>
       <button type="button" class="preview" aria-haspopup="dialog">
-        <span class="crop"><img width="1052" height="384" referrerpolicy="no-referrer" src="assets/overlay-preview.jpg" alt=""></span>
-        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span> · <span id="preview-version">v0.4.1</span></span>
+        <span class="crop"><img width="1052" height="410" referrerpolicy="no-referrer" src="assets/overlay-preview.jpg" alt=""></span>
+        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span> · <span id="preview-version">v0.4.12</span></span>
       </button>
     </section>
     <section id="compare" class="wrap section split">
       <div>
         <h2 data-en="What's free in Solo?">Что доступно бесплатно?</h2>
-        <p data-en="HS BG Overlay shows hero stats and build guides in every match. Hearthstone Deck Tracker gives you two free matches a week with those Tier7 tools.">HS BG Overlay показывает статистику героев и сборки в каждой партии. В Hearthstone Deck Tracker эти подсказки входят в Tier7. Без подписки они доступны в двух матчах в неделю.</p>
+        <p data-en="Rollbert shows hero stats and build guides in every match. Hearthstone Deck Tracker gives you two free matches a week with those Tier7 tools.">Rollbert показывает статистику героев и сборки в каждой партии. В Hearthstone Deck Tracker эти подсказки входят в Tier7. Без подписки они доступны в двух матчах в неделю.</p>
       </div>
       <table>
         <caption><span data-en="The overlays use different data and calculations for Solo.">В одиночном режиме оверлеи используют разные источники данных и методы расчёта.</span> <a href="https://hsreplay.net/battlegrounds/tier7/" data-en="HSReplay terms">Условия HSReplay</a></caption>
-        <thead><tr><th scope="col" data-en="In-game feature">Функция в игре</th><th scope="col">HSReplay HDT</th><th scope="col">HS BG Overlay</th></tr></thead>
+        <thead><tr><th scope="col" data-en="In-game feature">Функция в игре</th><th scope="col">HSReplay HDT</th><th scope="col">Rollbert</th></tr></thead>
         <tbody>
           <tr><th scope="row" data-en="Hero pick stats">Статистика при выборе героя</th><td data-en="2 matches a week">2 матча в неделю</td><td data-en="Unlimited">Без лимита</td></tr>
           <tr><th scope="row" data-en="Lobby build guides">Сборки под лобби</th><td data-en="2 matches a week">2 матча в неделю</td><td data-en="Unlimited">Без лимита</td></tr>
@@ -110,7 +110,7 @@
     </section>
     <section id="install" class="wrap section split">
       <div>
-        <h2 data-en="Install on Windows">Установка на Windows</h2>
+        <h2 data-en="Rollbert for Windows">Rollbert для Windows</h2>
         <a class="button primary" href="HS-BG-Overlay-Windows-x64.zip" download><svg aria-hidden="true"><use href="#windows"/></svg><span data-en="Download for Windows">Скачать для Windows</span></a>
         <p class="meta">Windows x64 · ZIP <span id="install-version"></span></p>
         <a class="privacy-link" href="#privacy" data-en="What match data is saved?">Какие данные матчей сохраняются?</a>
@@ -118,7 +118,7 @@
       <ol>
         <li data-en="Extract the entire ZIP to a folder on your PC. Keep all the files together.">Распакуй все файлы из ZIP в одну папку на компьютере.</li>
         <li data-en="Run Setup.exe. Windows may warn you because this experimental build has no digital signature.">Запусти Setup.exe. У экспериментальной сборки нет цифровой подписи, поэтому Windows может показать предупреждение.</li>
-        <li data-en="Use the desktop shortcut to start HS BG Overlay with automatic updates. Start a Solo match. Press Ctrl + Shift + O to hide or show the overlay.">Запусти HS BG Overlay через ярлык на рабочем столе. Лаунчер сам проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
+        <li data-en="Launch Rollbert from the desktop to check for updates. The shortcut may still be called HS BG Overlay. Start a Solo match. Press Ctrl + Shift + O to hide or show the overlay.">Запусти Rollbert с рабочего стола. Ярлык может называться HS BG Overlay. При запуске он проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
       </ol>
     </section>
     <section id="privacy" class="wrap section split" aria-labelledby="privacy-title">
@@ -166,7 +166,7 @@
     </section>
   </main>
   <footer><div class="wrap">
-    <a class="brand" href="#home"><img src="assets/crest.svg" width="36" height="36" alt="">HS BG <span>Overlay</span></a>
+    <a class="brand" href="#home"><img src="assets/rollbert.png" width="153" height="45" alt="Rollbert"></a>
     <a class="source" href="https://github.com/alen-ich/hs-bg" data-en="Source on GitHub">Код на GitHub</a>
     <p data-en="This project has no affiliation with Blizzard Entertainment. Hearthstone is a trademark of Blizzard Entertainment.">Проект не связан с Blizzard Entertainment. Товарный знак Hearthstone принадлежит Blizzard Entertainment.</p>
   </div></footer>
@@ -174,7 +174,7 @@
     <form method="dialog"><button aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
     <h2 id="demo" data-en="Windows client screenshot">Снимок из клиента</h2>
     <p data-en="On a small screen, scroll sideways to see the full overlay.">На узком экране прокручивай снимок по горизонтали.</p>
-    <div class="shot" tabindex="0"><img width="1052" height="384" referrerpolicy="no-referrer" loading="lazy" src="assets/overlay-preview.jpg" alt="Прогноз боя, прогресс сборки и совет по покупке"></div>
+    <div class="shot" tabindex="0"><img width="1052" height="410" referrerpolicy="no-referrer" loading="lazy" src="assets/overlay-preview.jpg" alt="Прогноз боя, прогресс сборки и совет по покупке"></div>
   </dialog>
 </body>
 </html>

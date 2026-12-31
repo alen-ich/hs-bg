@@ -36,6 +36,7 @@ function windowsRelease(data) {
   if (!data || data.draft || data.prerelease || !Array.isArray(data.assets)) return null;
   const version = /^v?(\d+\.\d+\.\d+)$/i.exec(data.tag_name)?.[1];
   if (!version) return null;
+  if (client && version.localeCompare(client.version, 'en', {numeric: true}) < 0) return null;
 
   const base = 'HS-BG-Overlay-Windows-x64';
   const names = [base + '.zip', base + '-v' + version + '.zip', base + '-' + version + '.zip'];
