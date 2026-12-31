@@ -9,7 +9,7 @@
   <link rel="icon" href="assets/crest.svg">
   <link rel="preload" href="assets/tavern.webp" as="image">
   <link rel="stylesheet" href="style.css">
-  <script defer src="release.js"></script>
+  <script defer src="release.js?v=0.4.1"></script>
   <script defer src="site.js?v=939219d"></script>
 </head>
 <body id="home">
@@ -107,7 +107,7 @@
       <ol>
         <li data-en="Extract all files from the ZIP into a private folder on your local drive. Keep the files together.">Распакуй весь ZIP в личную папку на локальном диске. Оставь все файлы вместе.</li>
         <li data-en="Run Setup.exe from that folder. The experimental build is unsigned, so Windows may show a warning.">Запусти Setup.exe из этой папки. Сборка экспериментальная и без цифровой подписи, поэтому Windows может показать предупреждение.</li>
-        <li data-en="Open HS BG Overlay from the desktop shortcut and start a Solo Battlegrounds match. Press Ctrl + Shift + O to toggle the overlay.">Открой HS BG Overlay с рабочего стола и запусти одиночный матч на Полях сражений. Скрыть или показать оверлей можно через Ctrl + Shift + O.</li>
+        <li data-en="Open HS BG Overlay from the desktop shortcut to get automatic updates. Start a Solo Battlegrounds match. Press Ctrl + Shift + O to toggle the overlay.">Запускай HS BG Overlay через ярлык на рабочем столе, чтобы получать обновления автоматически. Начни одиночную партию на Полях сражений. Ctrl + Shift + O скрывает и показывает оверлей.</li>
       </ol>
     </section>
     <section id="faq" class="wrap section split">
@@ -129,7 +129,8 @@
           <p data-en="In the desktop app, open Settings → Language and select English or Russian. This changes the overlay, card previews and match reviews independently of the website.">В приложении открой «Настройки → Язык» и выбери русский или английский. Язык оверлея, карточек и разбора партий меняется независимо от сайта.</p>
         </details>
         <details><summary data-en="How do I check the ZIP and update the client?">Как проверить архив и обновить клиент?</summary>
-          <p data-en="Compare the SHA-256 of the download with the value below. To update, download the new archive, extract it to a trusted folder and run Setup.exe again.">Сравни SHA-256 скачанного ZIP со значением ниже. Для обновления скачай свежий архив, распакуй его в доверенную папку и снова запусти Setup.exe.</p>
+          <p data-en="On 0.4.0, quit with Ctrl + Shift + Q, extract the new ZIP and run Setup.exe once. From 0.4.1, the desktop shortcut checks GitHub and installs newer stable client releases before launch. If you’re offline, your installed client still opens.">Если у тебя 0.4.0, закрой клиент через Ctrl + Shift + Q, распакуй новый ZIP и один раз запусти Setup.exe. Начиная с 0.4.1 ярлык на рабочем столе проверяет GitHub и устанавливает новые стабильные версии клиента перед запуском. Без интернета откроется установленная версия.</p>
+          <p data-en="Compare the SHA-256 of your ZIP with the value below.">Сравни SHA-256 скачанного ZIP со значением ниже.</p>
           <code id="hash"></code>
         </details>
       </div>
