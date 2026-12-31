@@ -1,11 +1,10 @@
 //! Hover cards share a single raster between the game HUD and the companion.
 use super::*;
 use crate::hero_stats::CardFace;
-use crate::hud::{BACKGROUND, BORDER, GREEN, TEXT, WARN};
+use crate::hud::{BACKGROUND, GREEN, TEXT, WARN};
 
 const MID: i32 = FACE_W / 2;
 const WIDTH: i32 = FACE_W - 32;
-const FOOTER: i32 = 347;
 const BODY: Color32 = Color32::from_rgb(21, 25, 40);
 
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -213,7 +212,7 @@ fn artwork(
                 dc,
                 p,
                 [ART_SIDE as i32; 2],
-                rect(2, -12, FACE_W - 2, FACE_W - 16),
+                rect(2, -27, FACE_W - 2, FACE_W - 31),
             )
         }) {
             return Ok(());
@@ -231,7 +230,7 @@ fn artwork(
     // Fade the full-width illustration behind the title without stretching it.
     let stride = (FACE_W * SCALE) as usize;
     let inset = (2 * SCALE) as usize;
-    let fade = (end.min(106) * SCALE) as usize;
+    let fade = (end.min(84) * SCALE) as usize;
     let bottom = (end * SCALE) as usize;
     let pixels = canvas.pixels()?;
     for (i, row) in pixels[..bottom * stride]
@@ -267,18 +266,7 @@ fn heart(dc: HDC, x: i32, y: i32) -> io::Result<()> {
     )
 }
 
-fn footer(dc: HDC, card: &CardFace) -> io::Result<()> {
-    fill(
-        dc,
-        &rect(2, FOOTER, FACE_W - 2, FOOTER + 1),
-        ink(tint(BORDER, BRASS, 23)),
-    )?;
-    clipped(
-        dc,
-        cut_region(rect(2, 2, FACE_W - 2, FACE_H - 2), 10),
-        || fill(dc, &rect(2, FOOTER + 1, FACE_W - 2, FACE_H - 2), ink(INK)),
-    )?;
-    let center = (FOOTER + FACE_H) / 2;
+fn stats(dc: HDC, card: &CardFace, center: i32) -> io::Result<()> {
     let tribe = crate::i18n::tribe(&card.tribe);
     let inset = if let Some((attack, health)) = card.stats {
         swords(dc, 25, center, 11)?;
@@ -313,8 +301,23 @@ fn footer(dc: HDC, card: &CardFace) -> io::Result<()> {
     )
 }
 
-pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<Vec<u8>> {
-    let mut canvas = BitmapDc::new(FACE_W * SCALE, FACE_H * SCALE)?;
+fn panel(dc: HDC, h: i32, background: Color32) -> io::Result<()> {
+    fill(dc, &rect(0, 0, FACE_W, h), ink(BACKGROUND))?;
+    enamel(dc, rect(0, 0, FACE_W, h), 12, LIGHT, tint(BRASS, INK, 45))?;
+    enamel(
+        dc,
+        rect(1, 1, FACE_W - 1, h - 1),
+        11,
+        background,
+        background,
+    )
+}
+
+pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<crate::art::Preview> {
+    // Reuse the scratch DIB after resolving the portrait. Only the occupied
+    // rows of either panel are kept in the texture.
+    const MAX_H: i32 = 384;
+    let mut canvas = BitmapDc::new(FACE_W * SCALE, MAX_H * SCALE)?;
     let dc = canvas.mem;
     let (traits, trigger, body) = rules(&card.text);
     let tag_size = if traits.len() > 2 { 13 } else { 15 };
@@ -330,37 +333,12 @@ pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<Vec
     } else {
         body
     };
-    let trigger = trigger.unwrap_or_default();
-    let (trigger_size, trigger_h) = fit(dc, trigger, FW_SEMIBOLD, WIDTH, 42, 16)?;
-    let heading_h = tag_h + trigger_h + if trigger_h > 0 { 4 } else { 0 };
-    let (title_size, title_h) = fit(dc, &card.name, FW_SEMIBOLD, WIDTH, 52, 22)?;
-    let (body_size, body_h) = fit(
-        dc,
-        body,
-        FW_NORMAL,
-        WIDTH,
-        FOOTER - 148 - title_h - heading_h,
-        18,
-    )?;
-    let block_h = heading_h + body_h;
-    let divider = if block_h == 0 {
-        FOOTER - 28
-    } else {
-        (FOOTER - 34 - block_h).clamp(124 + title_h, 235)
-    };
-    let title_top = divider - title_h - 9;
-
-    fill(dc, &rect(0, 0, FACE_W, FACE_H), ink(BACKGROUND))?;
-    enamel(
-        dc,
-        rect(0, 0, FACE_W, FACE_H),
-        12,
-        LIGHT,
-        tint(BRASS, INK, 45),
-    )?;
-    enamel(dc, rect(1, 1, FACE_W - 1, FACE_H - 1), 11, INK, INK)?;
-    fill(dc, &rect(2, 14, FACE_W - 2, FOOTER), ink(BODY))?;
-    artwork(&mut canvas, art, &card.name, title_top)?;
+    let divider = 166;
+    let (title_size, title_h) = fit(dc, &card.name, FW_SEMIBOLD, WIDTH, 52, 21)?;
+    let title_top = divider - title_h - 8;
+    let card_h = divider + 48 + tag_h;
+    panel(dc, card_h, BODY)?;
+    artwork(&mut canvas, art, &card.name, divider - 22)?;
 
     // Tier and spell cost sit on opposite sides of the illustration.
     enamel(dc, rect(12, 11, 61, 45), 8, LIGHT, BRASS)?;
@@ -403,37 +381,55 @@ pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<Vec
         )?;
     }
     diamond(dc, MID, divider, 5, LIGHT)?;
-    let y = divider + (FOOTER - divider - block_h) / 2;
-    draw_tags(dc, &rows, y, tag_size)?;
-    if trigger_h > 0 {
-        draw_label(
-            dc,
-            trigger,
-            rect(16, y + tag_h, FACE_W - 16, y + tag_h + trigger_h + 1),
-            trigger_size,
-            FW_SEMIBOLD,
-            ink(LIGHT),
-            DT_WORDBREAK,
-        )?;
-    }
-    draw_label(
-        dc,
-        body,
-        rect(16, y + heading_h, FACE_W - 16, y + block_h + 1),
-        body_size,
-        FW_NORMAL,
-        ink(TEXT),
-        DT_WORDBREAK,
-    )?;
-    footer(dc, card)?;
-    let mut pixels = vec![0u8; (FACE_W * FACE_H * 4) as usize];
+    stats(dc, card, divider + 23)?;
+    draw_tags(dc, &rows, divider + 43, tag_size)?;
+    let mut pixels = vec![0u8; (FACE_W * card_h * 4) as usize];
     resolve(
         canvas.pixels()?,
         pixels.as_chunks_mut::<4>().0,
         FACE_W as usize,
-        0,
+        12,
     );
-    Ok(pixels)
+    let mut effect_h = 0;
+    if !body.is_empty() || trigger.is_some() {
+        let heading = trigger.unwrap_or(tr!("Эффект", "Effect"));
+        let (size, h) = fit(dc, heading, FW_SEMIBOLD, WIDTH, 64, 17)?;
+        let top = h + 24;
+        let (body_size, body_h) = fit(dc, body, FW_NORMAL, WIDTH, MAX_H - top - 16, 17)?;
+        effect_h = top + body_h + 16;
+        panel(dc, effect_h, INK)?;
+        draw_label(
+            dc,
+            heading,
+            rect(16, 14, FACE_W - 16, 14 + h),
+            size,
+            FW_SEMIBOLD,
+            ink(LIGHT),
+            DT_WORDBREAK,
+        )?;
+        draw_label(
+            dc,
+            body,
+            rect(16, top, FACE_W - 16, top + body_h + 1),
+            body_size,
+            FW_NORMAL,
+            ink(TEXT),
+            DT_WORDBREAK,
+        )?;
+        let start = pixels.len();
+        pixels.resize(start + (FACE_W * effect_h * 4) as usize, 0);
+        resolve(
+            canvas.pixels()?,
+            pixels[start..].as_chunks_mut::<4>().0,
+            FACE_W as usize,
+            12,
+        );
+    }
+    Ok(crate::art::Preview {
+        pixels,
+        card_h,
+        effect_h,
+    })
 }
 
 #[cfg(test)]

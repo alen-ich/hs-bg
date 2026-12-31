@@ -347,55 +347,28 @@ fn zoom_at(
     blocked: &[Rect],
     pin: &MarkerSpec,
     cursor: [i32; 2],
-) -> Option<MarkerSpec> {
-    let card = pin.hovered(cursor)?;
+) -> Option<(MarkerSpec, Option<Rect>)> {
+    let mut card = pin.hovered(cursor)?.clone();
     let base = rect([pin.x, pin.y], [pin.width, pin.height]);
-    let sizes: &[[i32; 2]] = if art.face(card.id.as_deref()).is_some() {
-        &[[296, 428], [260, 376], [230, 334], [220, 282], [220, 244]]
-    } else {
-        &[[256, 334], [222, 282], [220, 244]]
-    };
-    for &[width, height] in sizes {
-        let size = vec2(width as f32, height as f32);
-        let max = area.max - size;
-        if max.x < area.left() || max.y < area.top() {
-            continue;
-        }
-        let top = base.top().min(max.y);
-        let left = (cursor[0] as f32 - size.x / 2.).clamp(area.left(), max.x);
-        for pos in [
-            Pos2::new(base.right() + 8., top),
-            Pos2::new(base.left() - size.x - 8., top),
-            Pos2::new(left, base.bottom() + 8.),
-            Pos2::new(left, base.top() - size.y - 8.),
-            area.min,
-            Pos2::new(max.x, area.top()),
-            Pos2::new(area.left(), max.y),
-            max,
-        ] {
-            let candidate = Rect::from_min_size(pos, size);
-            if area.contains_rect(candidate)
-                && blocked.iter().all(|r| !r.intersects(candidate.expand(3.)))
-            {
-                let mut card = card.clone();
-                card.face = art.preview(card.id.as_deref());
-                return Some(MarkerSpec {
-                    kind: Kind::Zoom,
-                    x: pos.x as i32,
-                    y: pos.y as i32,
-                    width,
-                    height,
-                    marker: Marker {
-                        title: card.name.clone(),
-                        detail: card.status.clone(),
-                        accent: card.accent,
-                    },
-                    icons: vec![card],
-                });
-            }
-        }
-    }
-    None
+    card.face = art.preview(card.id.as_deref());
+    let layout = crate::card_hover::place(area, base, blocked, card.face.as_deref(), 30.)?;
+    let slot = layout.card;
+    Some((
+        MarkerSpec {
+            kind: Kind::Zoom,
+            x: slot.left() as i32,
+            y: slot.top() as i32,
+            width: slot.width() as i32,
+            height: slot.height() as i32,
+            marker: Marker {
+                title: card.name.clone(),
+                detail: card.status.clone(),
+                accent: card.accent,
+            },
+            icons: vec![card],
+        },
+        layout.effect,
+    ))
 }
 
 pub(crate) fn order_widget(
@@ -686,6 +659,7 @@ pub(crate) struct Scene<'a> {
 impl Scene<'_> {
     pub fn place(
         &self,
+        ctx: &egui::Context,
         game: ClientBounds,
         panel: ClientBounds,
         labels: &[MarkerSpec],
@@ -823,8 +797,24 @@ impl Scene<'_> {
         } else if !self.preview
             && let Some(cursor) = cursor
             && let Some(pin) = specs.iter().find(|s| matches!(s.kind, Kind::Pinned { .. }))
-            && let Some(zoom) = zoom_at(self.art, area, &blocked, pin, cursor)
+            && let Some((zoom, effect)) = zoom_at(self.art, area, &blocked, pin, cursor)
         {
+            if let Some(r) = effect {
+                let opacity = crate::card_hover::opacity(
+                    ctx,
+                    egui::Id::new(("pinned-card", &zoom.icons[0].id)),
+                );
+                if opacity > 0 {
+                    specs.push(MarkerSpec {
+                        kind: Kind::Effect { opacity },
+                        x: r.left() as i32,
+                        y: r.top() as i32,
+                        width: r.width() as i32,
+                        height: r.height() as i32,
+                        ..zoom.clone()
+                    });
+                }
+            }
             specs.push(zoom);
         }
         specs
@@ -1281,7 +1271,7 @@ mod tests {
                     let cursor = [x, pin.y + 45];
                     assert_eq!(pin.hovered(cursor), Some(card));
                     assert_eq!(pin.hovered([x, pin.y + height - 10]), Some(card));
-                    let zoom = zoom_at(&art, area, &blocked, &pin, cursor).unwrap();
+                    let (zoom, _) = zoom_at(&art, area, &blocked, &pin, cursor).unwrap();
                     assert!(zoom.valid() && zoom.kind == Kind::Zoom);
                     assert_eq!(&zoom.icons[0], card);
                     let r = rect([zoom.x, zoom.y], [zoom.width, zoom.height]);

@@ -780,13 +780,8 @@ mod tests {
                         let names = [(1, "Матч"), (2, "Сборки"), (3, "План"), (4, "Продажа")];
                         assert_eq!(tabs(ui, names, 2, false, scale), None);
                         for (_, name) in names {
-                            let text = ui.fonts(|f| {
-                                f.layout_no_wrap(
-                                    name.into(),
-                                    semibold((13.5 * scale).max(9.)),
-                                    TEXT,
-                                )
-                            });
+                            let font = ornament::tab_font(ui.painter(), name, width / 4., scale);
+                            let text = ui.painter().layout_no_wrap(name.into(), font, TEXT);
                             assert!(text.size().x + 4. * scale <= width / 4.);
                         }
                         metrics(ui, 12, "6".into(), "10".into(), "47".into());

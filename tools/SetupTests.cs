@@ -82,16 +82,25 @@ class SetupTests {
         release.tag_name = "v0.11.0";
         reject();
         release.tag_name = "v0.10.0";
-        Setup.TryUpdate(home, dir => { throw new IOException("Offline"); });
+        string legacySource = Path.Combine(home, "source.txt");
+        string localBuild = Path.Combine(root, "current");
+        File.WriteAllText(legacySource, localBuild);
+        // Even a valid newer local build must be ignored, including when GitHub is offline.
+        string localExe = Path.Combine(localBuild, "hs-bg-overlay.exe");
+        File.WriteAllText(localExe, "local build");
+        File.WriteAllText(Path.Combine(localBuild, "release.txt"),
+            "9.0.0|4|42|" + Hash(localExe) + "|" + Hash(Path.Combine(localBuild, "bg-names-42.json")));
+        Setup.TryUpdate(home, (url, limit, timeout) => { throw new IOException("Offline"); });
         Require(File.ReadAllText(live) == "second", "Offline fallback failed");
+        Require(File.ReadAllText(Path.Combine(home, "update-error.txt")) == "Offline", "GitHub failure was not recorded");
         string launcher = Path.Combine(home, "Launcher.exe");
         string previous = Hash(launcher);
-        Require(GitHubUpdate.Check(home, fetch), "Update failed");
+        Setup.TryUpdate(home, fetch);
         Require(File.ReadAllText(live) == "third" && File.ReadAllText(manifest) == next, "Wrong release installed");
         Require(!File.Exists(Path.Combine(home, "escape.txt")) && previous == Hash(launcher), "Unexpected file installed");
         Require(!GitHubUpdate.Check(home, fetch) && downloads == 4, "Duplicate download");
-        Setup.Install(null, home, root);
-        Require(!File.Exists(Path.Combine(home, "source.txt")), "Public install retained local trust");
+        Setup.Install(home, root);
+        Require(!File.Exists(legacySource), "Reinstall retained a legacy update source");
         Console.WriteLine("PASS GitHub version, metadata, ZIP, digest, offline fallback, isolated install, repeat");
     }
 
@@ -121,14 +130,15 @@ class SetupTests {
             File.WriteAllText(manifest, first);
             if (!Setup.Update(source, home) || File.ReadAllText(live) != "first") return 1;
             if (Setup.Update(source, home)) return 2;
-            Setup.Install(source, home, root);
+            File.WriteAllText(Path.Combine(home, "source.txt"), source);
+            Setup.Install(home, root);
             string shortcut = Path.Combine(root, "Rollbert.lnk");
             string legacy = Path.Combine(root, "HS BG Overlay.lnk");
             if (!File.Exists(shortcut) ||
                 !File.Exists(Path.Combine(home, "Launcher.exe")) ||
-                File.ReadAllText(Path.Combine(home, "source.txt")) != source) return 12;
+                File.Exists(Path.Combine(home, "source.txt"))) return 12;
             File.Move(shortcut, legacy);
-            Setup.Install(source, home, root);
+            Setup.Install(home, root);
             Require(File.Exists(shortcut) && !File.Exists(legacy), "Legacy shortcut was not migrated");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             dynamic link = shell.CreateShortcut(shortcut);
@@ -138,7 +148,7 @@ class SetupTests {
             dynamic other = shell.CreateShortcut(legacy);
             other.TargetPath = exe;
             other.Save();
-            Setup.Install(source, home, root);
+            Setup.Install(home, root);
             Require(File.Exists(shortcut) && File.Exists(legacy), "Unrelated shortcut was moved");
             File.WriteAllText(exe, "second");
             File.WriteAllText(manifest, first.Replace("|1|","|2|"));

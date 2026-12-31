@@ -92,35 +92,18 @@ static class Setup {
         }
     }
 
-    internal static void Install(string source, string home, string desktop) {
+    internal static void Install(string home, string desktop) {
         string launcher = Path.Combine(home, "Launcher.exe");
         File.Copy(Application.ExecutablePath, launcher + ".new", true);
         Replace(launcher + ".new", launcher);
-        string path = Path.Combine(home, "source.txt");
-        if (source == null) File.Delete(path);
-        else Save(path, source);
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        string shortcut = Path.Combine(desktop, "Rollbert.lnk");
-        string legacy = Path.Combine(desktop, "HS BG Overlay.lnk");
-        if (!File.Exists(shortcut) && File.Exists(legacy)) {
-            dynamic old = shell.CreateShortcut(legacy);
-            if (String.Equals(old.TargetPath, launcher, StringComparison.OrdinalIgnoreCase) && old.Arguments == "--run")
-                File.Move(legacy, shortcut);
-        }
-        dynamic link = shell.CreateShortcut(shortcut);
-        if (File.Exists(shortcut) && !String.Equals(link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Rollbert.lnk already points to another application.");
-        link.TargetPath = launcher;
-        link.Description = "Rollbert · Battlegrounds Companion";
-        link.Arguments = "--run";
-        link.WorkingDirectory = home;
-        link.IconLocation = Path.Combine(home, App) + ",0";
-        link.Save();
+        // Older development installs remembered a directory for automatic updates.
+        File.Delete(Path.Combine(home, "source.txt"));
+        RollbertShortcut.Install(desktop, home, true, null);
     }
 
-    internal static void TryUpdate(string home, Func<string, bool> check) {
+    internal static void TryUpdate(string home, Func<string, int, int, byte[]> fetch = null) {
         try {
-            check(home);
+            GitHubUpdate.Check(home, fetch);
         } catch (Exception e) {
             if (!File.Exists(Path.Combine(home, App))) throw;
             try { File.WriteAllText(Path.Combine(home, "update-error.txt"), e.Message); }
@@ -145,22 +128,19 @@ static class Setup {
     }
 
     static int Start(string[] args) {
-        if (args.Length != 1 || args[0] != "--run") {
-            string source = AppDomain.CurrentDomain.BaseDirectory;
-            bool local = args.Length == 1 && args[0] == "--local";
-            Update(source, Home);
-            Install(local ? source : null, Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        if (args.Length == 0) {
+            Update(AppDomain.CurrentDomain.BaseDirectory, Home);
+            Install(Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
             MessageBox.Show("Готово! Откройте Rollbert с рабочего стола.\nПри запуске ярлык проверит обновления на GitHub.\n\nRollbert is installed. Launch it from the desktop for automatic GitHub updates.", "Rollbert");
             return 0;
         }
+        if (args.Length != 1 || args[0] != "--run")
+            throw new ArgumentException("Run Setup.exe without arguments to install. Use the desktop shortcut to launch.");
         if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0) {
             MessageBox.Show("Rollbert уже запущен. Откройте окно через Ctrl+Shift+M.\n\nRollbert is already running. Press Ctrl+Shift+M to open it.", "Rollbert");
             return 0;
         }
-        var sourceFile = Path.Combine(Home, "source.txt");
-        if (File.Exists(sourceFile))
-            TryUpdate(Home, home => Update(File.ReadAllText(sourceFile), home));
-        TryUpdate(Home, GitHubUpdate.Check);
+        TryUpdate(Home);
         Process.Start(new ProcessStartInfo(Path.Combine(Home, App)) {WorkingDirectory = Home, UseShellExecute = false});
         return 0;
     }

@@ -8,6 +8,8 @@ mod art;
 #[cfg(windows)]
 mod battle;
 #[cfg(windows)]
+mod card_hover;
+#[cfg(windows)]
 mod companion;
 #[cfg(windows)]
 mod compositions;
@@ -57,6 +59,8 @@ mod tavern_compass;
 mod timewarp;
 #[cfg(windows)]
 mod tribes;
+#[cfg(windows)]
+mod updates;
 #[cfg(windows)]
 mod widgets;
 #[cfg(windows)]
