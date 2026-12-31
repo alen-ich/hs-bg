@@ -1,0 +1,22 @@
+1 ICON "branding/rollbert/rollbert.ico"
+
+1 VERSIONINFO
+FILEVERSION ROLLBERT_VERSION
+PRODUCTVERSION ROLLBERT_VERSION
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Rollbert"
+            VALUE "FileVersion", "ROLLBERT_VERSION_TEXT"
+            VALUE "ProductName", "Rollbert"
+            VALUE "ProductVersion", "ROLLBERT_VERSION_TEXT"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -30,8 +30,22 @@ static class GitHubSetupTests {
             catch (InvalidDataException) {}
             if (File.ReadAllText(exe) != "second" || File.ReadAllText(version) != "2") return 6;
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
-                GitHubSetup.Shortcut(home, exe);
-                if (!File.Exists(Path.Combine(home,"HS BG Overlay.lnk"))) return 7;
+                string link = Path.Combine(home, "Rollbert.lnk");
+                string old = Path.Combine(home, "HS BG Overlay.lnk");
+                RollbertShortcut.Install(home, home, true, null);
+                File.Move(link, old);
+                try {
+                    RollbertShortcut.Install(home, home, false, delegate { throw new IOException("launch failed"); });
+                    return 7;
+                } catch (IOException) {}
+                if (File.Exists(link) || !File.Exists(old)) return 8;
+                RollbertShortcut.Install(home, home, false, null);
+                if (!File.Exists(link) || File.Exists(old)) return 9;
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                dynamic direct = shell.CreateShortcut(link);
+                if (direct.TargetPath != Path.Combine(home, "GitHub", GitHubSetup.App) || direct.Arguments != "") return 10;
+                RollbertShortcut.Install(home, home, true, null);
+                if (shell.CreateShortcut(link).Arguments != "--run") return 11;
             }
             Console.WriteLine("PASS initial install, corruption, rollback, upgrade, downgrade guard");
             return 0;

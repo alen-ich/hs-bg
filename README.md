@@ -1,4 +1,6 @@
-# HS BG Overlay
+# Rollbert
+
+![Rollbert](branding/rollbert/rollbert.png)
 
 Local, experimental Windows companion for Solo Hearthstone Battlegrounds. It reads the game's ordinary `Power.log` and displays a separate native overlay with an optional companion window. It does not inject code, read game memory, or perform game actions.
 
@@ -9,7 +11,7 @@ Open **Настройки → Язык** or **Settings → Language** to switch 
 ## Start
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
-2. Run [HS-BG-Setup.exe](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Setup.exe) for updates you approve in the companion. For automatic updates at launch, extract all four files from the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), run `Setup.exe` once and open **HS BG Overlay** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
+2. Run [HS-BG-Setup.exe](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Setup.exe) for updates you approve in the companion. For automatic updates at launch, extract all four files from the [Windows ZIP](https://github.com/alen-ich/hs-bg/releases/latest/download/HS-BG-Overlay-Windows-x64.zip), run `Setup.exe` once and open **Rollbert** from the desktop shortcut. The desktop companion opens independently of Hearthstone. The overlay becomes visible when Hearthstone is foregrounded.
 3. Start a Solo Battlegrounds match. The application discovers the log directory from the running game executable.
 4. Automatic local Windows OCR reads the five tribes below **Choose a Hero** on the top-center banner using magnified crops. If that fails, hover over Bob's deck on the right during the match until the tooltip is recognized (keep it visible for a few seconds). The **Match** tab shows whether a race was recognized by OCR or set manually. English and Russian Windows OCR language packs are supported; manual corrections remain available.
 
@@ -30,6 +32,10 @@ Number keys work without modifiers while Hearthstone is foregrounded and the tra
 Preferences are stored in `%LOCALAPPDATA%\hs-bg-overlay\settings.json`; hero statistics and card aliases are cached locally. Opponent previews and manual lobby-race confirmations reset on each new game. After a Solo reconnect within the same log, a confirmed hero choice and prior observations can be recovered when the build, game seed, local player, hero entity, hero card and turn progression agree. Pending legal actions are always read anew. Personal history stays in `%LOCALAPPDATA%\hs-bg-overlay\history-v1.json`. Closing the companion window leaves the overlay running.
 
 The Match page shows the first action. Plan compares spending options in the tavern. History → Тренер opens a local turn review using recorded actions, with no account, subscription or AI service.
+
+### Upgrading from HS BG Overlay
+
+The old shortcut still works after an automatic client update. Run the Rollbert installer once to update the launcher and rename its desktop shortcut. Users of 0.4.0 also need this step to enable automatic updates. Rollbert keeps the original Windows install and data paths, executable name and GitHub archive name for compatibility.
 
 ## Desktop companion
 

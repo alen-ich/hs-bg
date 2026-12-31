@@ -32,7 +32,7 @@ mod context;
 mod heroes;
 use context::Phase;
 
-const MAIN_TITLE: &str = "HS BG Companion";
+const MAIN_TITLE: &str = "Rollbert";
 const WIDTH: f32 = 310.0;
 const PAGE_SIZE: usize = 6;
 const POLL: Duration = Duration::from_millis(50);
@@ -242,10 +242,11 @@ struct Overlay {
 }
 pub(crate) fn run() -> eframe::Result {
     eframe::run_native(
-        "HS BG Overlay",
+        MAIN_TITLE,
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_title("HS BG Overlay")
+                .with_title("Rollbert Overlay")
+                .with_icon(companion::window_icon())
                 .with_inner_size([1.0, 1.0])
                 .with_transparent(true)
                 .with_decorations(false)
@@ -3207,7 +3208,7 @@ impl Overlay {
             )
             .into(),
         };
-        hud::small(ui, format!("HS BG Overlay {version}   ·   {label}"));
+        hud::small(ui, format!("{MAIN_TITLE} {version}   ·   {label}"));
         let cfg = &mut self.settings;
         companion::surface().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -3352,6 +3353,7 @@ impl Overlay {
         }
         let viewport = egui::ViewportBuilder::default()
             .with_title(MAIN_TITLE)
+            .with_icon(companion::window_icon())
             .with_inner_size([1080., 740.])
             .with_min_inner_size([520., 420.]);
         ctx.show_viewport_immediate(main_id(), viewport, |ctx, _| {

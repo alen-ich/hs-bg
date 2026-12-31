@@ -7,9 +7,12 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("Rollbert")]
+[assembly: AssemblyProduct("Rollbert")]
+
 static class GitHubSetup {
     internal const string App = "hs-bg-overlay.exe";
-    const string Name = "HS BG Overlay";
+    const string Name = "Rollbert";
 
     static void Swap(string source, string target, string backup) {
         if (File.Exists(target)) File.Replace(source, target, backup);
@@ -66,35 +69,17 @@ static class GitHubSetup {
         }
     }
 
-    internal static void Shortcut(string desktop, string exe) {
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(Path.Combine(desktop, Name + ".lnk"));
-        link.TargetPath = exe;
-        link.Arguments = "";
-        link.WorkingDirectory = Path.GetDirectoryName(exe);
-        link.IconLocation = exe + ",0";
-        link.Save();
-    }
-
-    // Preserve a legacy launcher link
-    // if the first start of the GitHub build fails.
     static void Start(string exe) {
         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        string path = Path.Combine(desktop, Name + ".lnk");
-        byte[] previous = File.Exists(path) ? File.ReadAllBytes(path) : null;
-        try {
-            Shortcut(desktop, exe);
+        string home = Directory.GetParent(Path.GetDirectoryName(exe)).FullName;
+        RollbertShortcut.Install(desktop, home, false, delegate {
             using (var child = Process.Start(new ProcessStartInfo(exe) {
                 WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false
             })) {
                 if (child.WaitForExit(2000) && child.ExitCode != 0)
                     throw new IOException("The updated application failed to start.");
             }
-        } catch {
-            if (previous == null) File.Delete(path);
-            else File.WriteAllBytes(path, previous);
-            throw;
-        }
+        });
     }
 
     static void WaitForExit(int pid) {
@@ -102,7 +87,7 @@ static class GitHubSetup {
         try { owner = Process.GetProcessById(pid); }
         catch (ArgumentException) { return; } // Already exited.
         using (owner) {
-            if (!owner.WaitForExit(30000)) throw new TimeoutException("Close HS BG Overlay and retry.");
+            if (!owner.WaitForExit(30000)) throw new TimeoutException("Close Rollbert and retry.");
         }
     }
 
@@ -114,9 +99,9 @@ static class GitHubSetup {
             using (var mutex = new System.Threading.Mutex(false, @"Local\HSBGOverlayGitHubSetup")) {
                 if (!mutex.WaitOne(0)) throw new IOException("Setup is already running.");
                 if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0)
-                    throw new IOException("Закройте HS BG Overlay через Ctrl+Shift+Q и повторите установку.");
+                    throw new IOException("Закройте Rollbert через Ctrl+Shift+Q и повторите установку.");
                 string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Programs", Name, "GitHub");
+                    "Programs", "HS BG Overlay", "GitHub");
                 var assembly = Assembly.GetExecutingAssembly();
                 using (var reader = new StreamReader(assembly.GetManifestResourceStream("release.txt")))
                 using (var payload = assembly.GetManifestResourceStream(App)) {

@@ -5,6 +5,9 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("Rollbert")]
+[assembly: System.Reflection.AssemblyProduct("Rollbert")]
+
 // The desktop shortcut checks for updates before starting the client.
 static class Setup {
     const string App = "hs-bg-overlay.exe";
@@ -95,13 +98,7 @@ static class Setup {
         Replace(launcher + ".new", launcher);
         // Older development installs remembered a directory for automatic updates.
         File.Delete(Path.Combine(home, "source.txt"));
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(Path.Combine(desktop, "HS BG Overlay.lnk"));
-        link.TargetPath = launcher;
-        link.Arguments = "--run";
-        link.WorkingDirectory = home;
-        link.IconLocation = Path.Combine(home, App) + ",0";
-        link.Save();
+        RollbertShortcut.Install(desktop, home, true, null);
     }
 
     internal static void TryUpdate(string home, Func<string, int, int, byte[]> fetch = null) {
@@ -125,7 +122,7 @@ static class Setup {
                 finally { mutex.ReleaseMutex(); }
             }
         } catch (Exception e) {
-            MessageBox.Show(e.Message, "HS BG Overlay", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(e.Message, "Rollbert", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -134,13 +131,13 @@ static class Setup {
         if (args.Length == 0) {
             Update(AppDomain.CurrentDomain.BaseDirectory, Home);
             Install(Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-            MessageBox.Show("Готово. Запускайте HS BG Overlay с рабочего стола.\nОбновления с GitHub устанавливаются при запуске.\n\nInstalled. Use the desktop shortcut for automatic GitHub updates.", "HS BG Overlay");
+            MessageBox.Show("Готово! Откройте Rollbert с рабочего стола.\nПри запуске ярлык проверит обновления на GitHub.\n\nRollbert is installed. Launch it from the desktop for automatic GitHub updates.", "Rollbert");
             return 0;
         }
         if (args.Length != 1 || args[0] != "--run")
             throw new ArgumentException("Run Setup.exe without arguments to install. Use the desktop shortcut to launch.");
         if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0) {
-            MessageBox.Show("Оверлей уже запущен. Откройте окно через Ctrl+Shift+M.", "HS BG Overlay");
+            MessageBox.Show("Rollbert уже запущен. Откройте окно через Ctrl+Shift+M.\n\nRollbert is already running. Press Ctrl+Shift+M to open it.", "Rollbert");
             return 0;
         }
         TryUpdate(Home);

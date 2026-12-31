@@ -73,6 +73,6 @@ fn main() -> eframe::Result {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("The Hearthstone overlay PoC requires Windows.");
+    eprintln!("Rollbert requires Windows.");
     std::process::exit(1);
 }

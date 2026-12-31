@@ -2,6 +2,50 @@ use crate::hud::{
     BACKGROUND, BORDER, GOLD, GREEN, MUTED, RAISED, SURFACE, TEXT, semibold, small, tint,
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use std::sync::{Arc, LazyLock};
+
+pub(crate) fn window_icon() -> Arc<egui::IconData> {
+    static ICON: LazyLock<Arc<egui::IconData>> = LazyLock::new(|| {
+        eframe::icon_data::from_png_bytes(include_bytes!("../branding/rollbert/rollbert-icon.png"))
+            .expect("Rollbert icon")
+            .into()
+    });
+    ICON.clone()
+}
+
+fn brand(ui: &Ui, head: Rect, rail: bool) {
+    let id = egui::Id::new(("rollbert", rail));
+    let texture = ui
+        .ctx()
+        .data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = texture.unwrap_or_else(|| {
+        let image = if rail {
+            window_icon()
+        } else {
+            eframe::icon_data::from_png_bytes(include_bytes!("../branding/rollbert/rollbert.png"))
+                .expect("Rollbert logo")
+                .into()
+        };
+        let pixels = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width as usize, image.height as usize],
+            &image.rgba,
+        );
+        let options =
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let texture = ui.ctx().load_texture("Rollbert", pixels, options);
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let size = texture.size_vec2();
+    let scale = (head.width() / size.x).min(head.height() / size.y);
+    ui.painter().image(
+        texture.id(),
+        Rect::from_center_size(head.center(), size * scale),
+        Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+        Color32::WHITE,
+    );
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MainTab {
@@ -130,75 +174,7 @@ pub(crate) fn sidebar(
                 vec2(ui.available_width(), if short { 48. } else { 63. }),
                 Sense::hover(),
             );
-            let center = head.left_center() + vec2(23., -3.);
-            // A small custom crown with a cut-out gem, readable in the collapsed rail.
-            let p = ui.painter();
-            let point = |x, y| center + vec2(x, y);
-            p.rect_filled(Rect::from_center_size(center, vec2(38., 38.)), 12, GOLD);
-            p.rect_stroke(
-                Rect::from_center_size(center, vec2(38., 38.)),
-                12,
-                Stroke::new(1_f32, tint(BACKGROUND, GOLD, 38)),
-                egui::StrokeKind::Inside,
-            );
-            for vertices in [
-                vec![
-                    point(-12., -6.),
-                    point(-5., -1.),
-                    point(0., 5.),
-                    point(-9., 5.),
-                ],
-                vec![
-                    point(12., -6.),
-                    point(5., -1.),
-                    point(0., 5.),
-                    point(9., 5.),
-                ],
-                vec![
-                    point(0., -11.),
-                    point(7., 0.),
-                    point(4., 5.),
-                    point(-4., 5.),
-                    point(-7., 0.),
-                ],
-            ] {
-                p.add(egui::Shape::convex_polygon(
-                    vertices,
-                    BACKGROUND,
-                    Stroke::NONE,
-                ));
-            }
-            p.rect_filled(
-                Rect::from_center_size(point(0., 8.), vec2(17., 2.)),
-                1,
-                BACKGROUND,
-            );
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    point(0., -4.),
-                    point(2.5, 0.),
-                    point(0., 3.),
-                    point(-2.5, 0.),
-                ],
-                GOLD,
-                Stroke::NONE,
-            ));
-            if !rail {
-                ui.painter().text(
-                    center + vec2(28., -7.),
-                    Align2::LEFT_CENTER,
-                    "Companion",
-                    semibold(18.),
-                    TEXT,
-                );
-                ui.painter().text(
-                    center + vec2(29., 12.),
-                    Align2::LEFT_CENTER,
-                    "BATTLEGROUNDS",
-                    semibold(10.5),
-                    GOLD,
-                );
-            }
+            brand(ui, head, rail);
             ui.add_space(if short { 2. } else { 10. });
             for item in [
                 MainTab::Match,
