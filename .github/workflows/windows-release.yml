@@ -1,8 +1,9 @@
-name: Windows companion
+name: Windows release
+
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
+  push:
     branches: [main]
 
 permissions:
@@ -14,72 +15,54 @@ jobs:
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.package.outputs.tag }}
-    env:
-      HS_BG_BUILD: ${{ github.run_number }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
+      previews: ${{ steps.package.outputs.previews }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: rustup default stable
-      - run: cargo test --locked
-      - run: cargo build --locked --release
-      - name: Package and test the self-contained installer
+      - run: python -m unittest discover -s tools -p test_windows_release.py
+      - name: Test and package the Windows x64 client
         id: package
-        shell: pwsh
-        run: |
-          ./tools/github-release.ps1
-          $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
-          "tag=v$version-build.$env:HS_BG_BUILD" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@v4
+        run: python tools/windows_release.py build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: windows-installer
-          path: target/github/HS-BG-Setup.exe
+          name: windows-x64
+          path: |
+            target/HS-BG-Overlay-Windows-x64.zip
+            target/HS-BG-Setup.exe
+            target/overlay-preview*.jpg
+            target/overlay-preview*.json
           if-no-files-found: error
+          compression-level: 0
+          overwrite: true
           retention-days: 7
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alen-ich/hs-bg'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    concurrency:
+      group: windows-zip-publication
+      queue: max
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: windows-installer
-      - name: Publish the tested installer
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-x64
+          path: target
+      - name: Verify and publish the tested ZIP, installer and screenshots
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" HS-BG-Setup.exe --target "$GITHUB_SHA" --latest=false \
-              --title "HS BG Overlay $TAG" --generate-notes
-          fi
-          digest=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name=="HS-BG-Setup.exe") | .digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-
-  # An older build may finish after a newer one. Re-evaluate all releases
-  # under a single lock, even when GitHub coalesces pending promotions.
-  latest:
-    needs: publish
-    runs-on: ubuntu-latest
-    concurrency: promote-windows-release
-    permissions:
-      contents: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tag=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -rs '
-            add | map(select(.draft == false and .prerelease == false
-              and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+-build[.][0-9]+$"))
-              and any(.assets[]; .name == "HS-BG-Setup.exe" and ((.digest // "") | startswith("sha256:")))))
-            | max_by(.tag_name | split(".") | last | tonumber) | .tag_name // empty')
-          test -n "$tag"
-          gh release edit "$tag" --latest
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}
+          INSTALLER_SHA256: ${{ needs.build.outputs.installer_sha256 }}
+          PREVIEW_SHA256: ${{ needs.build.outputs.previews }}
+        run: python3 tools/windows_release.py publish

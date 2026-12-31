@@ -3,12 +3,18 @@ use super::{
     rules::{Pool, Side, Tribe},
 };
 mod effects;
+#[cfg(test)]
+mod replay;
+mod specials;
 mod start;
 
 // Each trial owns its rows. A cursor points to the next attack, not a
 // particular minion, so deaths to the left must shift it along with the row.
 #[derive(Default)]
 struct Row {
+    last_attacker: Option<u32>,
+    defer_space: bool,
+    defer_forager: bool,
     side: Side,
     pool: std::sync::Arc<Pool>,
     units: Vec<Unit>,
@@ -53,7 +59,12 @@ impl Row {
         if fits {
             self.side.next_id += 1;
             token.id = u32::MAX - self.side.next_id;
-            token.max_hp = token.hp;
+            // Reborn sets current health to one without changing printed maximum.
+            token.max_hp = if token.returned {
+                token.max_hp.max(token.hp)
+            } else {
+                token.hp
+            };
             self.on_summon(&mut token);
             if token.undead {
                 token.atk += self.undead_bonus;
@@ -67,23 +78,32 @@ impl Row {
             }
         }
         let mut shields = 0;
-        let mut team = 0;
+        let mut team = [0, 0];
         let mut colossi = [0; 7];
         let mut count = 0;
+        let filled = fits && self.units.len() == 7;
         for (i, u) in self.units.iter_mut().enumerate() {
+            if filled && u.trigger == Trigger::FullBoardMission && u.amount > 0 {
+                u.amount = 0;
+                team[0] += u.secondary;
+                team[1] += u.mult;
+            }
             if fits && i == index {
                 continue;
             }
             match u.trigger {
                 Trigger::Colossus if !fits => {
-                    colossi[count] = 10 * u.mult;
+                    colossi[count] = u.amount.max(10 * u.mult);
                     count += 1;
                 }
                 Trigger::Abomination if token.undead => {
-                    let bonus = (if fits { 2 } else { 6 }) * u.mult;
+                    let bonus = (if fits { 1 } else { 3 }) * u.amount.max(2 * u.mult);
                     u.buff(bonus, bonus);
                 }
-                Trigger::Crasher if !fits => team += 2 * u.mult,
+                Trigger::Crasher if !fits => {
+                    team[0] += u.amount.max(2 * u.mult);
+                    team[1] += u.secondary.max(2 * u.mult);
+                }
                 Trigger::Deflect if fits && token.mech => {
                     u.buff(2 * u.mult, 0);
                     shields += i64::from(!u.shield);
@@ -93,7 +113,7 @@ impl Row {
             }
         }
         for u in &mut self.units {
-            u.buff(team, team);
+            u.buff(team[0], team[1]);
         }
         self.keywords(shields, rng);
         for bonus in &colossi[..count] {
@@ -117,8 +137,15 @@ impl Row {
         (n > 0).then(|| choices[rng.pick(n)])
     }
 
-    fn shields_lost(&mut self, before: usize) {
+    fn shields_lost(&mut self, before: usize, blocked: i64) {
         let lost = before.saturating_sub(self.shields());
+        if blocked > 0 {
+            for u in &mut self.units {
+                if u.hp > 0 && u.trigger == Trigger::Defender {
+                    u.buff(blocked * u.mult, 0);
+                }
+            }
+        }
         if lost == 0 {
             return;
         }
@@ -130,18 +157,29 @@ impl Row {
             .sum::<i64>()
             * lost as i64;
         for c in self.units.iter_mut().filter(|c| c.hp > 0) {
+            if c.trigger == Trigger::Generator {
+                self.side.spell[0] += lost as i64 * c.amount;
+            }
+            if c.trigger == Trigger::GemSplitter {
+                self.gem_bonus[0] += lost as i64 * c.mult;
+            }
             c.buff(bonus, bonus);
         }
     }
 
+    #[cfg(test)]
     fn deaths(&mut self, rng: &mut Random) {
+        self.resolve_deaths(rng, false);
+    }
+
+    fn resolve_deaths(&mut self, rng: &mut Random, defending: bool) {
         // Remove the whole damage batch before resolving friendly summons.
         let mut dead = [None; 7];
         let mut removed = 0;
         for (i, item) in dead.iter_mut().enumerate().take(self.units.len()) {
             let at = i - removed;
             if self.units[at].hp <= 0 {
-                *item = Some((at, self.units.remove(at)));
+                *item = Some((at, self.units.remove(at), defending && at < self.next));
                 if at < self.next {
                     self.next -= 1;
                 }
@@ -154,35 +192,111 @@ impl Row {
         if dead
             .iter()
             .flatten()
-            .any(|(_, c)| c.trigger == Trigger::Smuggler)
+            .any(|(_, c, _)| c.trigger == Trigger::Smuggler)
         {
             self.gains();
         }
-        for (_, c) in dead.iter().flatten() {
+        // A Deity that reached zero on an earlier, full board waits for space
+        // at the right edge. It doesn't replace the next minion to die.
+        let waiting = self.side.sigil.is_some_and(|s| s.remaining <= 0);
+        for (_, c, _) in dead.iter().flatten() {
             self.on_loss(*c);
         }
         let mut added = 0;
-        for (at, c) in dead.into_iter().flatten() {
-            added += self.rattles(c, at + added, rng);
-            // Reborn is a single return even when Titus repeats a Deathrattle.
+        let mut fallen = self.side.fallen - removed as i64;
+        if self.units.is_empty() {
+            for soul in std::mem::take(&mut self.side.souls) {
+                added += usize::from(self.insert(added, soul, rng));
+            }
+            if added > 0 && !defending {
+                self.next = added;
+            }
+        }
+        for (slot, item) in dead.iter().enumerate() {
+            let Some((at, c, passed)) = *item else {
+                continue;
+            };
+            fallen += 1;
+            // Cleave removes neighbours in the same batch. Warghoul still
+            // resolves their rattles at the slots they occupied before death.
+            if c.trigger == Trigger::Warghoul {
+                let neighbours = [slot.checked_sub(1), Some(slot + 1)].map(|idx| {
+                    idx.and_then(|i| dead.get(i).copied().flatten())
+                        .map(|(_, u, _)| u)
+                });
+                added += self.rattles_with_neighbours(c, at + added, neighbours, rng);
+            } else {
+                added += self.rattles(c, at + added, rng);
+            }
+            added += self.death_secrets(c, at + added, rng);
+            let god_slot = if waiting {
+                self.units.len()
+            } else {
+                at + added
+            };
+            let awakened = self.awaken(god_slot, rng);
+            if !waiting {
+                added += awakened;
+            }
+            if self.side.blood_golem && c.is(Tribe::Quilboar) && c.gem_stats[1] > 0 {
+                let [a, h] = c.gem_stats;
+                added +=
+                    usize::from(self.insert(at + added, Unit::body(a, h, Tribe::Neutral), rng));
+            }
+            let whelp = self.side.whelp > 0
+                && fallen % 4 == 0
+                && self.side.immediate.is_none()
+                && self.units.len() < 7;
+            // The Avenge attack resolves before the dead minion's Reborn.
             if c.reborn {
-                let copy = Unit {
-                    sacrifice: false,
-                    golem: false,
-                    rituals: 0,
-                    assemblers: [0; 2],
-                    frogs: 0,
-                    progress: 0,
-                    deathrattle: c.trigger.handles_deathrattle() || c.trigger == Trigger::Reward,
-                    returned: true,
-                    reborn: false,
-                    hp: 1,
-                    atk: c.base_attack,
-                    shield: c.base_shield,
-                    venom: c.base_venom,
-                    ..c
+                let copy = if c.full_reborn {
+                    let mut copy = self.without_aura(c);
+                    copy.hp = copy.max_hp;
+                    Unit {
+                        returned: true,
+                        reborn: false,
+                        full_reborn: false,
+                        ..copy
+                    }
+                } else {
+                    Unit {
+                        returned: true,
+                        reborn: false,
+                        hp: 1,
+                        ..c.fresh()
+                    }
                 };
-                added += usize::from(self.insert(at + added, copy, rng));
+                if whelp {
+                    self.side.deferred_reborn.push((at + added, copy));
+                } else {
+                    added += usize::from(self.insert(at + added, copy, rng));
+                }
+            }
+            if awakened != 0 {
+                let pos = if waiting {
+                    self.units.len() - 1
+                } else {
+                    god_slot
+                };
+                if self.units[pos].trigger == Trigger::Cthun {
+                    self.distribute(pos, rng);
+                }
+            }
+            if whelp {
+                let n = self.side.whelp;
+                let pos = at + added;
+                if self.insert(pos, Unit::body(n, n, Tribe::Dragon), rng) {
+                    self.side.immediate = Some(self.units[pos].id);
+                    self.side.whelp += 1;
+                    added += 1;
+                }
+            }
+            // If the last attacker itself dies while defending, its replacement
+            // can attack next. Replacing an earlier slot must not rewind the row.
+            if passed
+                && (self.last_attacker != Some(c.id) || self.side.blood_golem && c.gem_stats[1] > 0)
+            {
+                self.next = self.next.max(at + added);
             }
         }
     }
@@ -190,6 +304,51 @@ impl Row {
     // Both death and Macaw use the same effect. Recompute free slots and
     // valid targets on every repeat. Only surviving copies of Titus count.
     fn rattles(&mut self, c: Unit, at: usize, rng: &mut Random) -> usize {
+        self.rattles_with_neighbours(c, at, [None; 2], rng)
+    }
+
+    fn rattles_with_neighbours(
+        &mut self,
+        c: Unit,
+        at: usize,
+        fallen: [Option<Unit>; 2],
+        rng: &mut Random,
+    ) -> usize {
+        if c.trigger == Trigger::Fish {
+            // Replay each inherited rattle through the ordinary Titus path exactly once.
+            let mut added = 0;
+            for j in 0..self.side.fish_rattles.len() {
+                let (fish, source) = self.side.fish_rattles[j];
+                if fish == c.id {
+                    for _ in 0..c.mult {
+                        added += self.rattles(
+                            Unit {
+                                id: c.id,
+                                atk: c.atk,
+                                hp: c.hp,
+                                max_hp: c.max_hp,
+                                inherited: true,
+                                ..source
+                            },
+                            at + added,
+                            rng,
+                        );
+                    }
+                }
+            }
+            if !c.extra_rattle() {
+                return added;
+            }
+            return added
+                + self.rattles(
+                    Unit {
+                        trigger: Trigger::None,
+                        ..c
+                    },
+                    at + added,
+                    rng,
+                );
+        }
         if !c.grants_card
             && !c.extra_rattle()
             && (!c.trigger.handles_deathrattle() || c.trigger == Trigger::Leeroy)
@@ -197,7 +356,8 @@ impl Row {
             return 0;
         }
         let times = 1
-            + i64::from(self.side.tribute)
+            + i64::from(self.side.anomaly == Some(102177))
+            + i64::from(self.side.extra_rattles)
             + self
                 .units
                 .iter()
@@ -207,7 +367,7 @@ impl Row {
         let mut added = 0;
         for _ in 0..times {
             if c.grants_card {
-                self.resource(c.mult, rng);
+                self.gain_cards(c, rng);
             }
             match c.trigger {
                 Trigger::Skull | Trigger::Mummifier => {
@@ -228,9 +388,17 @@ impl Row {
                     }
                 }
                 Trigger::Plague => {
-                    self.undead_bonus += 2 * c.mult;
+                    let gain = c.amount.max(2 * c.mult);
+                    self.undead_bonus += gain;
                     for u in self.units.iter_mut().filter(|c| c.undead) {
-                        u.buff(2 * c.mult, 0);
+                        u.buff(gain, 0);
+                    }
+                }
+                Trigger::Nightmare => {
+                    if let Some(i) = self.choose(rng, |u| u.undead && u.id != c.id) {
+                        let u = &mut self.units[i];
+                        u.nightmares = u.nightmares.saturating_add(c.mult as u8);
+                        u.deathrattle = true;
                     }
                 }
                 Trigger::Warghoul => {
@@ -239,11 +407,19 @@ impl Row {
                     let present = self.units.iter().position(|u| u.id == c.id);
                     let left = present.unwrap_or(at).checked_sub(1);
                     let right = present.map_or(at + added, |i| i + 1);
-                    let candidates = [left, Some(right)].map(|idx| {
-                        let i = idx?;
-                        let other = *self.units.get(i)?;
-                        (other.deathrattle && other.trigger != Trigger::Warghoul)
-                            .then_some((i, other))
+                    let candidates = [0, 1].map(|side| {
+                        let (pos, other) = if let Some(u) = fallen[side] {
+                            (at + added, u)
+                        } else {
+                            let i = [left, Some(right)][side]?;
+                            (i + 1, *self.units.get(i)?)
+                        };
+                        // Two Fish that both copied Warghoul cannot recursively
+                        // trigger one another through the same borrowed rattle.
+                        (other.deathrattle
+                            && other.trigger != Trigger::Warghoul
+                            && !(c.inherited && other.trigger == Trigger::Fish))
+                            .then_some((pos, other))
                     });
                     let both = candidates.iter().all(Option::is_some);
                     let choice = if both && c.mult == 1 {
@@ -256,7 +432,7 @@ impl Row {
                         if let Some((i, ally)) = pair
                             && choice.is_none_or(|v| v == side)
                         {
-                            shift += self.rattles(ally, i + 1 + shift, rng);
+                            shift += self.rattles(ally, i + shift, rng);
                         }
                     }
                     added += shift;
@@ -332,11 +508,48 @@ impl Row {
                     added += self.other_rattle(c, at + added, rng);
                 }
             }
+            let printed = c.trigger.handles_deathrattle() || c.grants_card;
+            // Fish acquires the enchantments before the printed rattle.
+            if printed && !c.inherited {
+                self.after_rattle();
+            }
             if c.extra_rattle() {
                 added += self.attached_rattles(c, at + added, rng);
             }
+            if printed && c.inherited {
+                self.after_rattle();
+            }
+            if c.deathrattle {
+                let effects = i64::from(c.trigger.handles_deathrattle() || c.grants_card)
+                    + i64::from(c.rituals)
+                    + i64::from(c.phylactery)
+                    + i64::from(c.nightmares);
+                for u in &mut self.units {
+                    if u.trigger == Trigger::Saurolisk {
+                        u.buff(u.amount, u.secondary);
+                    }
+                    if u.death_embrace {
+                        u.buff(2 * effects, 2 * effects);
+                    }
+                }
+            }
         }
         added
+    }
+
+    fn after_rattle(&mut self) {
+        let mut team = [0, 0];
+        for u in &self.units {
+            if u.trigger == Trigger::Ghoulacabra {
+                team[0] += u.amount;
+                team[1] += u.secondary;
+            }
+        }
+        if team != [0, 0] {
+            for u in &mut self.units {
+                u.buff(team[0], team[1]);
+            }
+        }
     }
 
     fn rally(&mut self, attacker: usize, rng: &mut Random) -> usize {
@@ -350,10 +563,25 @@ impl Row {
                 .sum();
             self.gems(gems, |_| true, rng);
             if c.grants_card {
-                self.resource(c.mult, rng);
+                self.gain_cards(c, rng);
             }
         }
         match c.trigger {
+            Trigger::Landscaper => {
+                for _ in 0..c.mult {
+                    if let Some(i) = self.units.iter().rposition(|u| u.battlecry) {
+                        self.battlecry_at(i, rng);
+                    }
+                    if let Some(i) = self.units.iter().rposition(|u| u.deathrattle) {
+                        self.rattles(self.units[i], i + 1, rng);
+                    }
+                }
+                return self
+                    .units
+                    .iter()
+                    .position(|u| u.id == c.id)
+                    .unwrap_or(attacker);
+            }
             Trigger::Macaw => {
                 // An unsupported leftmost Deathrattle still occupies its place.
                 let Some((i, &source)) = self
@@ -373,6 +601,12 @@ impl Row {
                 }
             }
             Trigger::Bully => self.gems(4 * c.mult, |u| u.id == c.id, rng),
+            Trigger::Hydralisk => self.units[attacker].buff(c.amount * c.mult, 0),
+            Trigger::Seaglass if c.progress < 2 => {
+                self.units[attacker].progress += 1;
+                self.units[attacker].buff(c.atk * c.mult, c.max_hp * c.mult);
+            }
+            Trigger::GemVolley => self.gems(c.amount, |u| u.id != c.id, rng),
             Trigger::Refiner => {
                 for v in &mut self.gem_bonus {
                     *v += c.mult;
@@ -390,6 +624,7 @@ impl Row {
     }
 
     fn attacked(&mut self, target: usize, rng: &mut Random) {
+        self.defending_secrets(target, rng);
         let d = self.units[target];
         if d.trigger == Trigger::Defense {
             for _ in 0..d.mult {
@@ -404,23 +639,26 @@ impl Row {
 }
 
 impl Unit {
-    fn damage(&mut self, n: i64) {
+    // Return damage prevented by this hit, including non-final shield charges.
+    fn damage(&mut self, n: i64) -> i64 {
         if n <= 0 {
-            return;
+            return 0;
         }
         if self.shield {
-            self.shield = false;
-        } else {
-            self.hp -= n;
+            self.shield = self.extra_shields > 0;
+            self.extra_shields = self.extra_shields.saturating_sub(1);
+            return n;
         }
+        self.hp -= n;
+        0
     }
 }
 
 fn settle(us: &mut Row, them: &mut Row, rng: &mut Random) {
     // Avenge can cause another death batch. Never reprocess the same death.
     for _ in 0..32 {
-        us.deaths(rng);
-        them.deaths(rng);
+        us.resolve_deaths(rng, false);
+        them.resolve_deaths(rng, true);
         us.space(rng);
         them.space(rng);
         for row in [&mut *us, &mut *them] {
@@ -437,7 +675,11 @@ fn settle(us: &mut Row, them: &mut Row, rng: &mut Random) {
                 row.keywords(count, rng);
             }
         }
-        if us.side.shots.is_empty() && them.side.shots.is_empty() {
+        if us.side.shots.is_empty()
+            && them.side.shots.is_empty()
+            && us.side.random_shots.is_empty()
+            && them.side.random_shots.is_empty()
+        {
             break;
         }
         shots(us, them, rng);
@@ -446,40 +688,98 @@ fn settle(us: &mut Row, them: &mut Row, rng: &mut Random) {
 }
 fn shots(from: &mut Row, to: &mut Row, rng: &mut Random) {
     let before = to.shields();
-    for amount in from.side.shots.drain(..) {
+    let mut blocked = 0;
+    for amount in from.side.random_shots.drain(..) {
+        if let Some(i) = to.choose(rng, |u| u.hp > 0) {
+            blocked += to.units[i].damage(amount);
+        }
+    }
+    for (id, attack) in from.side.shots.drain(..) {
+        // Awakening and the minion's own Deathrattle resolve before Avenge.
+        let amount = from
+            .units
+            .iter()
+            .find(|u| u.id == id)
+            .map_or(attack, |u| u.atk);
         if let Some(high) = to.units.iter().map(|u| u.hp).max().filter(|&v| v > 0)
             && let Some(i) = to.choose(rng, |u| u.hp == high)
         {
-            to.units[i].damage(amount);
+            blocked += to.units[i].damage(amount);
         }
     }
-    to.shields_lost(before);
+    to.shields_lost(before, blocked);
 }
 
-fn hit(target: &mut Unit, source: &mut Unit) {
-    if source.atk <= 0 {
-        return;
-    }
-    if target.shield {
-        target.shield = false;
-        return;
-    }
-    target.hp -= source.atk;
-    if source.venom {
+fn hit(target: &mut Unit, source: &mut Unit) -> i64 {
+    let blocked = target.damage(source.atk);
+    if source.atk > 0 && blocked == 0 && source.venom {
         target.hp = 0;
         source.venom = source.poison;
     }
+    blocked
 }
 
 fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
     let t = them.target(rng);
+    strike_at(us, them, attacker, t, rng);
+}
+
+fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut Random) {
+    for u in us.units.iter_mut().chain(&mut them.units) {
+        if u.pending_automata > 0 {
+            let n = i64::from(std::mem::take(&mut u.pending_automata)) * u.mult;
+            u.buff(4 * n, 2 * n);
+        }
+    }
+    let mut immune = false;
+    let mut boost = 0;
+    for u in &mut us.units {
+        match u.trigger {
+            Trigger::Illidari if u.progress < u.mult => {
+                immune = true;
+                u.progress += 1;
+            }
+            Trigger::VoidRay => {
+                let n = 5 * u.mult;
+                u.buff(n, 0);
+                boost += n;
+            }
+            _ => {}
+        }
+    }
+    if boost > 0 {
+        us.units[attacker].buff(boost, 0);
+    }
     let attacker = us.rally(attacker, rng);
     us.units[attacker].stealth = false;
     let actor = us.units[attacker];
     match actor.trigger {
+        Trigger::Collector
+            if !actor.shield && us.units.iter().any(|u| u.id != actor.id && u.mult > 1) =>
+        {
+            us.units[attacker].shield = true;
+            us.keywords(1, rng);
+        }
+        Trigger::Cruiser => {
+            for u in &mut us.units {
+                if u.id != actor.id {
+                    u.buff(actor.amount, 0);
+                }
+            }
+        }
+        Trigger::ProtossColossus => {
+            let before = them.shields();
+            let mut blocked = 0;
+            for j in [t.checked_sub(1), Some(t + 1)].into_iter().flatten() {
+                if let Some(u) = them.units.get_mut(j) {
+                    blocked += u.damage(actor.amount);
+                }
+            }
+            them.shields_lost(before, blocked);
+        }
         Trigger::Straight => {
             let d = &mut them.units[t];
-            d.shield = false;
+            // Build 258741 consumes Divine Shield on the hit, after Rally.
             d.taunt = false;
             d.reborn = false;
             d.venom = false;
@@ -489,6 +789,7 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
         Trigger::Underdog => us.units[attacker].buff(them.units[t].atk * actor.mult, 0),
         Trigger::Ravager | Trigger::Golem => {
             let before = them.shields();
+            let mut blocked = 0;
             if actor.trigger == Trigger::Ravager {
                 let mut neighbors = [
                     t.checked_sub(1),
@@ -498,9 +799,9 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
                     neighbors[rng.pick(2)] = None;
                 }
                 for j in neighbors.into_iter().flatten() {
-                    them.units[j].damage(actor.atk);
+                    blocked += them.units[j].damage(actor.atk);
                 }
-                them.units[t].damage(actor.atk);
+                blocked += them.units[t].damage(actor.atk);
             } else if us.units.len() < 7 {
                 let golem = Unit::body(
                     actor.atk * actor.mult,
@@ -510,13 +811,13 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
                 us.insert(attacker + 1, golem, rng);
                 let a = &mut us.units[attacker + 1];
                 let d = &mut them.units[t];
-                hit(d, a);
+                blocked += hit(d, a);
                 hit(a, d);
                 if d.hp <= 0 && d.trigger == Trigger::Leeroy {
                     a.hp = 0;
                 }
             }
-            them.shields_lost(before);
+            them.shields_lost(before, blocked);
             if them.units[t].hp <= 0 {
                 settle(us, them, rng);
                 return;
@@ -534,10 +835,28 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
     if d.resilient {
         a.atk = (power + 1) / 2;
     }
-    hit(d, a);
+    let mut blocked = hit(d, a);
     a.atk = power;
-    hit(a, d);
+    let reflected = if immune { 0 } else { hit(a, d) };
+    let mut kills = i64::from(d.hp <= 0);
+    if them.side.glory && a.hp <= 0 && d.hp > 0 {
+        d.buff(1, 0);
+    }
     let excess = (-d.hp).max(0);
+    let nerubian = if d.trigger == Trigger::Nerubian && d.hp < initial_hp {
+        d.mult
+    } else {
+        0
+    };
+    let own_nerubian = if a.trigger == Trigger::Nerubian && a.hp < actor.hp {
+        a.mult
+    } else {
+        0
+    };
+    if a.trigger == Trigger::Hungry && a.hp < actor.hp && !us.side.hand.is_empty() {
+        let n = us.side.hand.len();
+        us.side.hand[rng.pick(n)].buff(2 * a.mult, a.mult);
+    }
     if d.trigger == Trigger::Hungry && d.hp < initial_hp && !them.side.hand.is_empty() {
         let n = them.side.hand.len();
         them.side.hand[rng.pick(n)].buff(2 * d.mult, d.mult);
@@ -549,7 +868,8 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
     if a.cleave {
         for j in [t.checked_sub(1), Some(t + 1)].into_iter().flatten() {
             if let Some(other) = them.units.get_mut(j) {
-                hit(other, a);
+                blocked += hit(other, a);
+                kills += i64::from(other.hp <= 0);
                 kill_attacker |= other.hp <= 0 && other.trigger == Trigger::Leeroy;
             }
         }
@@ -563,24 +883,63 @@ fn strike(us: &mut Row, them: &mut Row, attacker: usize, rng: &mut Random) {
             near[rng.pick(2)] = None;
         }
         for j in near.into_iter().flatten() {
-            them.units[j].damage(excess);
+            blocked += them.units[j].damage(excess);
         }
     }
     if kill_attacker {
         a.hp = 0;
     }
-    us.shields_lost(initial[0]);
-    them.shields_lost(initial[1]);
+    if us.side.glory && kills > 0 && a.hp > 0 {
+        a.buff(kills, 0);
+    }
+    if initial_hp - them.units[t].hp >= 3
+        && us.units[attacker].hp > 0
+        && let Some(i) = them
+            .side
+            .secrets
+            .iter()
+            .position(|s| *s == super::Secret::Reckoning)
+    {
+        them.side.secrets.remove(i);
+        us.units[attacker].hp = 0;
+    }
+    for (row, n) in [(&mut *us, own_nerubian), (&mut *them, nerubian)] {
+        if n > 0 {
+            row.undead_bonus += n;
+            for u in &mut row.units {
+                if u.undead && u.hp > 0 {
+                    u.buff(n, 0);
+                }
+            }
+        }
+    }
+    us.shields_lost(initial[0], reflected);
+    them.shields_lost(initial[1], blocked);
+    if actor.trigger == Trigger::Pagle && actor.progress == 0 && them.units[t].hp <= 0 {
+        us.units[attacker].progress = 1;
+        us.resource(actor.mult, rng);
+    }
     settle(us, them, rng);
 }
 
 // Winner index, survivor damage. A missing tier affects damage only.
 fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
+    trial_by(f, rng, |_, _, them, _, rng| Some(them.target(rng)))
+}
+
+fn trial_by(
+    f: &Fight,
+    rng: &mut Random,
+    mut target: impl FnMut(usize, &Row, &Row, usize, &mut Random) -> Option<usize>,
+) -> Option<(usize, Option<i32>)> {
     let mut rows = f.rows.each_ref().map(|v| {
         let mut units = Vec::with_capacity(7);
         units.extend_from_slice(v);
         Row {
             units,
+            defer_space: false,
+            defer_forager: false,
+            last_attacker: None,
             next: 0,
             undead_bonus: 0,
             gem_bonus: [0; 2],
@@ -588,6 +947,7 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
             side: Side::default(),
         }
     });
+    let opening_wings = f.first.is_some_and(|(s, i)| rows[s].units[i].wing);
     for (i, row) in rows.iter_mut().enumerate() {
         for u in &mut row.units {
             if u.trigger == Trigger::ShieldMission && (u.atk >= 6 || u.shield) {
@@ -596,12 +956,13 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
         }
         row.gains();
         row.side = f.sides[i].clone();
-        row.side.automata = row
+        let present = row
             .units
             .iter()
             .filter(|u| u.trigger == Trigger::Automaton)
             .count() as i64;
-        if f.first.is_some() && row.units.len() < 7 {
+        row.side.automata = row.side.automata.max(present);
+        if f.first.is_some() && row.units.len() < 7 && !opening_wings {
             for u in &mut row.units {
                 if matches!(u.trigger, Trigger::Forager | Trigger::Builder) {
                     u.progress = u.mult;
@@ -616,6 +977,7 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
         side
     } else {
         let [us, them] = &mut rows;
+        us.anomaly_start(rng);
         start::prepare(us, them, f.tier[0], rng);
         match rows[0].units.len().cmp(&rows[1].units.len()) {
             std::cmp::Ordering::Greater => 0,
@@ -623,6 +985,68 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
             _ => rng.pick(2),
         }
     };
+    if let Some((first, idx)) = f.first {
+        let actor = rows[first].units[idx];
+        if opening_wings {
+            for row in &mut rows {
+                row.sample_wings_hand(rng);
+            }
+        }
+        let wings = actor.wing;
+        if wings || rows[first].side.launched == Some(actor.id) {
+            let [left, right] = &mut rows;
+            let (us, them) = if first == 0 {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let last = us
+                .units
+                .iter()
+                .rev()
+                .find(|u| u.wing && u.id != actor.id)
+                .map(|u| u.id);
+            us.next = 0;
+            us.defer_space = wings;
+            them.defer_space = wings;
+            for id in [Some(actor.id), last.filter(|_| wings)]
+                .into_iter()
+                .flatten()
+            {
+                let Some(i) = us.units.iter().position(|u| u.id == id) else {
+                    continue;
+                };
+                let swings = 1 + usize::from(wings && us.units[i].wind);
+                for _ in 0..swings {
+                    if them.units.is_empty() {
+                        break;
+                    }
+                    let Some(i) = us.units.iter().position(|u| u.id == id) else {
+                        break;
+                    };
+                    let t = target(first, us, them, i, rng)?;
+                    strike_at(us, them, i, t, rng);
+                }
+            }
+            if wings {
+                us.defer_space = false;
+                them.defer_space = false;
+                us.finish_wings(rng);
+                them.finish_wings(rng);
+            }
+            // The first ordinary attack after Wings is not determined by the
+            // surviving board sizes. Either side can resume after the power.
+            side = if wings {
+                rng.pick(2)
+            } else {
+                match us.units.len().cmp(&them.units.len()) {
+                    std::cmp::Ordering::Greater => first,
+                    std::cmp::Ordering::Less => 1 - first,
+                    _ => rng.pick(2),
+                }
+            };
+        }
+    }
     for _ in 0..256 {
         if rows.iter().any(|r| r.units.is_empty()) {
             let Some(win) = rows.iter().position(|r| !r.units.is_empty()) else {
@@ -638,12 +1062,25 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
             });
             return Some((win, dmg));
         }
+        let immediate = rows.iter_mut().enumerate().find_map(|(s, row)| {
+            let id = row.side.immediate.take()?;
+            row.units.iter().position(|u| u.id == id).map(|i| (s, i))
+        });
+        let active = immediate.map_or(side, |(s, _)| s);
         let [left, right] = &mut rows;
-        let (us, them) = if side == 0 {
+        let (us, them) = if active == 0 {
             (left, right)
         } else {
             (right, left)
         };
+        if let Some((s, i)) = immediate {
+            let t = target(s, us, them, i, rng)?;
+            strike_at(us, them, i, t, rng);
+            if let Some((pos, copy)) = us.side.deferred_reborn.pop() {
+                us.insert(pos.min(us.units.len()), copy, rng);
+            }
+            continue;
+        }
         side ^= 1;
         let Some(i) = us.attacker() else {
             if them.attacker().is_none() {
@@ -654,8 +1091,15 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
         let wind = us.units[i].wind;
         let returned = us.units[i].returned;
         let id = us.units[i].id;
+        us.last_attacker = Some(id);
         us.next = i + 1;
-        strike(us, them, i, rng);
+        let t = target(side ^ 1, us, them, i, rng)?;
+        // Diremuck Forager waits for the Windfury sequence to finish.
+        us.defer_forager = wind;
+        them.defer_forager = wind;
+        strike_at(us, them, i, t, rng);
+        us.defer_forager = false;
+        them.defer_forager = false;
         if wind
             && !them.units.is_empty()
             && let Some(index) = us
@@ -663,7 +1107,11 @@ fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
                 .iter()
                 .position(|u| u.id == id && u.returned == returned)
         {
-            strike(us, them, index, rng);
+            let t = target(side ^ 1, us, them, index, rng)?;
+            strike_at(us, them, index, t, rng);
+        } else if wind {
+            us.space(rng);
+            them.space(rng);
         }
     }
     None
@@ -679,15 +1127,41 @@ pub(super) struct Report {
 
 impl Report {
     pub fn run(f: &Fight, n: u32, seed: u64) -> Option<Self> {
-        let mut rng = Random(seed);
-        let mut r = Self {
+        let mut sim = Simulation::new(f, seed);
+        sim.advance(n)?;
+        Some(sim.report)
+    }
+    pub fn score(&self) -> f64 {
+        (self.outcomes[0] as f64 + self.outcomes[2] as f64 * 0.5) / self.trials as f64
+    }
+}
+
+// One RNG stream per fight, independent of batch boundaries and repaint timing.
+pub(super) struct Simulation<'a> {
+    fight: &'a Fight,
+    rng: Random,
+    report: Report,
+}
+
+impl<'a> Simulation<'a> {
+    pub(super) fn new(f: &'a Fight, seed: u64) -> Self {
+        let report = Report {
             outcomes: [0; 3],
             damage: [Some(0); 2],
             lethal: f.life.map(|hp| hp.map(|_| 0)),
-            trials: n,
+            trials: 0,
         };
+        Self {
+            fight: f,
+            rng: Random(seed),
+            report,
+        }
+    }
+
+    pub(super) fn advance(&mut self, n: u32) -> Option<&Report> {
+        let r = &mut self.report;
         for _ in 0..n {
-            let (win, dmg) = trial(f, &mut rng)?;
+            let (win, dmg) = trial(self.fight, &mut self.rng)?;
             r.outcomes[win] += 1;
             if win == 2 {
                 continue;
@@ -698,13 +1172,11 @@ impl Report {
                 .map(|(total, d)| total + i64::from(d));
             r.lethal[victim] = r.lethal[victim]
                 .zip(dmg)
-                .zip(f.life[victim])
+                .zip(self.fight.life[victim])
                 .map(|((total, d), hp)| total + u32::from(d >= hp));
         }
+        r.trials += n;
         Some(r)
-    }
-    pub fn score(&self) -> f64 {
-        (self.outcomes[0] as f64 + self.outcomes[2] as f64 * 0.5) / self.trials as f64
     }
 }
 
@@ -760,6 +1232,478 @@ mod tests {
             ..Default::default()
         };
         super::super::unit(&card, None, &mut false, &mut true).unwrap()
+    }
+
+    #[test]
+    fn full_board_mission_includes_the_last_summon_and_cannot_repeat() {
+        let mut r = row((1..=6).map(|id| unit(id, 1, 1)).collect());
+        r.units[0] = Unit {
+            amount: 1,
+            secondary: 2,
+            ..effect(1, "BG37_400", false)
+        };
+        r.insert(6, unit(7, 1, 1), &mut Random(1));
+        assert_eq!((r.units[6].atk, r.units[6].hp), (3, 2));
+        r.units.pop();
+        r.insert(6, unit(8, 1, 1), &mut Random(1));
+        assert_eq!((r.units[6].atk, r.units[6].hp), (1, 1));
+    }
+
+    #[test]
+    fn landscaper_uses_rightmost_rattle_without_dying() {
+        let mut r = row(vec![
+            effect(1, "BG34_Giant_041", false),
+            effect(2, "BG28_300", true),
+            effect(3, "BG37_051", true),
+        ]);
+        assert_eq!(r.rally(0, &mut Random(1)), 0);
+        assert_eq!(r.units.len(), 5);
+        assert_eq!(r.units[3].atk, 5);
+        assert!(r.units[4].is(Tribe::Aberration));
+    }
+
+    #[test]
+    fn seaglass_scales_maximum_health_only_twice() {
+        let mut r = row(vec![effect(1, "BG34_Giant_110", false)]);
+        r.units[0].hp -= 2;
+        for _ in 0..3 {
+            r.rally(0, &mut Random(1));
+        }
+        assert_eq!((r.units[0].atk, r.units[0].hp), (16, 18));
+    }
+
+    #[test]
+    fn undead_mission_buffs_survivors_and_future_summons_once() {
+        let mut r = row(vec![
+            Unit {
+                amount: 1,
+                secondary: 10,
+                ..effect(1, "BG37_042", false)
+            },
+            Unit::body(3, 2, Tribe::Undead),
+        ]);
+        r.on_loss(unit(3, 1, 0));
+        r.on_loss(unit(4, 1, 0));
+        r.insert(2, Unit::body(2, 1, Tribe::Undead), &mut Random(1));
+        assert_eq!((r.units[1].atk, r.units[2].atk), (13, 12));
+    }
+
+    #[test]
+    fn eternal_knights_share_death_count_across_summons() {
+        let mut r = Row::default();
+        let mut rng = Random(1);
+        r.side.knights = 8;
+        r.undead_bonus = 12;
+        r.rattles(effect(1, "BG25_009_G", true), 0, &mut rng);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (48, 18));
+        r.units[0].hp = 0;
+        r.deaths(&mut rng);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (52, 20));
+    }
+
+    #[test]
+    fn frostwolf_copies_highest_attack_only_once_when_space_opens() {
+        let mut r = row(vec![unit(1, 9, 1), unit(2, 2, 18)]);
+        r.side.frostwolf = true;
+        let mut rng = Random(1);
+        r.space(&mut rng);
+        r.space(&mut rng);
+        assert_eq!(r.units.len(), 3);
+        assert_eq!((r.units[1].atk, r.units[1].hp), (9, 1));
+        assert_ne!(r.units[1].id, 1);
+    }
+
+    #[test]
+    fn glory_counts_kills_on_attack_and_defense_after_damage() {
+        let mut us = row(vec![unit(1, 3, 8)]);
+        us.side.glory = true;
+        let mut them = row(vec![unit(2, 2, 3), unit(3, 1, 4)]);
+        strike_at(&mut us, &mut them, 0, 0, &mut Random(1));
+        assert_eq!(us.units[0].atk, 4);
+        strike_at(&mut them, &mut us, 0, 0, &mut Random(1));
+        assert_eq!((us.units[0].atk, us.units[0].hp), (5, 5));
+    }
+
+    #[test]
+    fn shield_charges_prevent_damage_but_only_last_triggers_hammer() {
+        let mut r = row(vec![
+            Unit {
+                shield: true,
+                extra_shields: 2,
+                ..effect(1, "BG37_176", false)
+            },
+            effect(2, "BG37_019", false),
+        ]);
+        for (damage, attack, hp, shield) in [
+            (7, 11, 5, true),
+            (9, 20, 5, true),
+            (3, 24, 6, false),
+            (2, 24, 4, false),
+        ] {
+            let before = r.shields();
+            let blocked = r.units[0].damage(damage);
+            r.shields_lost(before, blocked);
+            let u = r.units[0];
+            assert_eq!((u.atk, u.hp, u.shield), (attack, hp, shield));
+        }
+    }
+
+    #[test]
+    fn collector_hits_both_neighbors_and_counts_each_shield() {
+        let mut us = row(vec![
+            effect(1, "BG34_Giant_680", false),
+            Unit {
+                mult: 2,
+                ..unit(2, 1, 2)
+            },
+        ]);
+        let mut foes = row(vec![
+            Unit {
+                shield: true,
+                ..effect(3, "BG37_176", false)
+            },
+            unit(4, 2, 4),
+            Unit {
+                shield: true,
+                ..unit(5, 1, 4)
+            },
+        ]);
+        strike_at(&mut us, &mut foes, 0, 1, &mut Random(3));
+        assert_eq!(us.units[0].hp, 5);
+        assert_eq!(foes.units.len(), 2);
+        assert_eq!(foes.units[0].atk, 12);
+        assert!(foes.units.iter().all(|u| !u.shield));
+    }
+
+    #[test]
+    fn fish_remembers_a_rattle_after_the_skeletons_die() {
+        let mut r = row(vec![
+            Unit {
+                hp: 0,
+                ..effect(1, "BG28_300", true)
+            },
+            effect(2, "TB_BaconShop_HP_105t", false),
+        ]);
+        r.deaths(&mut Random(1));
+        assert!(r.units[2].deathrattle);
+        for u in &mut r.units {
+            u.hp = 0;
+        }
+        r.deaths(&mut Random(2));
+        assert_eq!(r.units.len(), 2);
+        assert!(r.units.iter().all(|u| u.undead));
+    }
+
+    #[test]
+    fn full_reborn_preserves_stats_and_consumes_reborn() {
+        let mut r = row(vec![Unit {
+            hp: -8,
+            max_hp: 217,
+            atk: 177,
+            reborn: true,
+            full_reborn: true,
+            taunt: true,
+            ..unit(1, 3, 2)
+        }]);
+        r.deaths(&mut Random(1));
+        let u = r.units[0];
+        assert_eq!((u.atk, u.hp, u.taunt, u.reborn), (177, 217, true, false));
+        r.units[0].hp = 0;
+        r.deaths(&mut Random(2));
+        assert!(r.units.is_empty());
+    }
+
+    #[test]
+    fn wings_finish_defending_hand_and_delayed_power_after_both_attacks() {
+        let mut f = fight(
+            vec![
+                Unit {
+                    wing: true,
+                    ..unit(1, 2, 2)
+                },
+                Unit {
+                    wing: true,
+                    ..unit(2, 2, 2)
+                },
+            ],
+            vec![effect(3, "BG26_354", false)],
+        );
+        f.first = Some((0, 0));
+        f.sides[1].hand.push(unit(4, 10, 20));
+        f.sides[1].tentacle = 3;
+        let mut frames = vec![];
+        trial_by(&f, &mut Random(1), |_, _, them, _, _| {
+            frames.push((them.units.len(), them.units[0].atk));
+            Some(0)
+        })
+        .unwrap();
+        assert_eq!(frames, [(1, 4), (1, 4)]);
+        let mut r = row(f.rows[1].clone());
+        r.side = f.sides[1].clone();
+        r.finish_wings(&mut Random(1));
+        assert_eq!((r.units[0].atk, r.units[0].hp, r.units[1].atk), (14, 25, 3));
+        r.space(&mut Random(1));
+        assert_eq!(r.units.len(), 2);
+    }
+
+    #[test]
+    fn phylactery_buffs_summoned_skeletons_using_pre_damage_health() {
+        let mut skull = effect(1, "BG28_300", true);
+        skull.phylactery = true;
+        skull.hp = -20;
+        let mut r = row(vec![skull]);
+        r.deaths(&mut Random(1));
+        assert_eq!(r.units.len(), 2);
+        assert!(r.units.iter().all(|u| (u.atk, u.hp) == (5, 6)));
+    }
+
+    #[test]
+    fn wings_use_both_attacks_before_choral_and_the_normal_turn() {
+        let mut f = fight(
+            vec![unit(1, 1, 2), effect(2, "BG26_354", false), unit(3, 1, 2)],
+            vec![unit(4, 3, 200)],
+        );
+        f.rows[0][0].wing = true;
+        f.rows[0][2].wing = true;
+        f.first = Some((0, 0));
+        f.sides[0].hand.push(unit(5, 100, 10));
+        let mut attacks = vec![];
+        trial_by(&f, &mut Random(1), |_, us, _, i, _| {
+            attacks.push((us.units[i].id, us.units[i].atk));
+            Some(0)
+        })
+        .unwrap();
+        assert_eq!(&attacks[..2], &[(1, 1), (3, 1)]);
+        assert!(attacks.contains(&(2, 104)));
+    }
+
+    #[test]
+    fn fourth_death_summons_an_immediate_whelp_before_reborn() {
+        let mut r = row(vec![Unit {
+            reborn: true,
+            ..unit(1, 2, 0)
+        }]);
+        r.side.whelp = 7;
+        r.side.fallen = 3;
+        r.deaths(&mut Random(3));
+        assert_eq!(r.side.immediate, Some(r.units[0].id));
+        assert_eq!((r.units[0].atk, r.units[0].hp), (7, 7));
+        assert_eq!(r.side.deferred_reborn.len(), 1);
+        assert_eq!(r.side.whelp, 8);
+    }
+
+    #[test]
+    fn enhanced_cobra_activates_gems_on_allies_and_leaves_pack_for_later() {
+        use crate::battle::Secret;
+        let mut r = row((1..=5).map(|i| unit(i, 1, 1)).collect());
+        r.units.push(effect(6, "BG37_034", false));
+        r.side.secrets = vec![
+            Secret::parse("TB_Bacon_Secrets_01b").unwrap(),
+            Secret::parse("TB_Bacon_Secrets_15b").unwrap(),
+        ];
+        r.defending_secrets(5, &mut Random(8));
+        assert_eq!(r.side.secrets, [Secret::Image]);
+        assert!(r.units[6].reborn && r.units[6].poison);
+        assert_eq!((r.units[6].atk, r.units[6].hp), (4, 5));
+        assert_eq!(r.units[5].atk, 4);
+    }
+
+    #[test]
+    fn roots_and_bird_apply_once_to_new_beasts() {
+        let mut r = row(vec![]);
+        r.side.beasts = [1, 0];
+        r.side.roots = true;
+        r.insert(0, Unit::body(2, 3, Tribe::Beast), &mut Random(5));
+        assert_eq!((r.units[0].atk, r.units[0].hp), (4, 5));
+        assert!(r.units[0].taunt);
+    }
+
+    #[test]
+    fn automaton_history_only_buffs_new_bodies_and_existing_allies_once() {
+        let mut r = row(vec![effect(1, "BG_TTN_401_G", false)]);
+        r.side.automata = 6;
+        let mut rng = Random(2);
+        r.rattles(effect(2, "BG32_172", true), 1, &mut rng);
+        assert_eq!(r.side.automata, 7);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (12, 9));
+        assert_eq!((r.units[1].atk, r.units[1].hp), (27, 16));
+    }
+
+    #[test]
+    fn secrets_wait_for_space_and_are_consumed_once() {
+        use crate::battle::Secret;
+        let mut r = row((1..=7).map(|id| unit(id, 2, 2)).collect());
+        let mut rng = Random(3);
+        r.side.secrets = vec![Secret::Venomstrike, Secret::Matrix];
+        r.attacked(0, &mut rng);
+        assert!(r.units[0].shield);
+        assert_eq!(r.side.secrets, [Secret::Venomstrike]);
+        r.units.pop();
+        r.attacked(0, &mut rng);
+        assert!(r.units[6].poison && r.side.secrets.is_empty());
+        r.units.truncate(1);
+        r.side.secrets = vec![Secret::Pack, Secret::Redemption];
+        r.attacked(0, &mut rng);
+        assert_eq!((r.units[1].atk, r.units[1].hp), (3, 3));
+        r.units[0].hp = 0;
+        r.deaths(&mut rng);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (2, 1));
+        assert!(r.side.secrets.is_empty());
+    }
+
+    #[test]
+    fn deathrattles_spend_cards_and_obey_summon_limits() {
+        let mut r = Row::default();
+        let mut rng = Random(5);
+        r.side.hand_size = 3;
+        r.side.anomaly = Some(102177);
+        assert_eq!(r.rattles(effect(1, "BG37_515", true), 0, &mut rng), 1);
+        assert_eq!(r.side.hand_size, 1);
+        assert_eq!(
+            r.rattles(effect(2, "BG34_Giant_590_G", true), 1, &mut rng),
+            4
+        );
+        assert!(r.units[1..].iter().all(|u| u.undead));
+        r.rattles(effect(3, "BG34_Giant_590_G", true), 5, &mut rng);
+        assert_eq!(r.units.len(), 7);
+        let stats = (r.units[0].atk, r.units[0].hp);
+        r.rattles(effect(4, "BG28_306", true), 0, &mut rng);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (stats.0 + 2, stats.1 + 2));
+    }
+
+    #[test]
+    fn deferred_deity_appears_on_the_right_after_space_opens() {
+        let mut r = row((1..=7).map(|id| unit(id, 1, 1)).collect());
+        r.side.sigil = Some(crate::battle::Sigil {
+            id: 132532,
+            remaining: 0,
+            stats: [49, 35],
+        });
+        r.units[0].hp = 0;
+        r.deaths(&mut Random(4));
+        assert_eq!(r.units[0].id, 2);
+        assert!(r.units[6].deity);
+        assert!(r.side.sigil.is_none());
+    }
+
+    #[test]
+    fn tavish_fires_one_eligible_minion_when_a_slot_opens() {
+        let mut r = row((1..=7).map(|id| unit(id, 1, 1)).collect());
+        r.pool = std::sync::Arc::new(Pool {
+            units: vec![
+                unit(44, 6, 3),
+                Unit {
+                    tier: Some(4),
+                    ..unit(45, 20, 20)
+                },
+            ],
+            banned: vec![],
+        });
+        r.side.tier = Some(3);
+        r.side.loaded_cannon = true;
+        let mut rng = Random(7);
+        r.space(&mut rng);
+        assert!(r.side.loaded_cannon);
+        r.units.remove(0);
+        r.space(&mut rng);
+        assert_eq!(r.units[6].atk, 6);
+        assert_eq!(r.side.immediate.take(), Some(r.units[6].id));
+        r.units.pop();
+        r.space(&mut rng);
+        assert_eq!(r.units.len(), 6);
+    }
+
+    #[test]
+    fn windfury_defers_forager_until_both_hits() {
+        let mut f = fight(
+            vec![Unit {
+                wind: true,
+                ..unit(1, 3, 100)
+            }],
+            // The first enemy survives its own attack, then dies to swing one.
+            vec![
+                unit(2, 1, 5),
+                unit(5, 1, 5),
+                unit(6, 1, 5),
+                unit(7, 1, 5),
+                unit(8, 1, 5),
+                unit(9, 1, 5),
+                effect(3, "BG27_556", false),
+            ],
+        );
+        f.sides[1].hand = vec![Unit {
+            tribe: Tribe::Murloc,
+            ..unit(4, 1, 2)
+        }];
+        f.sides[1].hand_size = 1;
+        let mut rows = vec![];
+        trial_by(&f, &mut Random(17), |s, us, them, _, _| {
+            rows.push((s, us.units.len(), them.units.len()));
+            Some(0)
+        });
+        assert_eq!(rows[..3], [(1, 7, 1), (0, 1, 7), (0, 1, 6)]);
+        assert_eq!(rows[3], (1, 7, 1));
+    }
+
+    #[test]
+    fn goldrinn_casts_improve_monkey_and_reborn_uses_live_attack() {
+        let mut r = row(vec![Unit {
+            amount: 90,
+            ..effect(1, "BG37_330", true)
+        }]);
+        r.rattles(
+            Unit {
+                amount: 2,
+                ..effect(2, "BG34_Giant_362", true)
+            },
+            0,
+            &mut Random(2),
+        );
+        assert_eq!(r.units[0].amount, 94);
+        for (key, atk) in [("BG37_014", 9), ("BG37_014_G", 18)] {
+            let mut r = row(vec![Unit {
+                reborn: true,
+                hp: 0,
+                ..effect(1, key, true)
+            }]);
+            r.deaths(&mut Random(1));
+            assert_eq!((r.units[0].atk, r.units[0].hp), (atk, 1));
+        }
+    }
+
+    #[test]
+    fn sigils_count_aberrations_and_return_the_first_fallen_at_max_health() {
+        let mut r = row(vec![
+            unit(1, 1, 0),
+            Unit {
+                hp: 0,
+                ..Unit::body(6, 7, Tribe::Aberration)
+            },
+        ]);
+        r.side.sigil = Some(crate::battle::Sigil {
+            id: 132532,
+            remaining: 1,
+            stats: [2, 4],
+        });
+        r.deity(3, 2);
+        let mut rng = Random(1);
+        r.deaths(&mut rng);
+        assert_eq!(r.units.len(), 1);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (5, 6));
+        assert!(r.units[0].deity);
+        r.units[0].hp = 0;
+        r.deaths(&mut rng);
+        assert_eq!(r.units.len(), 1);
+        assert_eq!((r.units[0].atk, r.units[0].hp), (6, 7));
+    }
+
+    #[test]
+    fn anomaly_twin_copies_highest_health_only_in_practice() {
+        let mut f = fight(vec![unit(1, 2, 2)], vec![unit(2, 2, 2)]);
+        f.sides[0].anomaly = Some(106498);
+        assert_eq!(trial(&f, &mut Random(2)).unwrap().0, 0);
+        f.first = Some((0, 0));
+        assert_eq!(trial(&f, &mut Random(2)).unwrap().0, 2);
     }
 
     #[test]
@@ -1083,7 +2027,7 @@ mod tests {
             gem_bonus: [0; 2],
             ..Default::default()
         };
-        row.shields_lost(1);
+        row.shields_lost(1, 0);
         assert_eq!((row.units[0].hp, row.units[1].hp), (5, 0));
     }
 
@@ -1141,7 +2085,7 @@ mod tests {
             id: i,
             atk: 88,
             hp: 0,
-            rituals: 1,
+            rituals: 2,
             ..Unit::body(i.into(), 3, Tribe::Mech)
         };
         let mut r = row(vec![mech(1), mech(2), effect(3, "BGS_012", true)]);
@@ -1161,7 +2105,7 @@ mod tests {
             ..unit(1, 3, 0)
         };
         let input = crate::battle::Inputs {
-            attached: vec![(1, "BG37_900e".into())],
+            attached: vec![(1, "BG37_900e".into()); 2],
             spells: vec!["BG28_843".into()],
             ..Default::default()
         };
@@ -1292,6 +2236,54 @@ mod tests {
         assert_eq!(r.units.len(), 6);
         assert_eq!(r.gem_bonus, [1, 1]);
         assert!(r.units.iter().any(|u| u.is(Tribe::Beast)));
+    }
+
+    #[test]
+    fn golden_forager_compares_scout_with_remaining_choral_stats_once() {
+        for (known, hidden) in [(20, 90), (90, 20)] {
+            let mut r = row(vec![effect(1, "BG27_556_G", false)]);
+            r.side.hidden_hand = true;
+            r.side.hand_size = 2;
+            r.side.hand.push(Unit::body(known, 10, Tribe::Murloc));
+            r.side.hand_total = Some([hidden, 40]);
+            r.space(&mut Random(7));
+            // The second summon goes immediately to the right of Forager.
+            assert_eq!((r.units[2].atk, r.units[1].atk), (90, 20));
+            assert_eq!(r.units[2].hp + r.units[1].hp, 50);
+            assert_eq!(r.side.hand_size, 0);
+            assert_eq!(r.side.hand_total, Some([0, 0]));
+        }
+    }
+
+    #[test]
+    fn hidden_forager_pulls_descend_and_conserve_the_aggregate() {
+        for seed in 1..=100 {
+            let mut r = row(vec![effect(1, "BG27_556_G", false)]);
+            r.side.hidden_hand = true;
+            r.side.hand_size = 5;
+            r.side.hand_total = Some([503, 491]);
+            r.side.shared_hand_buff = seed % 2 == 0;
+            r.space(&mut Random(seed));
+            assert_eq!(r.units.len(), 3);
+            assert!(r.units[2].atk >= r.units[1].atk);
+            let [a, h] = r.side.hand_total.unwrap();
+            assert!(a >= 0 && h >= 0);
+            assert_eq!(a + r.units[1].atk + r.units[2].atk, 503);
+            assert_eq!(h + r.units[1].hp + r.units[2].hp, 491);
+        }
+    }
+
+    #[test]
+    fn exhausted_choral_budget_cannot_spawn_another_hidden_murloc() {
+        let mut r = row(vec![effect(1, "BG27_556_G", false)]);
+        r.side.hidden_hand = true;
+        r.side.hand_size = 3;
+        r.side.hand_total = Some([1, 1]);
+        r.space(&mut Random(1));
+        r.space(&mut Random(2));
+        assert_eq!(r.units.len(), 2);
+        assert_eq!(r.side.hand_size, 2);
+        assert_eq!(r.side.hand_total, Some([0, 0]));
     }
 
     #[test]

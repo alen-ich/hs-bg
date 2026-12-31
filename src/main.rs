@@ -52,6 +52,8 @@ mod strength;
 #[cfg(windows)]
 mod tavern;
 #[cfg(windows)]
+mod tavern_compass;
+#[cfg(windows)]
 mod timewarp;
 #[cfg(windows)]
 mod tribes;

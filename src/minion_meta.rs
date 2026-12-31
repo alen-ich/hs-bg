@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -14,6 +15,7 @@ use crate::{
     stats_http::{
         CLOCK_TOLERANCE, Failure, LivePatch, Refresh, agent, get_json, refresh_for_patch,
     },
+    tavern_compass::Report,
 };
 
 const SOURCE: &str = "hsreplay_battlegrounds_minion_stats";
@@ -25,13 +27,39 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const MIN_SAMPLE: u32 = 100;
 
 #[derive(Clone, Copy)]
+enum Source {
+    Manacost,
+    Stale,
+    Compass,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct MinionSignal {
+    source: Source,
     pub(crate) impact: f64,
     pub(crate) games: u32,
     comparison_games: u32,
 }
 
 impl MinionSignal {
+    pub(crate) fn community(impact: f64, games: u32, comparison_games: u32) -> Self {
+        Self {
+            impact,
+            games,
+            comparison_games,
+            source: Source::Compass,
+        }
+    }
+
+    pub(crate) fn label(self) -> String {
+        let source = match self.source {
+            Source::Compass => "TavernCompass Δ",
+            Source::Stale => tr!("Manacost (устар.)", "Manacost (stale)"),
+            Source::Manacost => tr!("Влияние", "Impact"),
+        };
+        format!("{source} {:+.2} · n={}", self.impact, self.games)
+    }
+
     pub(crate) fn weight(self) -> f64 {
         let sample = f64::from(self.games.min(self.comparison_games));
         // Aggregate impact is an observational signal. Keep it weaker than a triple.
@@ -40,14 +68,33 @@ impl MinionSignal {
 }
 
 pub(crate) struct MinionMeta {
+    pub(crate) stale: bool,
+    backup: Option<Arc<Report>>,
     pub(crate) as_of: OffsetDateTime,
     pub(crate) patch: LivePatch,
     by_card: HashMap<String, (u8, MinionSignal)>,
 }
 
 impl MinionMeta {
+    pub(crate) fn source_label(&self) -> String {
+        if let Some(report) = &self.backup {
+            format!(
+                "TavernCompass · {}  /  Manacost · {}",
+                report.through,
+                self.as_of.date()
+            )
+        } else {
+            format!("Manacost · {}", self.as_of)
+        }
+    }
+
     pub(crate) fn signal(&self, card: &RecruitCard) -> Option<MinionSignal> {
-        let (tier, signal) = self.by_card.get(card.card_id.as_deref()?)?;
+        let id = card.card_id.as_deref()?;
+        let (tier, signal) = self
+            .backup
+            .as_ref()
+            .and_then(|r| r.minions.get(id))
+            .or_else(|| self.by_card.get(id))?;
         card.tavern_tier
             .is_none_or(|actual| actual == *tier)
             .then_some(*signal)
@@ -70,6 +117,14 @@ pub(crate) struct MinionMetaFeed {
 }
 
 impl MinionMetaFeed {
+    pub(crate) fn set_backup(&mut self, report: Option<&Arc<Report>>) {
+        if let FeedState::Ready(meta) = &mut self.state {
+            meta.backup = report
+                .filter(|r| meta.stale && r.patch == meta.patch)
+                .cloned();
+        }
+    }
+
     pub(crate) fn poll(&mut self) {
         if let Some(pending) = &self.pending {
             match pending.try_recv() {
@@ -148,6 +203,8 @@ struct Envelope<T> {
 
 #[derive(Deserialize)]
 struct ResponseMeta {
+    #[serde(default)]
+    stale: bool,
     source_id: String,
     count: usize,
     fetched_at: String,
@@ -161,6 +218,8 @@ impl<T> Envelope<T> {
 
 #[derive(Deserialize)]
 struct Slice {
+    #[serde(default)]
+    stale: bool,
     mmr_percentile: String,
     time_range: String,
     list_as_of: Option<String>,
@@ -235,6 +294,7 @@ fn verified_meta(
         return Err("Minion statistics and current-patch snapshot do not match".into());
     }
 
+    let stale = slice.stale || stats.meta.stale;
     let mut seen = HashSet::new();
     let mut by_card = HashMap::new();
     for row in stats.data {
@@ -261,6 +321,11 @@ fn verified_meta(
                 (
                     tier,
                     MinionSignal {
+                        source: if stale {
+                            Source::Stale
+                        } else {
+                            Source::Manacost
+                        },
                         impact,
                         games,
                         comparison_games,
@@ -273,6 +338,8 @@ fn verified_meta(
         return Err("Manacost snapshot has no usable minion samples".into());
     }
     Ok(FeedState::Ready(MinionMeta {
+        stale,
+        backup: None,
         as_of,
         patch: patch.clone(),
         by_card,
@@ -295,6 +362,7 @@ mod tests {
 
     fn slice() -> Slice {
         Slice {
+            stale: false,
             mmr_percentile: MMR.into(),
             time_range: PERIOD.into(),
             list_as_of: Some("2026-12-27T14:00:00Z".into()),
@@ -354,6 +422,38 @@ mod tests {
             data: Err("offline".into()),
         });
         assert!(feed.current().is_none());
+    }
+
+    #[test]
+    fn only_stale_minions_with_matching_report_and_tier_switch() {
+        let now = timestamp("2026-12-28T00:00:00Z");
+        let patch = patch("2026-12-10T20:00:00Z");
+        let backup = Arc::new(Report {
+            patch: patch.clone(),
+            through: now.date(),
+            heroes: Default::default(),
+            timewarp: Default::default(),
+            minions: HashMap::from([("BASE".into(), (2, MinionSignal::community(0.15, 135, 250)))]),
+        });
+        let mut feed = MinionMetaFeed::default();
+        for stale in [true, false] {
+            let mut primary = slice();
+            primary.stale = stale;
+            feed.state = verified_meta(&primary, &patch, stats(), now).unwrap();
+            feed.set_backup(Some(&backup));
+            let meta = feed.current().unwrap();
+            let card = |id: &str, tier| RecruitCard {
+                card_id: Some(id.into()),
+                tavern_tier: Some(tier),
+                ..Default::default()
+            };
+            assert_eq!(
+                meta.signal(&card("BASE", 2)).unwrap().games,
+                if stale { 135 } else { 3000 }
+            );
+            assert_eq!(meta.signal(&card("META", 2)).unwrap().games, 3000);
+            assert!(meta.signal(&card("BASE", 3)).is_none());
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryp
 const REPO: &str = "alen-ich/hs-bg";
 const ASSET: &str = "HS-BG-Setup.exe";
 const MAX: u64 = 96 * 1024 * 1024;
-const BUILD: Option<&str> = option_env!("HS_BG_BUILD");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Deserialize)]
 struct Release {
@@ -39,26 +39,28 @@ struct Package {
     sha256: String,
 }
 
-fn build_number(tag: &str) -> Option<u64> {
-    let (version, build) = tag.strip_prefix('v')?.split_once("-build.")?;
-    let mut parts = version.split('.');
-    for _ in 0..3 {
-        parts.next()?.parse::<u32>().ok()?;
-    }
-    if parts.next().is_some()
-        || !tag
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
-    {
+fn version(number: &str) -> Option<[u32; 3]> {
+    if !number.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
         return None;
     }
-    build.parse().ok()
+    let mut parts = number.split('.');
+    let mut result = [0; 3];
+    for part in &mut result {
+        *part = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(result)
 }
 
-fn select(release: Release, current: u64) -> Result<Option<Package>, Failure> {
+fn select(release: Release, current: &str) -> Result<Option<Package>, Failure> {
     let tag = release.tag_name;
-    let number = build_number(&tag).ok_or("Unexpected release tag")?;
-    if release.draft || release.prerelease || number <= current {
+    if release.draft || release.prerelease {
+        return Ok(None);
+    }
+    let number = tag
+        .strip_prefix('v')
+        .and_then(version)
+        .ok_or("Unexpected release tag")?;
+    if number <= version(current).ok_or("Invalid client version")? {
         return Ok(None);
     }
     let mut assets = release.assets.into_iter().filter(|a| a.name == ASSET);
@@ -91,7 +93,7 @@ fn check() -> Result<State, Failure> {
         .with_config()
         .limit(1024 * 1024)
         .read_json()?;
-    Ok(match select(release, BUILD.unwrap_or("0").parse()?)? {
+    Ok(match select(release, VERSION)? {
         Some(pkg) => State::Available(pkg),
         None => State::Current,
     })
@@ -235,9 +237,7 @@ impl Updates {
         ui.horizontal_wrapped(|ui| {
             if settings {
                 ui.strong(tr!("Обновления", "Updates"));
-                if let Some(build) = BUILD {
-                    ui.label(tf!("Сборка {build}", "Build {build}"));
-                }
+                ui.label(format!("v{VERSION}"));
             }
             match &self.state {
                 State::Checking => {
@@ -311,7 +311,7 @@ mod tests {
     fn release() -> Release {
         serde_json::from_str(
             r#"{
-            "tag_name":"v0.4.0-build.20","draft":false,"prerelease":false,
+            "tag_name":"v0.4.10","draft":false,"prerelease":false,
             "assets":[{"name":"HS-BG-Setup.exe","size":6,
             "digest":"sha256:d20ddd75a42c4db549cd1fa807dd9fbaaa30d2c02391587a2ea6d27d2950795d"}]
         }"#,
@@ -320,41 +320,46 @@ mod tests {
     }
 
     #[test]
-    fn same_version_new_build_only() {
-        assert!(select(release(), 19).unwrap().is_some());
-        for build in [20, 21] {
-            assert!(select(release(), build).unwrap().is_none());
+    fn only_newer_stable_versions() {
+        assert!(select(release(), "0.4.9").unwrap().is_some());
+        for current in ["0.4.10", "0.4.11", "0.5.0", "1.0.0"] {
+            assert!(select(release(), current).unwrap().is_none());
         }
         let mut draft = release();
         draft.draft = true;
-        assert!(select(draft, 0).unwrap().is_none());
+        assert!(select(draft, "0.4.9").unwrap().is_none());
         let mut preview = release();
         preview.prerelease = true;
-        assert!(select(preview, 0).unwrap().is_none());
+        assert!(select(preview, "0.4.9").unwrap().is_none());
     }
 
     #[test]
     fn reject_bad_release_paths_and_assets() {
         for tag in [
-            "v0.4-build.2",
-            "v0.4.0-build.2/../x",
-            "v0.4.0-build.+3",
-            "v0.4.0-build.3?",
-            "v0.4.0-build.18446744073709551616",
+            "0.4.10",
+            "v0.4",
+            "v0.4.10/../x",
+            "v0.4.+10",
+            "v0.4.10?",
+            "v0.4.10.1",
+            "v0.4.4294967296",
+            "v0.4.0-build.20",
         ] {
-            assert!(build_number(tag).is_none());
+            let mut r = release();
+            r.tag_name = tag.into();
+            assert!(select(r, "0.4.9").is_err());
         }
         for bad in [0, MAX + 1] {
             let mut r = release();
             r.assets[0].size = bad;
-            assert!(select(r, 0).is_err());
+            assert!(select(r, "0.4.9").is_err());
         }
         let mut r = release();
         r.assets.extend(release().assets);
-        assert!(select(r, 0).is_err());
+        assert!(select(r, "0.4.9").is_err());
         let mut r = release();
         r.assets[0].name = "other.exe".into();
-        assert!(select(r, 0).is_err());
+        assert!(select(r, "0.4.9").is_err());
         for digest in [
             None,
             Some("sha256:bad".into()),
@@ -362,13 +367,13 @@ mod tests {
         ] {
             let mut r = release();
             r.assets[0].digest = digest;
-            assert!(select(r, 0).is_err());
+            assert!(select(r, "0.4.9").is_err());
         }
     }
 
     #[test]
     fn installer_is_verified_before_execution() {
-        let pkg = select(release(), 0).unwrap().unwrap();
+        let pkg = select(release(), "0.4.9").unwrap().unwrap();
         assert!(verify(&pkg, b"MZtest").is_ok());
         assert!(verify(&pkg, b"MZtesT").is_err());
         assert!(verify(&pkg, b"MZtes").is_err());

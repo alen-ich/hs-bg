@@ -20,6 +20,10 @@ const SNAPSHOT_FILE: &str = "manacost-solo-v2.json";
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Aliases {
+    // Outside a match the request uses build zero. Keep the actual catalogue
+    // version for prefetching, without treating it as a running client.
+    #[serde(skip)]
+    pub(crate) catalogue_build: Option<u32>,
     #[serde(default)]
     pub(crate) ru: HashMap<String, CardFace>,
     #[serde(default)]
@@ -83,6 +87,10 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn stale(&self) -> bool {
+        self.meta.stale
+    }
+
     fn valid(&self) -> bool {
         !self.data.is_empty()
             && self.meta.count == self.data.len()
@@ -385,6 +393,10 @@ impl StatsFeed {
 }
 
 impl Aliases {
+    pub(crate) fn base_hero<'a>(&'a self, id: &'a str) -> &'a str {
+        self.skins.get(id).map_or(id, String::as_str)
+    }
+
     pub(crate) fn localized_name(&self, id: &str) -> Option<&str> {
         if crate::i18n::english() {
             self.names.get(id).map(String::as_str)
@@ -468,7 +480,7 @@ fn latest_local_catalogue<'a>(folders: impl Iterator<Item = &'a Path>) -> Option
     None
 }
 
-fn cache_folder() -> Option<PathBuf> {
+pub(crate) fn cache_folder() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("hs-bg-overlay/cache"))
 }
 
@@ -485,6 +497,7 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
     let folders = bundled.as_deref().into_iter().chain(cache.as_deref());
     if build == 0 {
         if let Some((version, mut local)) = latest_local_catalogue(folders) {
+            local.catalogue_build = Some(version);
             if !ready {
                 let _ = tx.send(local.clone());
             }
@@ -516,6 +529,7 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
         && let Some(skins) = read_cache(Some(&dir.join(format!("hero-skins-{build}.json"))))
     {
         let _ = tx.send(Aliases {
+            catalogue_build: None,
             ru: Default::default(),
             ru_names: Default::default(),
             skins,
@@ -550,6 +564,7 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
     });
     match fetch_aliases(&agent(), build) {
         Ok(mut aliases) => {
+            aliases.catalogue_build = Some(build);
             write_cache(path.as_deref(), &aliases);
             if build != 0 {
                 let _ = tx.send(aliases.clone());
@@ -707,6 +722,7 @@ fn catalogue(cards: Vec<Card>) -> Result<Aliases, Failure> {
         .filter_map(|c| Some((c.id, c.name?)))
         .collect();
     Ok(Aliases {
+        catalogue_build: None,
         ru: Default::default(),
         ru_names: Default::default(),
         pool,
@@ -716,7 +732,7 @@ fn catalogue(cards: Vec<Card>) -> Result<Aliases, Failure> {
     })
 }
 
-fn read_cache<T: DeserializeOwned>(path: Option<&Path>) -> Option<T> {
+pub(crate) fn read_cache<T: DeserializeOwned>(path: Option<&Path>) -> Option<T> {
     serde_json::from_slice(&fs::read(path?).ok()?).ok()
 }
 

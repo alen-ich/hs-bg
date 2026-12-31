@@ -1,4 +1,4 @@
-use super::{Fight, RUNS, Report, SEED, Trigger};
+use super::{Fight, PRACTICE_RUNS as RUNS, Report, SEED, Trigger};
 use std::{
     sync::{
         Arc,
