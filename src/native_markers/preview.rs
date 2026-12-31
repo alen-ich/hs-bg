@@ -51,6 +51,102 @@ pub(super) fn save(image: &RgbImage, path: &str) {
 }
 
 #[test]
+#[ignore = "needs cached ribbon portraits and a bilingual catalogue"]
+fn export_pinned_ribbon() {
+    use crate::{
+        planner::{Piece, Plan, Progress, State},
+        widgets::{Layout, Scene},
+        windows::ClientBounds,
+    };
+    let db = std::fs::read(std::env::var_os("HS_BG_TEST_NAMES").unwrap()).unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("HS_BG_TEST_PORTRAITS").unwrap());
+    let mut art = crate::art::Art::new(Some(dir.clone()));
+    art.russian = true;
+    art.catalogue = Some(Arc::new(serde_json::from_slice(&db).unwrap()));
+    let ids = ["BG25_010", "BG34_692", "BG33_825", "BG33_823"];
+    for id in ids {
+        assert!(dir.join(format!("card-{id}.jpg")).is_file());
+        art.texture(id);
+    }
+    let ctx = egui::Context::default();
+    for _ in 0..100 {
+        art.poll(&ctx);
+        if ids.iter().all(|id| art.texture(id).is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let plan = Plan {
+        pinned: Some(Progress {
+            title: "Нежить - APM".into(),
+            pieces: ids
+                .into_iter()
+                .map(|id| Piece {
+                    name: art.display(Some(id)).unwrap().name.clone(),
+                    state: State::Missing,
+                    id: Some(id.into()),
+                })
+                .collect(),
+        }),
+        ..Default::default()
+    };
+    let scene = Scene {
+        layout: &Layout::default(),
+        plan: &plan,
+        art: &art,
+        enemy: None,
+        preview: false,
+    };
+    for (step, [w, h]) in [[1280, 720], [1920, 1080], [2560, 1440], [3440, 1440]]
+        .into_iter()
+        .enumerate()
+    {
+        let game = ClientBounds::for_test([0, 0], [w, h]);
+        let panel = game.fit_panel([w - w / 9, 16], [w / 9, h / 2]);
+        let specs = scene.place(&ctx, game, panel, &[], None, None);
+        let pin = &specs[0];
+        assert!(pin.icons.iter().all(|i| i.bitmap.is_some()));
+        let cursor = [pin.x + pin.width / 8, pin.y + pin.height / 2];
+        let mut hovered = vec![];
+        for time in [step as f64, step as f64 + 0.5] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| {
+                    hovered = scene.place(ctx, game, panel, &[], Some(cursor), None);
+                },
+            );
+        }
+        let zoom = hovered.iter().find(|s| s.kind == Kind::Zoom).unwrap();
+        let effect = hovered
+            .iter()
+            .find(|s| matches!(s.kind, Kind::Effect { opacity: 255 }))
+            .unwrap();
+        let mut image = RgbImage::from_pixel(
+            (pin.width + zoom.width + 14) as u32,
+            pin.height.max(zoom.height + effect.height + 5) as u32,
+            image::Rgb([13, 14, 17]),
+        );
+        image::imageops::replace(&mut image, &marker_image(&hovered[0]), 0, 0);
+        image::imageops::replace(
+            &mut image,
+            &marker_image(zoom),
+            i64::from(pin.width) + 14,
+            0,
+        );
+        image::imageops::replace(
+            &mut image,
+            &marker_image(effect),
+            i64::from(pin.width) + 14,
+            i64::from(zoom.height) + 5,
+        );
+        save(&image, &format!("target/pinned-{w}.jpg"));
+    }
+}
+
+#[test]
 #[ignore = "needs cached card art and a bilingual catalogue"]
 fn export_card_faces() {
     let db: crate::hero_stats::Aliases = serde_json::from_slice(
@@ -357,6 +453,9 @@ fn draw_preview() {
         .into_iter()
         .map(|(id, name, status, accent)| Icon {
             id: Some(id.into()),
+            tier: art.display(Some(id)).map_or(0, |c| c.tier),
+            pin_state: None,
+            highlighted: false,
             face: None,
             name: crate::i18n::card(id, name),
             status: status.into(),
@@ -378,11 +477,7 @@ fn draw_preview() {
         height: 200,
         icons,
         marker: Marker {
-            title: tr!(
-                "2/5  ·  в руке 1  ·  Механизмы — Божественный щит",
-                "2/5  ·  in hand 1  ·  Mechs — Divine Shield"
-            )
-            .into(),
+            title: tr!("Механизмы · Божественный щит", "Mechs · Divine Shield").into(),
             detail: String::new(),
             accent: Accent::Fit,
         },

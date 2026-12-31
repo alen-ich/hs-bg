@@ -312,6 +312,9 @@ fn icon(art: &Art, name: &str, id: Option<&str>, accent: Accent) -> Icon {
     Icon {
         id: id.map(str::to_owned),
         face: None,
+        tier: 0,
+        pin_state: None,
+        highlighted: false,
         name: name.to_owned(),
         status: String::new(),
         finish: None,
@@ -334,11 +337,62 @@ fn piece_color(state: State) -> Accent {
     }
 }
 fn pin_size([w, h]: [i32; 2], count: usize) -> [i32; 2] {
-    let width = (count as i32 * 110 + 16).clamp(334, 786).min(w * 56 / 100);
-    let side = ((width - 14) / count.max(1) as i32 - 8)
-        .min(h / 11)
-        .clamp(54, 98);
-    [width, side + 109]
+    let width = (count as i32 * 114 + 18).clamp(334, 800).min(w * 56 / 100);
+    [width, (h / 10).clamp(72, 112) + 152]
+}
+
+// The broad field exclusion includes the space above the first opponent and
+// the upper corner beyond the tavern controls. Only the ribbon uses those
+// corners. Stay above leaderboard hit testing (0.185 - 0.47 * 0.089).
+fn pin_slot(
+    area: Rect,
+    blocked: &[Rect],
+    anchor: [f32; 2],
+    [width, height]: [i32; 2],
+    count: usize,
+) -> Option<Rect> {
+    if let Some(slot) = free_position(area, blocked, anchor, [width, height]) {
+        return Some(slot);
+    }
+    let h = crate::spatial::field_height(area);
+    let center = area.center();
+    let mut corners = [
+        Rect::from_min_max(
+            area.min,
+            Pos2::new((center.x - h * 0.29).floor(), (center.y - h * 0.36).floor()),
+        ),
+        Rect::from_min_max(
+            Pos2::new((center.x + h * 0.48).ceil(), area.top()),
+            Pos2::new(area.right(), (center.y - h * 0.265).floor()),
+        ),
+    ];
+    if anchor[0] > 0.5 {
+        corners.reverse();
+    }
+    let min_width = (count as i32 * 58 + 14).clamp(280, width);
+    for corner in corners {
+        let h = height.min(corner.height() as i32);
+        // A shallower tile needs more width to keep names on two lines.
+        let desired = if h < 180 { width * 115 / 100 } else { width };
+        let w = desired.min(800).min(corner.width() as i32);
+        if w >= 220
+            && h >= 84
+            && let Some(slot) = free_position(corner, &blocked[1..], anchor, [w, h])
+        {
+            return Some(slot);
+        }
+    }
+    // An occupied corner or a large core may only fit across the top margin.
+    // Keep card hit targets even here, never convert a pin to a portrait strip.
+    let top = (center.y - h * 0.415 - area.top()).floor() as i32 - 4;
+    if top >= 84 {
+        for w in (min_width..=width).rev().step_by(12) {
+            if let Some(r) = free_position(area, blocked, anchor, [w, top.min(height)]) {
+                return Some(r);
+            }
+        }
+    }
+    None
 }
 
 fn zoom_at(
@@ -346,9 +400,9 @@ fn zoom_at(
     area: Rect,
     blocked: &[Rect],
     pin: &MarkerSpec,
-    cursor: [i32; 2],
+    index: usize,
 ) -> Option<(MarkerSpec, Option<Rect>)> {
-    let mut card = pin.hovered(cursor)?.clone();
+    let mut card = pin.icons.get(index)?.clone();
     let base = rect([pin.x, pin.y], [pin.width, pin.height]);
     card.face = art.preview(card.id.as_deref());
     let layout = crate::card_hover::place(area, base, blocked, card.face.as_deref(), 30.)?;
@@ -674,9 +728,16 @@ impl Scene<'_> {
         let tray = game.resource_tray();
         let panel_rect = rect(panel.origin(), panel.size());
         let tray_rect = rect(tray.origin(), tray.size());
-        let mut blocked = vec![panel_rect, tray_rect];
+        // Keep the active field separate from hard exclusions. A temporary
+        // card preview may float above it when neither side margin is wide enough.
+        let [field, hand, chat, controls] = crate::spatial::protected(area);
+        let mut blocked = vec![
+            if self.preview { Rect::NOTHING } else { field },
+            panel_rect,
+            tray_rect,
+        ];
         if !self.preview {
-            blocked.extend(crate::spatial::protected(area));
+            blocked.extend([hand, chat, controls]);
         }
         let required_count = blocked.len();
         let bounds = |m: &MarkerSpec| rect([m.x, m.y], [m.width, m.height]);
@@ -746,20 +807,21 @@ impl Scene<'_> {
                 )
             };
             let width = (width * i32::from(self.layout.widths[i]) / 100).min(w * 65 / 100);
-            let slot = free_position(area, &blocked, anchor, [width, height]).or_else(|| {
-                if !matches!(kind, Kind::Pinned { .. }) {
-                    return None;
-                }
-                let narrow = w * 46 / 100;
-                if narrow >= width {
-                    return None;
-                }
-                (narrow >= 300)
-                    .then(|| free_position(area, &blocked, anchor, [narrow, height.min(170)]))
-                    .flatten()
-            });
-            let (kind, slot) = if let Some(slot) = slot {
-                (kind, slot)
+            let slot = if matches!(kind, Kind::Pinned { .. }) {
+                let Some(r) = pin_slot(
+                    area,
+                    &blocked,
+                    anchor,
+                    [width.min(800), height],
+                    icons.len(),
+                ) else {
+                    continue;
+                };
+                r
+            } else if let Some(slot) =
+                free_position(area, &blocked, anchor, [width.min(360), height])
+            {
+                slot
             } else {
                 // Preserve the summary in a free margin if a full strip is too large.
                 let min = if icons.is_empty() { 160 } else { 210 };
@@ -773,7 +835,7 @@ impl Scene<'_> {
                 }) else {
                     continue;
                 };
-                (Kind::Standard, slot)
+                slot
             };
             blocked.push(slot);
             specs.push(MarkerSpec {
@@ -796,9 +858,17 @@ impl Scene<'_> {
             specs.push(popup);
         } else if !self.preview
             && let Some(cursor) = cursor
-            && let Some(pin) = specs.iter().find(|s| matches!(s.kind, Kind::Pinned { .. }))
-            && let Some((zoom, effect)) = zoom_at(self.art, area, &blocked, pin, cursor)
+            && let Some(pin) = specs
+                .iter_mut()
+                .find(|s| matches!(s.kind, Kind::Pinned { .. }))
+            && let Some(index) = pin.hovered_index(cursor)
         {
+            pin.icons[index].highlighted = true;
+            let Some((zoom, effect)) = zoom_at(self.art, area, &blocked, pin, index)
+                .or_else(|| zoom_at(self.art, area, &blocked[1..], pin, index))
+            else {
+                return specs;
+            };
             if let Some(r) = effect {
                 let opacity = crate::card_hover::opacity(
                     ctx,
@@ -837,19 +907,20 @@ impl Scene<'_> {
                     .into_iter()
                     .take(7)
                     .map(|c| {
+                        let face = self.art.display(c.id.as_deref());
                         let mut card = icon(
                             self.art,
-                            self.art
-                                .display(c.id.as_deref())
-                                .map_or(c.name.as_str(), |f| f.name.as_str()),
+                            face.map_or(c.name.as_str(), |f| f.name.as_str()),
                             c.id.as_deref(),
                             piece_color(c.state),
                         );
+                        card.tier = face.map_or(0, |f| f.tier);
+                        card.pin_state = Some(c.state);
                         card.status = c.state.label();
                         card
                     })
                     .collect();
-                let mut title = p.summary();
+                let mut title = crate::i18n::build(&p.title);
                 if p.pieces.len() > 7 {
                     title = format!("+{}  ·  {title}", p.pieces.len() - 7);
                 }
@@ -1203,7 +1274,8 @@ mod tests {
             preview: false,
         };
         let (marker, icons) = scene.content(0).unwrap();
-        assert!(marker.title.starts_with("1/3") && marker.detail.contains("№2"));
+        assert_eq!(marker.title, crate::i18n::build("Pirates"));
+        assert!(marker.detail.contains("№2"));
         assert_eq!(icons.len(), 3);
         assert_eq!(icons[0].status, "На столе");
         assert_eq!(icons[1].status, "Лавка №2");
@@ -1229,6 +1301,65 @@ mod tests {
         assert_eq!(scene.content(3).unwrap().1[0].initials, "1");
         assert!(scene.content(0).is_none());
     }
+    #[test]
+    fn pinned_ribbon_survives_real_field_exclusions_and_zooms_from_names() {
+        use crate::planner::{Piece, Progress};
+        let ctx = egui::Context::default();
+        let art = Art::new(None);
+        for [w, h] in [
+            [1280, 720],
+            [1366, 768],
+            [1920, 1080],
+            [2560, 1440],
+            [3440, 1440],
+        ] {
+            let game = ClientBounds::for_test([-w, 32], [w, h]);
+            for n in [4, 5, 7] {
+                let plan = Plan {
+                    pinned: Some(Progress {
+                        title: "Undead - APM".into(),
+                        pieces: (0..n)
+                            .map(|i| Piece {
+                                name: format!("Piece {i}"),
+                                id: None,
+                                state: State::Missing,
+                            })
+                            .collect(),
+                    }),
+                    ..Default::default()
+                };
+                for scale in [90, 100, 125] {
+                    let mut layout = Layout::default();
+                    layout.widths[0] = scale;
+                    let scene = Scene {
+                        layout: &layout,
+                        plan: &plan,
+                        art: &art,
+                        enemy: None,
+                        preview: false,
+                    };
+                    let panel = game.fit_panel([w - w / 9, 8], [w / 9, h / 2]);
+                    let place = |cursor| scene.place(&ctx, game, panel, &[], cursor, None);
+                    let specs = place(None);
+                    assert!(!specs.is_empty(), "{w} x {h}, {n} cards at {scale}%");
+                    let pin = &specs[0];
+                    assert!(matches!(pin.kind, Kind::Pinned { .. }) && pin.valid());
+                    let last = pin.ribbon_tile(n - 1);
+                    for y in [last.top + 4, last.bottom - 6] {
+                        let cursor = [pin.x + (last.left + last.right) / 2, pin.y + y];
+                        assert!(game.leaderboard_place(cursor).is_none());
+                        let hovered = place(Some(cursor));
+                        assert!(hovered.iter().all(MarkerSpec::valid));
+                        assert!(hovered[0].icons[n - 1].highlighted);
+                        let zoom = hovered.iter().find(|s| s.kind == Kind::Zoom).unwrap();
+                        assert_eq!(zoom.marker.title, pin.icons[n - 1].name);
+                        assert!(zoom.width > last.right - last.left);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn pinned_tiles_match_cursor_and_zoom_stays_clear_of_other_windows() {
         let art = Art::new(None);
@@ -1268,16 +1399,17 @@ mod tests {
                 assert!(pin.hovered([pin.x + 10, pin.y + height]).is_none());
                 for (i, card) in pin.icons.iter().enumerate() {
                     let x = pin.x + 7 + (width - 14) * (2 * i as i32 + 1) / (2 * n as i32);
-                    let cursor = [x, pin.y + 45];
+                    let cursor = [x, pin.y + 60];
                     assert_eq!(pin.hovered(cursor), Some(card));
-                    assert_eq!(pin.hovered([x, pin.y + height - 10]), Some(card));
-                    let (zoom, _) = zoom_at(&art, area, &blocked, &pin, cursor).unwrap();
+                    assert_eq!(pin.hovered([x, pin.y + height - 40]), Some(card));
+                    assert!(pin.hovered([x, pin.y + height - 10]).is_none());
+                    let (zoom, _) = zoom_at(&art, area, &blocked, &pin, i).unwrap();
                     assert!(zoom.valid() && zoom.kind == Kind::Zoom);
                     assert_eq!(&zoom.icons[0], card);
                     let r = rect([zoom.x, zoom.y], [zoom.width, zoom.height]);
                     assert!(area.contains_rect(r));
                     assert!(blocked.iter().all(|b| !b.intersects(r)));
-                    assert!(zoom_at(&art, area, &[area], &pin, cursor).is_none());
+                    assert!(zoom_at(&art, area, &[area], &pin, i).is_none());
                     assert!(zoom.hovered([zoom.x + 20, zoom.y + 55]).is_none());
                 }
             }
@@ -1313,7 +1445,7 @@ mod tests {
         };
         let (marker, icons) = scene.content(0).unwrap();
         assert_eq!(icons.len(), 7);
-        assert!(marker.title.contains("7/9"));
+        assert!(marker.title.starts_with("+2"));
         assert_eq!(icons[0].status, "Лавка №4");
         assert_eq!(icons[1].status, "Ищем");
     }

@@ -34,6 +34,9 @@ const MAX_HEIGHT: i32 = 100;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Icon {
     pub(crate) id: Option<String>,
+    pub(crate) tier: u8,
+    pub(crate) pin_state: Option<crate::planner::State>,
+    pub(crate) highlighted: bool,
     pub(crate) face: Option<Arc<crate::art::Preview>>,
     pub(crate) name: String,
     pub(crate) status: String,
@@ -146,8 +149,8 @@ impl MarkerSpec {
             }
             Kind::Pinned { filled, total } => {
                 filled <= total
-                    && (300..=800).contains(&self.width)
-                    && (150..=210).contains(&self.height)
+                    && (220..=800).contains(&self.width)
+                    && (84..=264).contains(&self.height)
                     && self.icons.len() <= 7
             }
             Kind::Scout => {
@@ -183,25 +186,19 @@ impl MarkerSpec {
         )
     }
 
-    // GDI and cursor hit testing share the same integer pixel boundaries.
-    fn tile(&self, i: usize) -> RECT {
-        let edge = |k: usize| 7 + (self.width - 14) * k as i32 / self.icons.len() as i32;
-        RECT {
-            left: edge(i) + 1,
-            right: edge(i + 1) - 1,
-            top: 38,
-            bottom: self.height - 5,
-        }
+    #[cfg(test)]
+    pub(crate) fn hovered(&self, [x, y]: [i32; 2]) -> Option<&Icon> {
+        self.hovered_index([x, y]).map(|i| &self.icons[i])
     }
 
-    pub(crate) fn hovered(&self, [x, y]: [i32; 2]) -> Option<&Icon> {
+    pub(crate) fn hovered_index(&self, [x, y]: [i32; 2]) -> Option<usize> {
         if !matches!(self.kind, Kind::Pinned { .. }) {
             return None;
         }
         let (x, y) = (x - self.x, y - self.y);
-        self.icons.iter().enumerate().find_map(|(i, icon)| {
-            let r = self.tile(i);
-            ((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)).then_some(icon)
+        (0..self.icons.len()).find(|&i| {
+            let r = self.ribbon_tile(i);
+            (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
         })
     }
 }
@@ -334,9 +331,11 @@ impl MarkerWindow {
             paint_forecast(dc.mem, spec, values, impact, partial)?;
         } else if spec.kind == Kind::Scout {
             paint_scout(dc.mem, spec)?;
-        } else if matches!(spec.kind, Kind::Zoom | Kind::Effect { .. })
-            || (matches!(spec.kind, Kind::Pinned { .. }) && !spec.icons.is_empty())
+        } else if let Kind::Pinned { filled, total } = spec.kind
+            && !spec.icons.is_empty()
         {
+            ribbon::paint(dc.mem, spec, filled, total)?;
+        } else if matches!(spec.kind, Kind::Zoom | Kind::Effect { .. }) {
             paint_cards(dc.mem, spec)?;
         } else if !spec.icons.is_empty() {
             paint_strip(dc.mem, spec)?;
@@ -1060,6 +1059,7 @@ fn blit(dc: HDC, pixels: &[u8], [w, h]: [i32; 2], r: RECT) -> bool {
 }
 
 mod face;
+mod ribbon;
 pub(crate) use face::render_face;
 
 fn ellipse(bounds: RECT) -> windows_sys::Win32::Graphics::Gdi::HRGN {
@@ -1173,14 +1173,16 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
         FW_SEMIBOLD,
         ink(TEXT),
     )?;
+    let edge = |k: usize| 7 + (spec.width - 14) * k as i32 / spec.icons.len() as i32;
     let mut top = SCOUT_HEADER;
     for (i, item) in spec.icons.iter().enumerate() {
-        let mut tile = spec.tile(i);
-        tile.top = top;
-        if compact {
+        let tile = if compact {
+            let start = top;
             top += scout_row_height(item);
-            tile = bounds(7, tile.top, spec.width - 7, top - 3);
-        }
+            bounds(7, start, spec.width - 7, top - 3)
+        } else {
+            bounds(edge(i) + 1, top, edge(i + 1) - 1, spec.height - 5)
+        };
         let (l, r, t) = (tile.left, tile.right, tile.top);
         let mid = (l + r) / 2;
         let base = if item.finish.is_some() {
@@ -1291,7 +1293,7 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
 }
 
 fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
-    use crate::hud::{MUTED, TEXT};
+    use crate::hud::TEXT;
     if let Kind::Effect { .. } = spec.kind {
         let face = spec.icons[0].face.as_ref().unwrap();
         let pixels = &face.pixels[(FACE_W * face.card_h * 4) as usize..];
@@ -1310,8 +1312,7 @@ fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
         }
         return Ok(());
     }
-    let zoom = spec.kind == Kind::Zoom;
-    if zoom && let Some(face) = &spec.icons[0].face {
+    if let Some(face) = &spec.icons[0].face {
         let scale = ((spec.width - 8) as f32 / FACE_W as f32)
             .min((spec.height - 30) as f32 / face.card_h as f32);
         let (w, h) = (
@@ -1345,117 +1346,27 @@ fn paint_cards(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             );
         }
     }
-    if let Kind::Pinned { filled, total } = spec.kind
-        && total > 0
-    {
-        // Keep the denominator of the complete checklist even when only seven icons fit.
-        let track = RECT {
-            left: 10,
-            right: spec.width - 10,
-            top: 29,
-            bottom: 33,
-        };
-        fill(dc, &track, ink(crate::hud::BORDER))?;
-        let width = (track.right - track.left) as usize * filled / total;
-        if width > 0 {
-            fill(
-                dc,
-                &RECT {
-                    right: track.left + width as i32,
-                    ..track
-                },
-                ink(crate::hud::GREEN),
-            )?;
-        }
-    }
-    if !zoom {
-        draw_text(
-            dc,
-            &spec.marker.title,
-            RECT {
-                left: 9,
-                top: 1,
-                right: spec.width - 9,
-                bottom: 28,
-            },
-            18,
-            FW_SEMIBOLD,
-            ink(spec.marker.accent.color()),
-        )?;
-    }
-    for (i, icon) in spec.icons.iter().enumerate() {
-        let tile = if zoom {
-            RECT {
-                left: 8,
-                right: spec.width - 8,
-                top: 10,
-                bottom: spec.height - 8,
-            }
-        } else {
-            spec.tile(i)
-        };
-        let width = tile.right - tile.left;
-        let size = (width - 6).min(tile.bottom - tile.top - if zoom { 88 } else { 66 });
-        let x = tile.left + (width - size) / 2;
-        paint_icon(dc, icon, x, tile.top, size)?;
-        let status_y = tile.bottom - if zoom { 28 } else { 21 };
-        let name = RECT {
-            top: tile.top + size + 3,
-            bottom: status_y,
-            ..tile
-        };
-        let color = if !zoom && icon.accent == Accent::Buy {
-            MUTED
-        } else {
-            TEXT
-        };
-        draw_label(
-            dc,
-            &icon.name,
-            name,
-            if zoom {
-                20
-            } else if width < 85 {
-                13
-            } else {
-                15
-            },
-            FW_SEMIBOLD,
-            ink(color),
-            DT_WORDBREAK,
-        )?;
-        if !zoom {
-            rounded(
-                dc,
-                &RECT {
-                    left: tile.left + 2,
-                    right: tile.right - 2,
-                    top: status_y + 1,
-                    bottom: tile.bottom - 1,
-                },
-                9,
-                ink(tint(INDIGO, icon.accent.color(), 13)),
-            )?;
-        }
-        draw_text(
-            dc,
-            &icon.status,
-            RECT {
-                top: status_y,
-                ..tile
-            },
-            if zoom {
-                18
-            } else if width < 85 {
-                12
-            } else {
-                14
-            },
-            FW_SEMIBOLD,
-            ink(icon.accent.color()),
-        )?;
-    }
-    Ok(())
+    let icon = &spec.icons[0];
+    let size = (spec.width - 22).min(spec.height - 106);
+    paint_icon(dc, icon, (spec.width - size) / 2, 10, size)?;
+    let bottom = spec.height - 36;
+    draw_label(
+        dc,
+        &icon.name,
+        face::rect(8, size + 13, spec.width - 8, bottom),
+        20,
+        FW_SEMIBOLD,
+        ink(TEXT),
+        DT_WORDBREAK,
+    )?;
+    draw_text(
+        dc,
+        &icon.status,
+        face::rect(8, bottom, spec.width - 8, spec.height - 8),
+        18,
+        FW_SEMIBOLD,
+        ink(icon.accent.color()),
+    )
 }
 
 fn draw_text(
@@ -1738,6 +1649,9 @@ mod tests {
         spec.icons = vec![
             Icon {
                 id: None,
+                tier: 0,
+                pin_state: None,
+                highlighted: false,
                 face: None,
                 name: "Test Name".into(),
                 status: "Ищем".into(),
