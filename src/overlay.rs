@@ -185,6 +185,7 @@ struct Overlay {
     window: OverlayWindow,
     game: ForegroundGame,
     hotkeys: Hotkeys,
+    tray: crate::tray::Tray,
     log: LogReader,
     history: crate::history::History,
     stats: StatsFeed,
@@ -302,6 +303,7 @@ impl Overlay {
             window,
             game: ForegroundGame::at_startup(),
             hotkeys: Hotkeys::new(&cc.egui_ctx)?,
+            tray: crate::tray::Tray::new(raw.hwnd.get() as _),
             log: Default::default(),
             history: crate::history::History::load(path.as_deref()),
             stats: Default::default(),
@@ -3359,6 +3361,9 @@ impl Overlay {
         ctx.show_viewport_immediate(main_id(), viewport, |ctx, _| {
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.main_open = false;
+                if !self.tray.available() {
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                }
                 return;
             }
             if self.main_focus {
@@ -3446,6 +3451,18 @@ fn yield_to_scout(markers: &mut Vec<MarkerSpec>, popup: &MarkerSpec) {
 impl eframe::App for Overlay {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::i18n::set(self.settings.language);
+        match self.tray.poll() {
+            Some(crate::tray::Action::Open) => {
+                self.main_open = true;
+                self.main_focus = true;
+            }
+            Some(crate::tray::Action::Quit) => {
+                self.save();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            _ => {}
+        }
         let was_editing = self.editing;
         let interacting = self.build_ui.interactive;
         let bounds = self

@@ -866,6 +866,7 @@ dependencies = [
  "serde_json",
  "time",
  "ureq",
+ "winapi",
  "windows-sys 0.59.0",
 ]
 

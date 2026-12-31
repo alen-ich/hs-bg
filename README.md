@@ -35,7 +35,9 @@ The Match page shows the first action. Plan compares spending options in the tav
 
 ### Upgrading from HS BG Overlay
 
-The old shortcut still works after an automatic client update. Run the Rollbert installer once to update the launcher and rename its desktop shortcut. Users of 0.4.0 also need this step to enable automatic updates. Rollbert keeps the original Windows install and data paths, executable name and GitHub archive name for compatibility.
+Launch the existing desktop shortcut. After updating, Rollbert renames the standard **HS BG Overlay** shortcut and refreshes its icon automatically. It keeps the launch target, arguments, settings and match history. A manually removed shortcut stays removed, and an existing **Rollbert** shortcut is never overwritten during migration. Version 0.4.0 still needs a one-time installation to enable automatic updates.
+
+Closing the companion window keeps the overlay active in the Windows notification area. Click the Rollbert icon to reopen the window or right-click and choose **Quit** to exit completely. **Ctrl+Shift+Q** also exits. If Windows cannot register the icon, closing the window exits the app.
 
 ## Desktop companion
 
