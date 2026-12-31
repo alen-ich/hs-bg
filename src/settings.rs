@@ -19,6 +19,8 @@ pub(crate) enum Help {
 pub(crate) struct Settings {
     pub help: Help,
     pub show_odds: bool,
+    pub keep_shop_odds: bool,
+    pub record_combats: bool,
     pub practice: bool,
     pub contextual_hud: bool,
     pub templates: Vec<crate::library::Template>,
@@ -57,6 +59,8 @@ impl Default for Settings {
         Self {
             help: Help::default(),
             show_odds: true,
+            keep_shop_odds: false,
+            record_combats: true,
             practice: false,
             contextual_hud: true,
             templates: vec![],
@@ -325,6 +329,17 @@ mod tests {
         assert_eq!(settings.opacity, 20);
         assert_eq!(settings.panel_offset, [0.0, 20_000.0]);
         assert!(settings.enabled && settings.show_tribes);
+        assert!(!settings.keep_shop_odds);
+        let saved = serde_json::to_string(&Settings {
+            keep_shop_odds: true,
+            ..settings
+        })
+        .unwrap();
+        assert!(
+            serde_json::from_str::<Settings>(&saved)
+                .unwrap()
+                .keep_shop_odds
+        );
     }
 
     #[test]

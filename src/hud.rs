@@ -469,51 +469,7 @@ pub(crate) fn outlook(ui: &mut egui::Ui, title: &str, body: &str, tempo: bool) {
     ornament::gem(ui.painter(), c, 5., color);
 }
 
-pub(crate) fn odds(ui: &mut egui::Ui, odds: [u32; 3]) {
-    let colors = [GREEN, MUTED, WARN];
-    let size = egui::TextStyle::Body.resolve(ui.style()).size;
-    egui::Frame::new()
-        .fill(SURFACE)
-        .corner_radius(9)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.x = 4.;
-            ui.columns(3, |cols| {
-                for (i, col) in cols.iter_mut().enumerate() {
-                    col.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(format!("{}%", odds[i]))
-                                .font(semibold(size * 1.25))
-                                .color(colors[i]),
-                        );
-                        small(
-                            ui,
-                            [
-                                tr!("Победа", "Win"),
-                                tr!("Ничья", "Tie"),
-                                tr!("Проигрыш", "Loss"),
-                            ][i],
-                        );
-                    });
-                }
-            });
-            let (r, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.), egui::Sense::hover());
-            let mut x = r.left();
-            for (p, color) in odds.into_iter().zip(colors) {
-                let w = r.width() * p as f32 / 100.;
-                if w > 0. {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w, r.height())),
-                        2,
-                        color,
-                    );
-                    x += w;
-                }
-            }
-        });
-}
+pub(crate) mod forecast;
 
 pub(crate) fn bonuses(ui: &mut egui::Ui, labels: &[String]) {
     if labels.is_empty() {
@@ -621,67 +577,6 @@ pub(crate) fn build_progress(ui: &mut egui::Ui, p: &crate::planner::Progress) {
             })
             .small(),
     );
-}
-
-pub(crate) fn build_height(size: f32) -> f32 {
-    1.55 * size + (size * 2.45).clamp(26., 40.) + size * 2.7 + size * 1.6
-}
-pub(crate) fn build_line(
-    ui: &mut egui::Ui,
-    art: &crate::art::Art,
-    build: &crate::compositions::Build,
-    pinned: bool,
-    patch: &str,
-) {
-    let size = egui::TextStyle::Body.resolve(ui.style()).size;
-    let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(egui::vec2(w, size * 1.55), egui::Sense::hover());
-    let (title, tip) = crate::meta_ui::guide(build, patch);
-    let label = if pinned {
-        format!("★ {title}")
-    } else {
-        title
-    };
-    let badge = Rect::from_min_size(row.min, Vec2::splat(row.height()));
-    tier_badge(ui, badge, build.tier.as_deref());
-    crate::meta_ui::clipped(
-        ui,
-        row.with_min_x(badge.right() + 6.),
-        &label,
-        size,
-        if pinned { GOLD } else { TEXT },
-    );
-    let side = (size * 2.45).clamp(26., 40.);
-    ui.horizontal(|ui| {
-        for name in build.core.iter().take(4) {
-            let id = build.id(name);
-            let has = id.and_then(|id| art.texture(id)).is_some();
-            let available = ui.available_width().max(0.);
-            let width = if has { side } else { (w / 4. - 8.).max(side) };
-            let (rect, _) = ui
-                .allocate_exact_size(egui::vec2(width.min(available), side), egui::Sense::hover());
-            if has {
-                crate::meta_ui::build_portrait(ui, art, id, name, rect)
-            } else {
-                ui.painter().rect_filled(rect, 6, RAISED);
-                let mut job = egui::text::LayoutJob::simple(
-                    art.display(id)
-                        .map_or_else(|| name.clone(), |f| f.name.clone()),
-                    egui::FontId::proportional((size * 0.72).max(9.)),
-                    TEXT,
-                    rect.width() - 4.,
-                );
-                job.wrap.max_rows = 2;
-                let g = ui.painter().layout_job(job);
-                ui.painter()
-                    .with_clip_rect(rect.intersect(ui.clip_rect()))
-                    .galley(rect.center() - g.size() / 2., g, TEXT);
-            }
-        }
-    });
-    if let Some(tip) = tip {
-        small(ui, tip);
-    }
 }
 
 pub(crate) struct Action {
@@ -942,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn battle_and_strategy_fit_narrow_hud() {
+    fn strategy_fits_narrow_hud() {
         let ctx = egui::Context::default();
         install(&ctx);
         for (font_size, scale) in [(13, 0.65), (15, 1.), (19, 1.3)] {
@@ -960,7 +855,6 @@ mod tests {
                     );
                     let area = ui.vertical(|ui| {
                         ui.set_width(width);
-                        odds(ui, [100, 0, 0]);
                         outlook(
                             ui,
                             "Усиль стол до боя",

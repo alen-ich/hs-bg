@@ -315,20 +315,105 @@ impl HeroContext<'_> {
         self.lobby.get(race) != Some(&false)
     }
 
-    fn affinity(&self) -> Option<&'static str> {
-        // Verified against the build's card catalogue. No power rule if it changed
-        // or the live power ID is unknown.
-        match self.power_id.filter(|id| self.original_power(id))? {
-            "TB_BaconShop_HP_015" => Some("MECHANICAL"),
-            "TB_BaconShop_HP_072" => Some("PIRATE"),
+    // Only these two power upgrades keep the same tribal plan. An unrelated
+    // replacement (or missing power in the log) must not inherit that plan.
+    pub(crate) fn power_tribe(&self) -> Option<&'static str> {
+        let original = self.stats.hero_power.as_ref()?.id.as_str();
+        let active = self.power_id?;
+        if original != active
+            && !matches!(
+                (original, active),
+                ("TB_BaconShop_HP_036", "TB_BaconShop_HP_036t")
+                    | ("BG22_HERO_007p", "BG22_HERO_007p2")
+            )
+        {
+            return None;
+        }
+        match active {
+            "TB_BaconShop_HP_015" | "BG22_HERO_200p" => Some("MECHANICAL"),
+            "TB_BaconShop_HP_072" | "BG26_HERO_101p" => Some("PIRATE"),
             "TB_BaconShop_HP_088" => Some("ELEMENTAL"),
-            "TB_BaconShop_HP_062" => Some("DRAGON"),
+            "TB_BaconShop_HP_062" | "TB_BaconShop_HP_064" => Some("DRAGON"),
             "TB_BaconShop_HP_056" => Some("MURLOC"),
             "BG20_HERO_103p" => Some("QUILBOAR"),
             "BG36_HERO_000p" => Some("ABERRATION"),
+            "TB_BaconShop_HP_702t" | "BG25_HERO_100p" => Some("UNDEAD"),
+            "TB_BaconShop_HP_036" | "TB_BaconShop_HP_036t" => Some("DEMON"),
+            "BG22_HERO_007p" | "BG22_HERO_007p2" => Some("NAGA"),
             _ => None,
         }
-        .filter(|race| self.allowed(race))
+    }
+
+    // Mechanics can span tribes. Match explicit strategy descriptions or
+    // actual core cards, never the hero's name or a translated build label.
+    pub(crate) fn power_fit(&self, build: &Build) -> Option<&'static str> {
+        if let Some(race) = self.power_tribe() {
+            return (self.allowed(race) && build.race == Some(race)).then(|| {
+                if self.power_id == Some("BG26_HERO_101p") {
+                    tr!(
+                        "За покупку пирата возвращается 1 золотой",
+                        "Buying a Pirate refunds 1 Gold"
+                    )
+                } else {
+                    tr!("Подходит силе героя", "Fits your Hero Power")
+                }
+            });
+        }
+        let core = |id| build.core.iter().any(|name| build.id(name) == Some(id));
+        let strategy = build
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        match self.power_id.filter(|id| self.original_power(id))? {
+            "TB_BaconShop_HP_105" if core("BG25_354") || core("BGS_078") => Some(tr!(
+                "Рыба копирует предсмертные хрипы",
+                "The Fish copies Deathrattles"
+            )),
+            "TB_BaconShop_HP_022" | "TB_BaconShop_HP_048"
+                if core("BGS_041") || core("BG22_403") || core("BG_LOE_077") =>
+            {
+                Some(tr!("Синергия с боевыми кличами", "Battlecry synergy"))
+            }
+            "TB_BaconShop_HP_010" if strategy == "Play spells to buff Divine Shields" => Some(tr!(
+                "Сила героя даёт божественный щит",
+                "Hero Power grants Divine Shield"
+            )),
+            "TB_BaconShop_HP_037a"
+                if matches!(
+                    strategy,
+                    "Scale all tribes end of turn" | "Cast targetted spells to scale all tribes"
+                ) =>
+            {
+                Some(tr!(
+                    "Усиление существ разных рас",
+                    "Buffs different minion types"
+                ))
+            }
+            "TB_BaconShop_HP_085t"
+            | "BG31_HERO_006p"
+            | "BG28_HERO_800p"
+            | "BG28_HERO_801p"
+            | "BG34_HERO_001p"
+            | "BG31_HERO_003p"
+            | "TB_BaconShop_HP_039t"
+                if matches!(
+                    strategy,
+                    "Cast spells to consume buffed shop"
+                        | "Cast tavern 3 spells to scale Murlocs"
+                        | "Cast targetted spells to scale all tribes"
+                        | "Target spells to scale beasts"
+                        | "Cast spells to scale dragons"
+                        | "Play spells to buff Divine Shields"
+                ) =>
+            {
+                Some(tr!(
+                    "Синергия с заклинаниями таверны",
+                    "Tavern spell synergy"
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn key_card(&self, id: &str) -> bool {
@@ -368,7 +453,10 @@ impl HeroContext<'_> {
     }
 
     pub(crate) fn prefers(&self, race: &str) -> bool {
-        self.allowed(race) && (self.affinity() == Some(race) || self.best_race(race))
+        self.allowed(race)
+            && self
+                .power_tribe()
+                .map_or_else(|| self.best_race(race), |required| required == race)
     }
 
     fn best_race(&self, race: &str) -> bool {
@@ -383,20 +471,19 @@ impl HeroContext<'_> {
     }
 
     pub(crate) fn build_bonus(&self, build: &Build) -> f64 {
+        if let Some(race) = self.power_tribe()
+            && (build.race != Some(race) || !self.allowed(race))
+        {
+            return 0.;
+        }
         let race_bonus = build
             .race
             .filter(|race| self.allowed(race))
-            .map_or(0.0, |race| {
-                let statistical = self.race_result(race).map_or_else(
+            .map_or(0., |race| {
+                self.race_result(race).map_or_else(
                     || if self.best_race(race) { 0.35 } else { 0.0 },
                     |result| result.score() * 1.5,
-                );
-                statistical
-                    + if self.affinity() == Some(race) {
-                        1.5
-                    } else {
-                        0.0
-                    }
+                )
             });
         let key_hits = if !self.key_minions_reliable() {
             0
@@ -415,27 +502,34 @@ impl HeroContext<'_> {
                 .count()
                 .min(2)
         };
-        race_bonus + key_hits as f64 * 0.4
+        race_bonus
+            + key_hits as f64 * 0.4
+            + if self.power_fit(build).is_some() {
+                1.5
+            } else {
+                0.
+            }
     }
 
     pub(crate) fn build_reason(&self, build: &Build) -> Option<String> {
-        let race = build.race?;
-        let synergy = self.affinity() == Some(race);
-        if let Some(result) = self.race_result(race) {
+        let synergy = self.power_fit(build);
+        if self.power_tribe().is_some() && synergy.is_none() {
+            return None;
+        }
+        if let Some(result) = build.race.and_then(|race| self.race_result(race)) {
             Some(tf!(
-                "Герой и раса · ср. {:.2} · игр {}{}",
-                "Hero and type · avg. {:.2} · games {}{}",
+                "{} · ср. {:.2} · игр {}",
+                "{} · avg. {:.2} · games {}",
+                synergy.unwrap_or(tr!("Герой и раса", "Hero and type")),
                 result.avg_placement,
-                result.num_games,
-                if synergy {
-                    tr!(" · сила героя", " · Hero Power")
-                } else {
-                    ""
-                }
+                result.num_games
             ))
-        } else if synergy {
-            Some(tr!("Подходит силе героя", "Fits your Hero Power").into())
-        } else if self.allowed(race) && self.best_race(race) {
+        } else if let Some(reason) = synergy {
+            Some(reason.into())
+        } else if build
+            .race
+            .is_some_and(|race| self.allowed(race) && self.best_race(race))
+        {
             Some(tr!("Предпочтительная раса героя", "Preferred minion type").into())
         } else {
             None
@@ -447,6 +541,14 @@ impl HeroContext<'_> {
         card: &RecruitCard,
         snapshot: &RecruitSnapshot,
     ) -> (f64, Option<&'static str>) {
+        if let Some(race) = self.power_tribe()
+            && card
+                .race
+                .as_deref()
+                .is_some_and(|r| r != race && r != "ALL")
+        {
+            return (0., None);
+        }
         if card.card_id.as_deref().is_some_and(|id| self.key_card(id))
             && card.race.as_deref().is_none_or(|race| self.allowed(race))
         {
@@ -458,7 +560,7 @@ impl HeroContext<'_> {
         let Some(race) = card.race.as_deref().filter(|race| self.allowed(race)) else {
             return (0.0, None);
         };
-        if self.affinity() == Some(race) {
+        if self.power_tribe() == Some(race) {
             return (
                 1.5,
                 Some(tr!("Синергия с силой героя", "Hero Power synergy")),
@@ -571,6 +673,7 @@ mod tests {
 
     fn build(title: &str, race: &'static str, tier: &str, core: &str) -> Build {
         Build {
+            description: None,
             card_ids: Default::default(),
             title: title.into(),
             tier: Some(tier.into()),
@@ -580,6 +683,62 @@ mod tests {
             synergy: vec![],
             commit: vec![],
         }
+    }
+
+    #[test]
+    fn dedicated_powers_and_their_known_upgrades_follow_the_right_tribe() {
+        let lobby = BTreeMap::new();
+        for (id, tribe, upgrade) in [
+            ("BG26_HERO_101p", "PIRATE", None),
+            ("TB_BaconShop_HP_072", "PIRATE", None),
+            ("TB_BaconShop_HP_015", "MECHANICAL", None),
+            ("BG22_HERO_200p", "MECHANICAL", None),
+            ("TB_BaconShop_HP_088", "ELEMENTAL", None),
+            ("TB_BaconShop_HP_062", "DRAGON", None),
+            ("TB_BaconShop_HP_064", "DRAGON", None),
+            ("TB_BaconShop_HP_056", "MURLOC", None),
+            ("BG20_HERO_103p", "QUILBOAR", None),
+            ("BG36_HERO_000p", "ABERRATION", None),
+            ("TB_BaconShop_HP_702t", "UNDEAD", None),
+            ("BG25_HERO_100p", "UNDEAD", None),
+            ("TB_BaconShop_HP_036", "DEMON", Some("TB_BaconShop_HP_036t")),
+            ("BG22_HERO_007p", "NAGA", Some("BG22_HERO_007p2")),
+        ] {
+            let stats = hero("HERO", id);
+            let mut context = HeroContext {
+                stats: &stats,
+                detail: None,
+                power_id: Some(id),
+                lobby: &lobby,
+            };
+            assert_eq!(context.power_tribe(), Some(tribe));
+            assert!(context.prefers(tribe));
+            if let Some(next) = upgrade {
+                context.power_id = Some(next);
+                assert_eq!(context.power_tribe(), Some(tribe));
+            }
+            context.power_id = Some("TB_BaconShop_HP_041g");
+            assert_eq!(context.power_tribe(), None);
+            context.power_id = None;
+            assert_eq!(context.power_tribe(), None);
+        }
+    }
+
+    #[test]
+    fn mechanic_synergy_uses_core_identity_and_survives_title_changes() {
+        let lobby = BTreeMap::new();
+        let stats = hero("NZOTH", "TB_BaconShop_HP_105");
+        let context = HeroContext {
+            stats: &stats,
+            detail: None,
+            power_id: Some("TB_BaconShop_HP_105"),
+            lobby: &lobby,
+        };
+        let mut row = build("Deathrattle", "BEAST", "A", "Titus");
+        assert!(context.power_fit(&row).is_none());
+        row.title = "New title".into();
+        row.card_ids.insert("Titus".into(), "BG25_354".into());
+        assert!(context.power_fit(&row).is_some());
     }
 
     #[test]

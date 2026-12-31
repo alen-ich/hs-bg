@@ -40,6 +40,7 @@ struct RawBuild {
     name: Option<String>,
     title: Option<String>,
     strategy_title: Option<String>,
+    description: Option<String>,
     tier: Option<String>,
     difficulty: Option<String>,
     #[serde(default)]
@@ -63,6 +64,7 @@ struct NamedCard {
 }
 
 pub(crate) struct Build {
+    pub(crate) description: Option<String>,
     pub(crate) card_ids: BTreeMap<String, String>,
     pub(crate) title: String,
     pub(crate) tier: Option<String>,
@@ -109,8 +111,10 @@ pub(crate) fn ranked_builds<'a>(
             (6 - tier_rank(build.tier.as_deref())) as f64 * 0.65 + hero.build_bonus(build)
         };
         visible.sort_by(|a, b| {
-            score(b)
-                .total_cmp(&score(a))
+            hero.power_fit(b)
+                .is_some()
+                .cmp(&hero.power_fit(a).is_some())
+                .then_with(|| score(b).total_cmp(&score(a)))
                 .then_with(|| tier_rank(a.tier.as_deref()).cmp(&tier_rank(b.tier.as_deref())))
                 .then_with(|| a.title.cmp(&b.title))
         });
@@ -272,6 +276,7 @@ fn validated(dataset: Dataset, patch: &LivePatch, now: OffsetDateTime) -> Result
                 return None;
             }
             Some(Build {
+                description: raw.description.filter(|s| !s.trim().is_empty()),
                 card_ids,
                 title,
                 tier: raw.tier,

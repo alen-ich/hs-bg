@@ -317,6 +317,9 @@ pub(crate) struct OverlayWindow {
 }
 
 impl OverlayWindow {
+    pub(crate) fn bounds(&self) -> Option<ClientBounds> {
+        self.bounds
+    }
     pub(crate) fn handle(&self) -> HWND {
         self.hwnd
     }

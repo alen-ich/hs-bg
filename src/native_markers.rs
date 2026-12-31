@@ -5,16 +5,16 @@ use std::{io, ptr, sync::Arc};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT, SIZE},
     Graphics::Gdi::{
-        ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
-        CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateRoundRectRgn,
-        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
-        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
-        DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, GetDC, HALFTONE,
-        HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkMode,
-        SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
+        AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+        BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+        CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+        DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
+        DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, GdiFlush, GetDC,
+        HALFTONE, HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject,
+        SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
     },
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, ULW_COLORKEY,
+        CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, ULW_ALPHA,
         UpdateLayeredWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_POPUP,
     },
@@ -48,7 +48,7 @@ pub(crate) enum Kind {
     Odds {
         values: [u32; 3],
         partial: bool,
-        impact: [crate::battle::Impact; 2],
+        impact: Option<[crate::battle::Impact; 2]>,
     },
     Standard,
     Pinned {
@@ -123,9 +123,14 @@ impl Caption {
 impl MarkerSpec {
     pub(crate) fn valid(&self) -> bool {
         match self.kind {
-            Kind::Odds { values, .. } => {
-                (300..=660).contains(&self.width)
-                    && (52..=82).contains(&self.height)
+            Kind::Odds { values, impact, .. } => {
+                let (minimum, heights) = if impact.is_some() {
+                    (420, 88..=110)
+                } else {
+                    (300, 52..=62)
+                };
+                (minimum..=760).contains(&self.width)
+                    && heights.contains(&self.height)
                     && self.icons.is_empty()
                     && values.iter().all(|n| *n <= 100)
                     && values.iter().sum::<u32>() == 100
@@ -289,22 +294,14 @@ impl MarkerWindow {
         Ok(())
     }
 
-    fn paint(spec: &MarkerSpec) -> io::Result<(BitmapDc, u32)> {
+    fn paint(spec: &MarkerSpec) -> io::Result<BitmapDc> {
         if !spec.valid() {
             return Err(io::Error::other("Invalid marker dimensions"));
         }
-        let dc = BitmapDc::new(spec.width, spec.height)?;
-        let outer = RECT {
-            left: 0,
-            top: 0,
-            right: spec.width,
-            bottom: spec.height,
-        };
+        let mut dc = BitmapDc::new(spec.width * SCALE, spec.height * SCALE)?;
         let accent = spec.marker.accent.color();
         let primary =
             spec.marker.accent == Accent::Buy && spec.width <= 165 && spec.icons.is_empty();
-        let key = rgb(255, 0, 249);
-        fill(dc.mem, &outer, key)?;
         let title = if primary {
             crate::hud::BACKGROUND
         } else {
@@ -315,98 +312,15 @@ impl MarkerWindow {
         } else {
             crate::hud::TEXT
         };
-        paint_plate(dc.mem, spec, primary)?;
+        let cut = (spec.height / 4).clamp(4, 13);
+        paint_plate(dc.mem, spec, primary, cut)?;
         if let Kind::Odds {
             values,
             partial,
             impact,
         } = spec.kind
         {
-            let colors = [crate::hud::GREEN, crate::hud::MUTED, crate::hud::WARN];
-            let mut share = 0;
-            let width = spec.width - 20;
-            let tag = (spec.width / 7).clamp(50, 86);
-            let split = (spec.height - 8) / 2;
-            let compact = spec.width < 470;
-            for (i, target) in [tr!("Врагу", "To them"), tr!("Нам", "To us")]
-                .into_iter()
-                .enumerate()
-            {
-                draw_text(
-                    dc.mem,
-                    &impact[i].label(target, compact),
-                    RECT {
-                        left: 5 + (spec.width - 10) * i as i32 / 2,
-                        right: 5 + (spec.width - 10) * (i + 1) as i32 / 2,
-                        top: split + 1,
-                        bottom: spec.height - 9,
-                    },
-                    (spec.width / 45).clamp(11, 15),
-                    FW_SEMIBOLD,
-                    ink(crate::hud::TEXT),
-                )?;
-            }
-            let font = ((spec.width - tag) / 31).clamp(11, 18);
-            draw_text(
-                dc.mem,
-                &spec.marker.title,
-                RECT {
-                    left: 3,
-                    top: 1,
-                    right: tag,
-                    bottom: split + 2,
-                },
-                font,
-                FW_SEMIBOLD,
-                ink(crate::hud::GOLD),
-            )?;
-            for (i, amount) in values.into_iter().enumerate() {
-                let col = ink(colors[i]);
-                let name = if spec.width < 390 {
-                    [tr!("Поб.", "Win"), tr!("Нич.", "Tie"), tr!("Пор.", "Loss")][i]
-                } else {
-                    [
-                        tr!("Победа", "Win"),
-                        tr!("Ничья", "Tie"),
-                        tr!("Поражение", "Loss"),
-                    ][i]
-                };
-                let pct = if partial { "≈" } else { "" };
-                let label = if spec.width < 420 {
-                    format!("{name} {pct}{amount}%")
-                } else {
-                    format!("{name}  {pct}{amount}%")
-                };
-                let pos = i as i32;
-                draw_text(
-                    dc.mem,
-                    &label,
-                    RECT {
-                        left: tag + (spec.width - tag) * pos / 3,
-                        top: 1,
-                        right: tag + (spec.width - tag) * (pos + 1) / 3,
-                        bottom: split + 2,
-                    },
-                    font,
-                    FW_SEMIBOLD,
-                    col,
-                )?;
-                let left = 10 + share * width / 100;
-                share += amount as i32;
-                let right = 10 + share * width / 100;
-                if right > left {
-                    fill(
-                        dc.mem,
-                        &RECT {
-                            left,
-                            right,
-                            top: spec.height - 8,
-                            bottom: spec.height - 5,
-                        },
-                        col,
-                    )?;
-                }
-            }
+            paint_forecast(dc.mem, spec, values, impact, partial)?;
         } else if spec.kind == Kind::Scout {
             paint_scout(dc.mem, spec)?;
         } else if spec.kind == Kind::Zoom
@@ -437,11 +351,18 @@ impl MarkerWindow {
                 )?;
             }
         }
-        Ok((dc, key))
+        let mut output = BitmapDc::new(spec.width, spec.height)?;
+        resolve(
+            dc.pixels()?,
+            output.pixels()?,
+            spec.width as usize,
+            cut as usize,
+        );
+        Ok(output)
     }
 
     fn render(&self, spec: &MarkerSpec) -> io::Result<()> {
-        let (dc, key) = Self::paint(spec)?;
+        let dc = Self::paint(spec)?;
         let destination = POINT {
             x: spec.x,
             y: spec.y,
@@ -451,8 +372,13 @@ impl MarkerWindow {
             cx: spec.width,
             cy: spec.height,
         };
-        // SAFETY: The bitmap and DC live through this call. Only the exact
-        // corner key is transparent. GDI text and portraits stay opaque.
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: The premultiplied BGRA bitmap and DC live through this call.
         let ok = unsafe {
             UpdateLayeredWindow(
                 self.hwnd,
@@ -461,9 +387,9 @@ impl MarkerWindow {
                 &size,
                 dc.mem,
                 &source,
-                key,
-                ptr::null(),
-                ULW_COLORKEY,
+                0,
+                &blend,
+                ULW_ALPHA,
             )
         };
         if ok == 0 {
@@ -492,11 +418,56 @@ impl Drop for MarkerWindow {
     }
 }
 
+// GDI regions are binary. Rasterize in device pixels at a higher resolution,
+// keeping layout and hit testing in the original window coordinates.
+const SCALE: i32 = 3;
+
+fn scaled(r: RECT) -> RECT {
+    RECT {
+        left: r.left * SCALE,
+        top: r.top * SCALE,
+        right: r.right * SCALE,
+        bottom: r.bottom * SCALE,
+    }
+}
+
+fn resolve(src: &[[u8; 4]], dst: &mut [[u8; 4]], width: usize, cut: usize) {
+    const N: usize = SCALE as usize;
+    const COUNT: u16 = (N * N) as u16;
+    let height = dst.len() / width;
+    for (y, row) in dst.chunks_exact_mut(width).enumerate() {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let mut sum = [0u16; 3];
+            for dy in 0..N {
+                let start = ((y * N + dy) * width + x) * N;
+                for sample in &src[start..start + N] {
+                    for c in 0..3 {
+                        sum[c] += u16::from(sample[c]);
+                    }
+                }
+            }
+            // A 45-degree cut passes through exactly half of each boundary
+            // pixel. GDI leaves alpha undefined, including on text and art.
+            let distance = x.min(width - 1 - x) + y.min(height - 1 - y);
+            let [b, g, r] = sum.map(|v| ((v + COUNT / 2) / COUNT) as u8);
+            *pixel = if distance >= cut {
+                [b, g, r, 255]
+            } else if distance + 1 == cut {
+                [b.div_ceil(2), g.div_ceil(2), r.div_ceil(2), 128]
+            } else {
+                [0; 4]
+            };
+        }
+    }
+}
+
 struct BitmapDc {
     screen: HDC,
     mem: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
+    bits: *mut [u8; 4],
+    len: usize,
 }
 impl BitmapDc {
     fn new(width: i32, height: i32) -> io::Result<Self> {
@@ -512,11 +483,19 @@ impl BitmapDc {
                 ReleaseDC(ptr::null_mut(), screen);
                 return Err(io::Error::other("CreateCompatibleDC failed"));
             }
-            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            let mut bits = ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                screen,
+                &dib_format(width, height),
+                DIB_RGB_COLORS,
+                &mut bits,
+                ptr::null_mut(),
+                0,
+            );
             if bitmap.is_null() {
                 DeleteDC(mem);
                 ReleaseDC(ptr::null_mut(), screen);
-                return Err(io::Error::other("CreateCompatibleBitmap failed"));
+                return Err(io::Error::other("CreateDIBSection failed"));
             }
             let previous = SelectObject(mem, bitmap);
             if previous.is_null() || previous as isize == -1 {
@@ -525,12 +504,28 @@ impl BitmapDc {
                 ReleaseDC(ptr::null_mut(), screen);
                 return Err(io::Error::other("SelectObject bitmap failed"));
             }
+            let len = (width * height) as usize;
+            let bits = bits.cast::<[u8; 4]>();
+            bits.write_bytes(0, len);
             Ok(Self {
                 screen,
                 mem,
                 bitmap,
                 previous,
+                bits,
+                len,
             })
+        }
+    }
+
+    fn pixels(&mut self) -> io::Result<&mut [[u8; 4]]> {
+        // SAFETY: This DC owns the top-down 32-bit DIB. Complete pending
+        // draws before CPU access. No GDI calls use it during this borrow.
+        unsafe {
+            if GdiFlush() == 0 {
+                return Err(io::Error::other("GdiFlush failed"));
+            }
+            Ok(std::slice::from_raw_parts_mut(self.bits, self.len))
         }
     }
 }
@@ -555,6 +550,8 @@ fn ink(c: eframe::egui::Color32) -> u32 {
 }
 
 fn rounded(dc: HDC, rect: &RECT, radius: i32, color: u32) -> io::Result<()> {
+    let rect = scaled(*rect);
+    let radius = radius * SCALE;
     // SAFETY: FillRgn uses the two owned GDI resources synchronously.
     // Neither is selected into the DC or retained by the window.
     unsafe {
@@ -590,7 +587,7 @@ fn fill(dc: HDC, rect: &RECT, color: u32) -> io::Result<()> {
         if brush.is_null() {
             return Err(io::Error::other("CreateSolidBrush failed"));
         }
-        let result = FillRect(dc, rect, brush);
+        let result = FillRect(dc, &scaled(*rect), brush);
         DeleteObject(brush);
         if result == 0 {
             Err(io::Error::other("FillRect failed"))
@@ -629,17 +626,15 @@ fn clipped(
     }
 }
 
-fn enamel(dc: HDC, bounds: RECT, cut: i32, top: Color32, bottom: Color32) -> io::Result<()> {
-    use windows_sys::Win32::Graphics::Gdi::{
-        CreatePolygonRgn, GRADIENT_FILL_RECT_V, GRADIENT_RECT, GdiGradientFill, TRIVERTEX, WINDING,
-    };
+fn cut_region(bounds: RECT, cut: i32) -> windows_sys::Win32::Graphics::Gdi::HRGN {
+    use windows_sys::Win32::Graphics::Gdi::{CreatePolygonRgn, WINDING};
     let RECT {
         left: l,
         top: t,
         right: r,
         bottom: b,
-    } = bounds;
-    let d = cut.min((r - l) / 2).min((b - t) / 2);
+    } = scaled(bounds);
+    let d = (cut * SCALE).min((r - l) / 2).min((b - t) / 2);
     let shape = [
         (l + d, t),
         (r - d, t),
@@ -651,6 +646,20 @@ fn enamel(dc: HDC, bounds: RECT, cut: i32, top: Color32, bottom: Color32) -> io:
         (l, t + d),
     ]
     .map(|(x, y)| POINT { x, y });
+    // SAFETY: CreatePolygonRgn copies the points. The caller passes the region to clipped.
+    unsafe { CreatePolygonRgn(shape.as_ptr(), shape.len() as i32, WINDING) }
+}
+
+fn enamel(dc: HDC, bounds: RECT, cut: i32, top: Color32, bottom: Color32) -> io::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GRADIENT_FILL_RECT_V, GRADIENT_RECT, GdiGradientFill, TRIVERTEX,
+    };
+    let RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    } = scaled(bounds);
     let vertex = |x, y, c: Color32| TRIVERTEX {
         x,
         y,
@@ -664,9 +673,7 @@ fn enamel(dc: HDC, bounds: RECT, cut: i32, top: Color32, bottom: Color32) -> io:
         UpperLeft: 0,
         LowerRight: 1,
     };
-    // SAFETY: The point array lives for the synchronous region creation.
-    let region = unsafe { CreatePolygonRgn(shape.as_ptr(), shape.len() as i32, WINDING) };
-    clipped(dc, region, || {
+    clipped(dc, cut_region(bounds, cut), || {
         // SAFETY: Both indices refer to the two stack vertices for this draw.
         let ok = unsafe {
             GdiGradientFill(
@@ -686,7 +693,7 @@ fn enamel(dc: HDC, bounds: RECT, cut: i32, top: Color32, bottom: Color32) -> io:
     })
 }
 
-fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool) -> io::Result<()> {
+fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool, cut: i32) -> io::Result<()> {
     let (w, h) = (spec.width, spec.height);
     let r = |d| RECT {
         left: d,
@@ -694,7 +701,6 @@ fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool) -> io::Result<()> {
         right: w - d,
         bottom: h - d,
     };
-    let cut = (h / 4).clamp(4, 13);
     let accent = spec.marker.accent.color();
     let brass = matches!(
         spec.kind,
@@ -708,7 +714,7 @@ fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool) -> io::Result<()> {
     enamel(
         dc,
         r(0),
-        cut,
+        0, // Resolve the outer corners with fractional alpha after painting.
         if primary { INK } else { tint(edge, LIGHT, 24) },
         tint(INK, edge, 59),
     )?;
@@ -780,6 +786,184 @@ fn paint_plate(dc: HDC, spec: &MarkerSpec, primary: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn paint_forecast(
+    dc: HDC,
+    spec: &MarkerSpec,
+    values: [u32; 3],
+    impact: Option<[crate::battle::Impact; 2]>,
+    partial: bool,
+) -> io::Result<()> {
+    use crate::hud::forecast::{self, Item};
+    use eframe::egui::{Rect, pos2};
+    let (w, h) = (spec.width, spec.height);
+    let badge = if impact.is_some() {
+        (w / 8).clamp(72, 92)
+    } else {
+        78
+    };
+    let gutter = (w / 48).clamp(8, 16);
+    let rim = |d| RECT {
+        left: 7 + d,
+        top: 6 + d,
+        right: 7 + badge - d,
+        bottom: h - 6 - d,
+    };
+    enamel(dc, rim(0), 8, BRASS, tint(BRASS, INK, 25))?;
+    enamel(
+        dc,
+        rim(1),
+        7,
+        Color32::from_rgb(73, 55, 39),
+        Color32::from_rgb(45, 35, 32),
+    )?;
+    let center = 7 + badge / 2;
+    fill(
+        dc,
+        &RECT {
+            left: center - 13,
+            right: center + 13,
+            top: 6,
+            bottom: 8,
+        },
+        ink(LIGHT),
+    )?;
+    enamel(
+        dc,
+        RECT {
+            left: center - 3,
+            right: center + 4,
+            top: h - 10,
+            bottom: h - 3,
+        },
+        3,
+        LIGHT,
+        BRASS,
+    )?;
+    let counter = impact.is_some() && !spec.marker.detail.is_empty();
+    if impact.is_some() {
+        swords(
+            dc,
+            center,
+            if counter {
+                h / 4
+            } else {
+                7 + (h - 12) * 3 / 10
+            },
+            ((h - 12) / 5).clamp(8, 13),
+        )?;
+    } else {
+        draw_text(
+            dc,
+            tr!("Прошлый", "Previous"),
+            RECT {
+                top: 8,
+                bottom: h / 2,
+                ..rim(1)
+            },
+            12,
+            FW_NORMAL,
+            ink(LIGHT),
+        )?;
+    }
+    draw_text(
+        dc,
+        &spec.marker.title,
+        RECT {
+            top: if counter { h * 43 / 100 } else { h / 2 },
+            bottom: if counter { h * 68 / 100 } else { h - 8 },
+            ..rim(1)
+        },
+        (h / 4 - 1).clamp(12, 17).min(badge / 5),
+        FW_SEMIBOLD,
+        ink(LIGHT),
+    )?;
+    if counter {
+        draw_text(
+            dc,
+            &spec.marker.detail,
+            RECT {
+                top: h * 68 / 100,
+                bottom: h - 10,
+                ..rim(1)
+            },
+            (badge / 6).clamp(12, 14),
+            FW_SEMIBOLD,
+            ink(crate::hud::TEXT),
+        )?;
+    }
+    let area = Rect::from_min_max(
+        pos2((7 + badge + gutter) as f32, 7.),
+        pos2((w - gutter) as f32, (h - 9) as f32),
+    );
+    let bounds = |r: Rect| RECT {
+        left: r.left().round() as i32,
+        right: r.right().round() as i32,
+        top: r.top().round() as i32,
+        bottom: r.bottom().round() as i32,
+    };
+    for item in forecast::layout(area, values, impact, partial) {
+        match item {
+            Item::Fill(r, col) => fill(dc, &bounds(r), ink(col))?,
+            Item::Text {
+                rect,
+                text,
+                size,
+                bold,
+                color,
+            } => draw_text(
+                dc,
+                &text,
+                bounds(rect),
+                size.round() as i32,
+                if bold { FW_SEMIBOLD } else { FW_NORMAL },
+                ink(color),
+            )?,
+        }
+    }
+    Ok(())
+}
+
+// Same crossed blades as the Match tab, drawn into the native strip's bitmap.
+fn swords(dc: HDC, x: i32, y: i32, radius: i32) -> io::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{CreatePolygonRgn, WINDING};
+    let area = RECT {
+        left: x - radius,
+        top: y - radius,
+        right: x + radius + 1,
+        bottom: y + radius + 1,
+    };
+    for sign in [-1, 1] {
+        let part = |path: &[(i32, i32)], color| {
+            let pts = path
+                .iter()
+                .map(|&(u, v)| POINT {
+                    x: x * SCALE + sign * u * radius * SCALE / 10,
+                    y: y * SCALE + v * radius * SCALE / 10,
+                })
+                .collect::<Vec<_>>();
+            // SAFETY: CreatePolygonRgn copies the live vertices. clipped owns the region.
+            let region = unsafe { CreatePolygonRgn(pts.as_ptr(), pts.len() as i32, WINDING) };
+            clipped(dc, region, || fill(dc, &area, ink(color)))
+        };
+        part(
+            &[
+                (-9, 7),
+                (-5, 3),
+                (-8, 0),
+                (-6, -2),
+                (2, 6),
+                (0, 8),
+                (-3, 5),
+                (-7, 9),
+            ],
+            BRASS,
+        )?;
+        part(&[(-4, 1), (5, -8), (10, -10), (9, -5), (-1, 4)], LIGHT)?;
+        part(&[(-4, 1), (5, -8), (10, -10), (-3, 2)], crate::hud::TEXT)?;
+    }
+    Ok(())
+}
+
 fn paint_strip(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
     let w = spec.width;
     let h = spec.height;
@@ -840,6 +1024,7 @@ fn blit(dc: HDC, pixels: &[u8], [w, h]: [i32; 2], r: RECT) -> bool {
         return false;
     }
     let format = dib_format(w, h);
+    let r = scaled(r);
     // SAFETY: The checked top-down 32-bit buffer is live throughout the blit.
     unsafe {
         SetStretchBltMode(dc, HALFTONE);
@@ -862,176 +1047,15 @@ fn blit(dc: HDC, pixels: &[u8], [w, h]: [i32; 2], r: RECT) -> bool {
     }
 }
 
-// Render once on hover. Both the native popup and egui consume the same pixels.
-pub(crate) fn render_face(
-    card: &crate::hero_stats::CardFace,
-    art: Option<&[u8]>,
-) -> io::Result<Vec<u8>> {
-    use windows_sys::Win32::Graphics::Gdi::{CreateEllipticRgn, GetDIBits, SelectClipRgn};
-    let canvas = BitmapDc::new(FACE_W, FACE_H)?;
-    let dc = canvas.mem;
-    let r = |left, top, right, bottom| RECT {
-        left,
-        top,
-        right,
-        bottom,
-    };
-    let edge = rgb(52, 29, 21);
-    let bronze = rgb(158, 94, 39);
-    let gold = rgb(239, 189, 95);
-    let light = rgb(255, 232, 170);
-    let wood = rgb(91, 49, 31);
-    let ink = rgb(50, 29, 18);
-    let cream = rgb(248, 225, 178);
-    let white = rgb(255, 248, 225);
-    fill(dc, &r(0, 0, 288, 396), rgb(19, 23, 33))?;
-    for (offset, color) in [(0, edge), (2, gold), (4, bronze), (8, wood), (11, edge)] {
-        rounded(
-            dc,
-            &r(10 + offset, 7 + offset, 278 - offset, 388 - offset),
-            25 - offset,
-            color,
-        )?;
+mod face;
+pub(crate) use face::render_face;
+
+fn ellipse(bounds: RECT) -> windows_sys::Win32::Graphics::Gdi::HRGN {
+    let r = scaled(bounds);
+    // SAFETY: The caller transfers ownership of the returned region to clipped.
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::CreateEllipticRgn(r.left, r.top, r.right, r.bottom)
     }
-    rounded(dc, &r(24, 196, 264, 373), 13, cream)?;
-    rounded(dc, &r(29, 200, 259, 368), 10, rgb(233, 204, 149))?;
-    rounded(dc, &r(31, 201, 257, 366), 9, cream)?;
-    for (d, color) in [(0, bronze), (4, light), (6, edge)] {
-        rounded(dc, &r(39 + d, 13 + d, 249 - d, 223 - d), 105 - d, color)?;
-    }
-    // SAFETY: The clip is copied by SelectClipRgn and reset before drawing text.
-    let clipped = unsafe {
-        let ellipse = CreateEllipticRgn(48, 22, 240, 214);
-        if ellipse.is_null() {
-            false
-        } else {
-            let ok = SelectClipRgn(dc, ellipse) > 0;
-            DeleteObject(ellipse);
-            ok
-        }
-    };
-    if clipped {
-        let drawn = art.is_some_and(|p| blit(dc, p, [ART_SIDE as i32; 2], r(48, 22, 240, 214)));
-        unsafe {
-            SelectClipRgn(dc, ptr::null_mut());
-        }
-        if !drawn {
-            draw_text(
-                dc,
-                &card.name.chars().take(1).collect::<String>(),
-                r(56, 35, 232, 169),
-                72,
-                FW_SEMIBOLD,
-                gold,
-            )?;
-        }
-    }
-    let badge = |x: i32, y: i32, color: u32, value: String, size: i32| -> io::Result<()> {
-        for (d, tint) in [(0, edge), (2, light), (4, bronze), (6, color)] {
-            rounded(
-                dc,
-                &r(x - 29 + d, y - 29 + d, x + 29 - d, y + 29 - d),
-                29 - d,
-                tint,
-            )?;
-        }
-        draw_text(
-            dc,
-            &value,
-            r(x - 26, y - 26, x + 26, y + 29),
-            size,
-            FW_SEMIBOLD,
-            edge,
-        )?;
-        draw_text(
-            dc,
-            &value,
-            r(x - 26, y - 29, x + 26, y + 26),
-            size,
-            FW_SEMIBOLD,
-            white,
-        )
-    };
-    badge(35, 36, rgb(103, 49, 154), format!("T{}", card.tier), 22)?;
-    if let Some(price) = card.price {
-        badge(
-            253,
-            36,
-            if card.health_price {
-                rgb(172, 35, 40)
-            } else {
-                rgb(171, 105, 8)
-            },
-            price.to_string(),
-            27,
-        )?;
-    }
-    for (d, color) in [(0, edge), (2, gold), (4, bronze), (6, rgb(87, 38, 29))] {
-        rounded(dc, &r(5 + d, 174 + d, 283 - d, 230 - d), 13 - d, color)?;
-    }
-    let title_size = if card.name.chars().count() <= 21 {
-        20
-    } else {
-        16
-    };
-    draw_label(
-        dc,
-        &card.name,
-        r(16, 180, 272, 224),
-        title_size,
-        FW_SEMIBOLD,
-        white,
-        DT_WORDBREAK,
-    )?;
-    let length = card.text.chars().count();
-    let font = if length > 102 {
-        14
-    } else if length > 78 {
-        16
-    } else if length > 54 {
-        17
-    } else {
-        19
-    };
-    draw_label(
-        dc,
-        &card.text,
-        r(37, 232, 251, 342),
-        font,
-        FW_SEMIBOLD,
-        ink,
-        DT_WORDBREAK,
-    )?;
-    let tribe = crate::i18n::tribe(&card.tribe);
-    rounded(dc, &r(59, 344, 229, 379), 15, bronze)?;
-    rounded(dc, &r(61, 346, 227, 377), 13, wood)?;
-    draw_text(dc, &tribe, r(63, 346, 225, 377), 16, FW_SEMIBOLD, white)?;
-    if let Some((attack, health)) = card.stats {
-        badge(32, 361, rgb(183, 111, 8), attack.to_string(), 29)?;
-        badge(256, 361, rgb(177, 38, 42), health.to_string(), 29)?;
-    }
-    let mut pixels = vec![0_u8; (FACE_W * FACE_H * 4) as usize];
-    let mut format = dib_format(FACE_W, FACE_H);
-    // SAFETY: Detach our bitmap before GetDIBits. The DC owns no references to
-    // pixels, which holds exactly FACE_H rows at FACE_W * 4 bytes per row.
-    let rows = unsafe {
-        if SelectObject(dc, canvas.previous) != canvas.bitmap {
-            return Err(io::Error::last_os_error());
-        }
-        GetDIBits(
-            canvas.screen,
-            canvas.bitmap,
-            0,
-            FACE_H as u32,
-            pixels.as_mut_ptr().cast(),
-            &mut format,
-            DIB_RGB_COLORS,
-        )
-    };
-    if rows != FACE_H {
-        return Err(io::Error::other("Could not read card bitmap"));
-    }
-    Ok(pixels)
 }
 
 fn paint_icon(dc: HDC, item: &Icon, x: i32, y: i32, size: i32) -> io::Result<()> {
@@ -1051,16 +1075,7 @@ fn paint_icon(dc: HDC, item: &Icon, x: i32, y: i32, size: i32) -> io::Result<()>
     rounded(dc, &badge(0), size / 2, ink(edge))?;
     rounded(dc, &badge(1), size / 2, ink(INK))?;
     let inner = badge(ring);
-    // SAFETY: The returned region belongs to clipped and stays within this tile.
-    let region = unsafe {
-        windows_sys::Win32::Graphics::Gdi::CreateEllipticRgn(
-            inner.left,
-            inner.top,
-            inner.right,
-            inner.bottom,
-        )
-    };
-    clipped(dc, region, || {
+    clipped(dc, ellipse(inner), || {
         if item
             .bitmap
             .as_ref()
@@ -1432,25 +1447,12 @@ fn draw_text(
     )
 }
 
-fn draw_label(
-    dc: HDC,
-    text: &str,
-    mut rect: RECT,
-    height: i32,
-    weight: u32,
-    color: u32,
-    flags: u32,
-) -> io::Result<()> {
+fn with_font<T>(dc: HDC, height: i32, weight: u32, paint: impl FnOnce() -> T) -> io::Result<T> {
     let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-    let text: Vec<u16> = text.encode_utf16().collect();
-    if text.is_empty() {
-        return Ok(());
-    }
-    // SAFETY: The font is selected only while drawing and restored before
-    // deletion. DrawTextW receives a valid UTF-16 buffer and explicit length.
+    // SAFETY: Restore the previous font before deleting the temporary one.
     unsafe {
         let font = CreateFontW(
-            -height,
+            -height * SCALE,
             0,
             0,
             0,
@@ -1473,6 +1475,29 @@ fn draw_label(
             DeleteObject(font);
             return Err(io::Error::other("SelectObject font failed"));
         }
+        let result = paint();
+        SelectObject(dc, old);
+        DeleteObject(font);
+        Ok(result)
+    }
+}
+
+fn draw_label(
+    dc: HDC,
+    text: &str,
+    rect: RECT,
+    height: i32,
+    weight: u32,
+    color: u32,
+    flags: u32,
+) -> io::Result<()> {
+    let mut rect = scaled(rect);
+    let text: Vec<u16> = text.encode_utf16().collect();
+    if text.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: DrawTextW receives a live UTF-16 buffer and explicit length.
+    with_font(dc, height, weight, || unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, color);
         if flags & DT_WORDBREAK != 0 {
@@ -1493,10 +1518,7 @@ fn draw_label(
             &mut rect,
             DT_CENTER | flags | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
-        SelectObject(dc, old);
-        DeleteObject(font);
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1538,14 +1560,43 @@ mod preview;
 mod tests {
     use super::*;
     #[test]
+    fn marker_edges_use_partial_coverage_and_opaque_interiors() {
+        let spec = preview::example_odds();
+        let mut dc = MarkerWindow::paint(&spec).unwrap();
+        let pixels = dc.pixels().unwrap();
+        let w = spec.width as usize;
+        for x in [0, w - 1] {
+            assert_eq!(pixels[x], [0; 4]);
+            let [b, g, r, a] = pixels[12 * w + x];
+            assert_eq!(a, 128);
+            assert!(r > 0 && r <= a && g <= a && b <= a);
+            assert_eq!(pixels[13 * w + x][3], 255);
+        }
+        assert!(
+            pixels[13 * w..pixels.len() - 13 * w]
+                .iter()
+                .all(|p| p[3] == 255)
+        );
+    }
+
+    #[test]
+    fn supersampled_edges_blend_with_the_background() {
+        let mut samples = [[0; 4]; (SCALE * SCALE) as usize];
+        samples[..SCALE as usize].fill([240, 150, 60, 0]);
+        let mut pixel = [[0; 4]];
+        resolve(&samples, &mut pixel, 1, 0);
+        assert_eq!(pixel[0], [80, 50, 20, 255]);
+    }
+
+    #[test]
     fn combat_odds_render_in_an_invisible_window_and_reject_invalid_totals() {
         let window = MarkerWindow::new().unwrap();
-        for (width, height, partial) in [(300, 52, true), (660, 82, false)] {
+        for (width, height, partial) in [(420, 88, true), (660, 104, false), (760, 110, true)] {
             let mut spec = MarkerSpec {
                 kind: Kind::Odds {
                     values: [0, 0, 100],
                     partial,
-                    impact: Default::default(),
+                    impact: Some(Default::default()),
                 },
                 x: 0,
                 y: 0,
@@ -1562,13 +1613,13 @@ mod tests {
             spec.kind = Kind::Odds {
                 values: [51, 5, 44],
                 partial,
-                impact: Default::default(),
+                impact: Some(Default::default()),
             };
             window.render(&spec).unwrap();
             spec.kind = Kind::Odds {
                 values: [51, 5, 45],
                 partial,
-                impact: Default::default(),
+                impact: Some(Default::default()),
             };
             assert!(window.render(&spec).is_err());
         }
@@ -1580,6 +1631,39 @@ mod tests {
         let spec = preview::example_odds();
         let image = preview::marker_image(&spec);
         preview::save(&image, "target/combat-strip.jpg");
+        let mut narrow = spec;
+        narrow.width = 420;
+        narrow.height = 88;
+        narrow.marker.detail = "×512…".into();
+        preview::save(
+            &preview::marker_image(&narrow),
+            "target/combat-strip-small.jpg",
+        );
+        narrow.marker.detail = "×10 000".into();
+        narrow.kind = Kind::Odds {
+            values: [0, 0, 100],
+            partial: true,
+            impact: Some([
+                Default::default(),
+                crate::battle::Impact {
+                    damage_tenths: Some(150),
+                    lethal_pct: Some(100),
+                },
+            ]),
+        };
+        preview::save(
+            &preview::marker_image(&narrow),
+            "target/combat-strip-limit.jpg",
+        );
+        narrow.width = 340;
+        narrow.height = 52;
+        narrow.marker.detail.clear();
+        narrow.kind = Kind::Odds {
+            values: [68, 9, 23],
+            partial: true,
+            impact: None,
+        };
+        preview::save(&preview::marker_image(&narrow), "target/previous-strip.jpg");
     }
 
     #[test]

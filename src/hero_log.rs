@@ -268,6 +268,7 @@ impl MatchLog {
 #[derive(Default)]
 pub(crate) struct LogReader {
     pub(crate) game: MatchLog,
+    pub(crate) recording: Option<crate::recruit::recording::Recorder>,
     pub(crate) finished: Vec<crate::history::Record>,
     process_start: Option<SystemTime>,
     file: Option<PathBuf>,
@@ -283,12 +284,18 @@ impl LogReader {
         self.file.is_some() && !self.caught_up
     }
 
-    pub(crate) fn poll(&mut self, directory: &Path, started: SystemTime) {
+    pub(crate) fn poll(&mut self, directory: &Path, started: SystemTime, archive: Option<&Path>) {
         if self.process_start != Some(started) {
             *self = Self {
                 process_start: Some(started),
                 ..Self::default()
             };
+        }
+        if let Some(folder) = archive {
+            self.recording
+                .get_or_insert_with(|| crate::recruit::recording::Recorder::new(folder));
+        } else {
+            self.recording = None;
         }
         let now = Instant::now();
         if self
@@ -315,6 +322,9 @@ impl LogReader {
     }
 
     fn reset_tail(&mut self) {
+        if let Some(rec) = &mut self.recording {
+            rec.reset();
+        }
         self.offset = 0;
         self.pending.clear();
         self.caught_up = false;
@@ -376,6 +386,9 @@ impl LogReader {
             let text = String::from_utf8_lossy(line);
             let was_complete = self.game.recruit.complete;
             self.game.line(&text);
+            if let Some(rec) = &mut self.recording {
+                rec.observe(&self.game, &text);
+            }
             if !was_complete
                 && self.game.recruit.complete
                 && let Some(session) = session
@@ -412,6 +425,27 @@ fn latest_power_log(directory: &Path, started: SystemTime) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires HS_BG_TEST_POWER_LOG and HS_BG_RECORD_DIR"]
+    fn archive_solo_combats() -> std::io::Result<()> {
+        use std::env;
+        let root = std::path::PathBuf::from(env::var_os("HS_BG_RECORD_DIR").unwrap());
+        let mut reader = LogReader {
+            recording: Some(crate::recruit::recording::Recorder::new(&root)),
+            ..Default::default()
+        };
+        for path in env::split_paths(&env::var_os("HS_BG_TEST_POWER_LOG").unwrap()) {
+            reader.file = Some(path);
+            reader.reset_tail();
+            while !reader.caught_up {
+                reader.read_chunk()?;
+            }
+        }
+        let recorder = reader.recording.take().unwrap();
+        recorder.finish();
+        Ok(())
+    }
+
     use super::{LogReader, MatchLog};
 
     #[test]

@@ -62,6 +62,9 @@ impl Layout {
     pub fn position_enabled(&self) -> bool {
         self.enabled[2]
     }
+    pub fn direction_enabled(&self) -> bool {
+        self.enabled[1]
+    }
     pub fn opponent_enabled(&self) -> bool {
         self.enabled[3]
     }
@@ -196,15 +199,26 @@ pub fn combat_bar(
     game: ClientBounds,
     panel: ClientBounds,
     odds: crate::battle::CombatOdds,
+    previous: bool,
 ) -> Option<MarkerSpec> {
     let mut spec = odds_rect(
         rect(game.origin(), game.size()),
         rect(panel.origin(), panel.size()),
         odds.values,
         odds.partial,
-        odds.impact,
+        (!previous).then_some(odds.impact),
     )?;
     spec.marker.title = tf!("Бой {}", "Fight {}", odds.turn);
+    if !previous {
+        let n = odds.trials;
+        let count = if n >= 1000 {
+            format!("{} {:03}", n / 1000, n % 1000)
+        } else {
+            n.to_string()
+        };
+        let pending = if odds.running { "…" } else { "" };
+        spec.marker.detail = format!("×{count}{pending}");
+    }
     Some(spec)
 }
 fn odds_rect(
@@ -212,10 +226,22 @@ fn odds_rect(
     panel: Rect,
     values: [u32; 3],
     partial: bool,
-    impact: [crate::battle::Impact; 2],
+    impact: Option<[crate::battle::Impact; 2]>,
 ) -> Option<MarkerSpec> {
-    let y = game.top() + (game.height() * 0.012).round();
-    let height = (game.height() / 16.).round().clamp(52., 82.);
+    let y = game.top() + (game.height() * 0.006).round();
+    let (height, target, minimum) = if impact.is_some() {
+        (
+            (game.height() * 0.096).round().clamp(88., 110.),
+            (game.width() * 0.42).clamp(480., 760.),
+            420.,
+        )
+    } else {
+        (
+            (game.height() * 0.055).round().clamp(52., 62.),
+            (game.width() * 0.25).clamp(340., 440.),
+            300.,
+        )
+    };
     let left = game.left() + 6.;
     let right = game.right() - 6.;
     let top = if y + height > game.bottom() {
@@ -229,8 +255,8 @@ fn odds_rect(
         [(left, right), (left, right)]
     };
     let (a, b) = options.into_iter().max_by_key(|(l, r)| (r - l) as i32)?;
-    let width = (game.width() * 0.36).clamp(420., 660.).min(b - a).floor();
-    if width < 300. {
+    let width = target.min(b - a).floor();
+    if width < minimum {
         return None;
     }
     let x = (game.center().x - width / 2.).clamp(a, b - width).round();
@@ -699,7 +725,7 @@ impl Scene<'_> {
                     opponent_popup(area, &required, strip.clone())
                 })
                 .or_else(|| {
-                    // The full board wins on very small clients. The odds move into the HUD.
+                    // The full board temporarily hides the top strip on small clients.
                     if strip.1.is_empty() {
                         return None;
                     }
@@ -847,13 +873,9 @@ impl Scene<'_> {
                     },
                 )
             }
-            1 if self.plan.pivot.is_some() => {
+            1 if self.plan.pinned.is_some() && self.plan.pivot.is_some() => {
                 let p = self.plan.pivot.as_ref()?;
-                let label = if self.plan.pinned.is_some() {
-                    tr!("Переход", "Pivot")
-                } else {
-                    tr!("Направление", "Direction")
-                };
+                let label = tr!("Переход", "Pivot");
                 (
                     format!("{label} · {}", crate::i18n::build(&p.title)),
                     p.reason.clone(),
@@ -937,7 +959,11 @@ mod tests {
             let area = rect([-800, 22], [w, 810]);
             for x in [-800, -800 + w - 332] {
                 let panel = rect([x, 22], [332, 520]);
-                let spec = odds_rect(area, panel, [51, 3, 46], true, Default::default()).unwrap();
+                let previous = odds_rect(area, panel, [51, 3, 46], true, None).unwrap();
+                let spec =
+                    odds_rect(area, panel, [51, 3, 46], true, Some(Default::default())).unwrap();
+                assert!(previous.width < spec.width && previous.height <= spec.height);
+                assert!(matches!(previous.kind, Kind::Odds { impact: None, .. }));
                 let bar = rect([spec.x, spec.y], [spec.width, spec.height]);
                 assert!(!panel.intersects(bar) && area.contains_rect(bar));
                 if w >= 1280 {
@@ -951,7 +977,7 @@ mod tests {
                 rect([10, 0], [620, 240]),
                 [100, 0, 0],
                 false,
-                Default::default()
+                Some(Default::default())
             )
             .is_none()
         );
