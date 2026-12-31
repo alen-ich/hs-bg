@@ -154,19 +154,26 @@ dialog.addEventListener('click', event => {
   if (event.target === dialog && !dialog.matches(':hover')) dialog.close();
 });
 
-function openLinkedDetails() {
-  if (location.hash === '#privacy') {
+function openLinkedDetails(hash) {
+  if (hash === '#privacy') {
     const details = document.querySelector('#match-data');
     details.open = true;
     details.scrollIntoView();
     return;
   }
-  if (['#verify', '#match-data'].includes(location.hash)) {
-    document.getElementById(location.hash.slice(1)).open = true;
+  if (['#verify', '#match-data'].includes(hash)) {
+    document.getElementById(hash.slice(1)).open = true;
   }
 }
-window.addEventListener('hashchange', openLinkedDetails);
-openLinkedDetails();
+for (const link of document.querySelectorAll('a[href="#verify"], a[href="#match-data"]')) {
+  link.addEventListener('click', event => {
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      openLinkedDetails(link.hash);
+    }
+  });
+}
+window.addEventListener('hashchange', () => openLinkedDetails(location.hash));
+openLinkedDetails(location.hash);
 
 if (navigator.share) {
   for (const link of document.querySelectorAll('[data-share]')) {

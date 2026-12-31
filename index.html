@@ -25,8 +25,8 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Прогноз боя, закреплённая сборка и совет по покупке в Rollbert">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="style.css?v=landing-3">
-  <script defer src="site.js?v=landing-3"></script>
+  <link rel="stylesheet" href="style.css?v=landing-4">
+  <script defer src="site.js?v=landing-4"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -70,7 +70,7 @@
         <p class="download-trust"><a href="https://github.com/alen-ich/hs-bg">Код на GitHub</a><span>Не читает память игры · Без аккаунта</span></p>
         <div class="notes desktop-download">
           <a href="#verify">Проверить ZIP (SHA-256)</a>
-          <span>Windows x64 · ZIP · <span data-release-size>5,3 МБ</span> · <span data-release-version>v0.4.18</span></span>
+          <span>Windows x64 · ZIP · <span data-release-size>5,7 МБ</span> · <span data-release-version>v0.4.20</span></span>
         </div>
         <a class="forecast" href="#features">
           <span class="plate">
@@ -119,7 +119,7 @@
       </div>
       <a class="preview" href="assets/overlay-preview.jpg" data-preview-link>
         <span class="crop"><img width="1052" height="410" referrerpolicy="no-referrer" src="assets/overlay-preview.jpg" alt=""></span>
-        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span>Открыть снимок целиком</span> · <span id="preview-version">v0.4.12</span></span>
+        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span>Открыть снимок целиком</span> · <span id="preview-version">v0.4.20</span></span>
       </a>
     </section>
     <section id="coach" class="wrap section split" aria-labelledby="coach-title">
@@ -171,7 +171,7 @@
         <h2>Rollbert для Windows</h2>
         <a class="button primary desktop-download" href="Rollbert-Windows-x64.zip" download data-download><svg aria-hidden="true"><use href="#windows"/></svg><span>Скачать для Windows</span></a>
         <a class="button primary mobile-share" data-share="https://alen-ich.github.io/hs-bg/" href="mailto:?subject=Rollbert&amp;body=https%3A%2F%2Falen-ich.github.io%2Fhs-bg%2F"><svg aria-hidden="true"><use href="#share"/></svg><span>Отправить ссылку на ПК</span></a>
-        <p class="meta desktop-download">Windows x64 · ZIP · <span data-release-size>5,3 МБ</span> · <span data-release-version>v0.4.18</span> · <a class="text-link" href="https://github.com/alen-ich/hs-bg/releases">Релизы на GitHub</a></p>
+        <p class="meta desktop-download">Windows x64 · ZIP · <span data-release-size>5,7 МБ</span> · <span data-release-version>v0.4.20</span> · <a class="text-link" href="https://github.com/alen-ich/hs-bg/releases">Релизы на GitHub</a></p>
         <p class="download-trust"><a href="https://github.com/alen-ich/hs-bg">Код на GitHub</a><span>Не читает память игры · Без аккаунта</span></p>
       </div>
       <ol>
@@ -191,15 +191,18 @@
             <summary>Проверить ZIP (SHA-256)</summary>
             <p>Открой PowerShell в папке со скачанным ZIP. Выполни эту команду и сравни полученную сумму со значением ниже.</p>
             <code>Get-FileHash -Algorithm SHA256 .\Rollbert-Windows-x64.zip</code>
-            <code id="hash">8D905FD42A07941C7BC6E6FCC20C7772A59F9CAE7701BFDF3DAA60943F620050</code>
+            <code id="hash">E89EE7E043F12E79037D56D4AF558B59D2E2FECE2FA3540E83CADCE0CA17EE0E</code>
           </details>
         </li>
-        <li>Запусти Rollbert через ярлык HS BG Overlay на рабочем столе. При запуске клиент проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
+        <li>Запусти Rollbert с рабочего стола. При запуске клиент проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
       </ol>
     </section>
     <section id="faq" class="wrap section split">
       <h2>Частые вопросы</h2>
       <div>
+        <details><summary>Что стало с HS BG Overlay?</summary>
+          <p>HS BG Overlay теперь называется Rollbert. Настройки и история матчей сохраняются, старый ярлык продолжает работать. Чтобы переименовать ярлык, закрой приложение через Ctrl + Shift + Q и один раз запусти Setup.exe из нового архива.</p>
+        </details>
         <details><summary>Нужна ли учётная запись или подписка?</summary>
           <p>Компаньон работает без отдельного аккаунта, оплаты и API-ключей. Статистика героев и мета-сборки зависят от доступности внешних данных.</p>
         </details>
