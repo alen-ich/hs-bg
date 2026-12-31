@@ -141,8 +141,14 @@ def publish(tag, commit, digest, previews=""):
             return
     else:
         existing = api("releases", tag_name=tag, target_commitish=commit, draft=True,
-                       name=f"HS BG Overlay {tag[1:]}",
-                       body=f"Windows x64 · [Installation / Установка](https://alen-ich.github.io/hs-bg/#install)\n\nCommit: {commit}")
+                       name=f"Rollbert {tag[1:]}",
+                       body="Windows x64 · [Installation / Установка](https://alen-ich.github.io/hs-bg/#install)\n\n"
+                            "HS BG Overlay теперь называется Rollbert. Настройки и история сохраняются. "
+                            "Старый ярлык работает после автообновления. Чтобы обновить ярлык, закройте клиент "
+                            "и запустите Setup.exe из распакованного архива.\n\n"
+                            "HS BG Overlay is now Rollbert. Your settings, history and existing shortcut still work. "
+                            "To refresh the shortcut, close the app and run Setup.exe from the extracted ZIP.\n\n"
+                            f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"
     uploaded = api(endpoint)

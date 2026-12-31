@@ -122,9 +122,24 @@ class SetupTests {
             if (!Setup.Update(source, home) || File.ReadAllText(live) != "first") return 1;
             if (Setup.Update(source, home)) return 2;
             Setup.Install(source, home, root);
-            if (!File.Exists(Path.Combine(root, "HS BG Overlay.lnk")) ||
+            string shortcut = Path.Combine(root, "Rollbert.lnk");
+            string legacy = Path.Combine(root, "HS BG Overlay.lnk");
+            if (!File.Exists(shortcut) ||
                 !File.Exists(Path.Combine(home, "Launcher.exe")) ||
                 File.ReadAllText(Path.Combine(home, "source.txt")) != source) return 12;
+            File.Move(shortcut, legacy);
+            Setup.Install(source, home, root);
+            Require(File.Exists(shortcut) && !File.Exists(legacy), "Legacy shortcut was not migrated");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic link = shell.CreateShortcut(shortcut);
+            Require(String.Equals(link.TargetPath, Path.Combine(home, "Launcher.exe"), StringComparison.OrdinalIgnoreCase) && link.Arguments == "--run",
+                "Rollbert shortcut must use the launcher");
+            File.Move(shortcut, legacy);
+            dynamic other = shell.CreateShortcut(legacy);
+            other.TargetPath = exe;
+            other.Save();
+            Setup.Install(source, home, root);
+            Require(File.Exists(shortcut) && File.Exists(legacy), "Unrelated shortcut was moved");
             File.WriteAllText(exe, "second");
             File.WriteAllText(manifest, first.Replace("|1|","|2|"));
             try {

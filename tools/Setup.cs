@@ -5,6 +5,9 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("Rollbert")]
+[assembly: System.Reflection.AssemblyProduct("Rollbert")]
+
 // The desktop shortcut checks for updates before starting the client.
 static class Setup {
     const string App = "hs-bg-overlay.exe";
@@ -97,8 +100,18 @@ static class Setup {
         if (source == null) File.Delete(path);
         else Save(path, source);
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(Path.Combine(desktop, "HS BG Overlay.lnk"));
+        string shortcut = Path.Combine(desktop, "Rollbert.lnk");
+        string legacy = Path.Combine(desktop, "HS BG Overlay.lnk");
+        if (!File.Exists(shortcut) && File.Exists(legacy)) {
+            dynamic old = shell.CreateShortcut(legacy);
+            if (String.Equals(old.TargetPath, launcher, StringComparison.OrdinalIgnoreCase) && old.Arguments == "--run")
+                File.Move(legacy, shortcut);
+        }
+        dynamic link = shell.CreateShortcut(shortcut);
+        if (File.Exists(shortcut) && !String.Equals(link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Rollbert.lnk already points to another application.");
         link.TargetPath = launcher;
+        link.Description = "Rollbert · Battlegrounds Companion";
         link.Arguments = "--run";
         link.WorkingDirectory = home;
         link.IconLocation = Path.Combine(home, App) + ",0";
@@ -126,7 +139,7 @@ static class Setup {
                 finally { mutex.ReleaseMutex(); }
             }
         } catch (Exception e) {
-            MessageBox.Show(e.Message, "HS BG Overlay", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(e.Message, "Rollbert", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -137,11 +150,11 @@ static class Setup {
             bool local = args.Length == 1 && args[0] == "--local";
             Update(source, Home);
             Install(local ? source : null, Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-            MessageBox.Show("Готово. Запускайте HS BG Overlay с рабочего стола.\nОбновления с GitHub устанавливаются при запуске.\n\nInstalled. Use the desktop shortcut for automatic GitHub updates.", "HS BG Overlay");
+            MessageBox.Show("Готово! Откройте Rollbert с рабочего стола.\nПри запуске ярлык проверит обновления на GitHub.\n\nRollbert is installed. Launch it from the desktop for automatic GitHub updates.", "Rollbert");
             return 0;
         }
         if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(App)).Length > 0) {
-            MessageBox.Show("Оверлей уже запущен. Откройте окно через Ctrl+Shift+M.", "HS BG Overlay");
+            MessageBox.Show("Rollbert уже запущен. Откройте окно через Ctrl+Shift+M.\n\nRollbert is already running. Press Ctrl+Shift+M to open it.", "Rollbert");
             return 0;
         }
         var sourceFile = Path.Combine(Home, "source.txt");
