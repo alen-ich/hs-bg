@@ -8,9 +8,9 @@
   <meta name="description" content="Rollbert — бесплатный оверлей для Hearthstone Battlegrounds на Windows. Выбор героя, сборки, прогноз боя и разбор партий без подписки." data-description="Rollbert is a free Hearthstone Battlegrounds overlay for Windows. Hero picks, builds, combat odds and match reviews without a subscription.">
   <link rel="icon" type="image/png" sizes="128x128" href="assets/rollbert-icon.png">
   <link rel="preload" href="assets/tavern.webp" as="image">
-  <link rel="stylesheet" href="style.css?v=rollbert-v0.4.12">
-  <script defer src="release.js?v=0.4.12"></script>
-  <script defer src="site.js?v=rollbert-v0.4.12"></script>
+  <link rel="stylesheet" href="style.css?v=rollbert-v0.4.20">
+  <script defer src="release.js?v=0.4.20"></script>
+  <script defer src="site.js?v=rollbert-v0.4.20"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -90,7 +90,7 @@
       </div>
       <button type="button" class="preview" aria-haspopup="dialog">
         <span class="crop"><img width="1052" height="410" referrerpolicy="no-referrer" src="assets/overlay-preview.jpg" alt=""></span>
-        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span> · <span id="preview-version">v0.4.12</span></span>
+        <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg><span data-en="View full screenshot">Открыть снимок целиком</span> · <span id="preview-version">v0.4.20</span></span>
       </button>
     </section>
     <section id="compare" class="wrap section split">
@@ -118,7 +118,7 @@
       <ol>
         <li data-en="Extract the entire ZIP to a folder on your PC. Keep all the files together.">Распакуй все файлы из ZIP в одну папку на компьютере.</li>
         <li data-en="Run Setup.exe. Windows may warn you because this experimental build has no digital signature.">Запусти Setup.exe. У экспериментальной сборки нет цифровой подписи, поэтому Windows может показать предупреждение.</li>
-        <li data-en="Launch Rollbert from the desktop to check for updates. The shortcut may still be called HS BG Overlay. Start a Solo match. Press Ctrl + Shift + O to hide or show the overlay.">Запусти Rollbert с рабочего стола. Ярлык может называться HS BG Overlay. При запуске он проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
+        <li data-en="Launch Rollbert from the desktop to check for updates. Start a Solo match. Press Ctrl + Shift + O to hide or show the overlay.">Запусти Rollbert с рабочего стола. При запуске он проверит обновления. Начни одиночную партию. Нажми Ctrl + Shift + O, чтобы скрыть или показать оверлей.</li>
       </ol>
     </section>
     <section id="privacy" class="wrap section split" aria-labelledby="privacy-title">
@@ -138,6 +138,9 @@
     <section id="faq" class="wrap section split">
       <h2 data-en="Common questions">Частые вопросы</h2>
       <div>
+        <details><summary data-en="What happened to HS BG Overlay?">Что стало с HS BG Overlay?</summary>
+          <p data-en="HS BG Overlay is now Rollbert. Your settings, match history and old shortcut still work. To rename the shortcut, quit with Ctrl + Shift + Q and run Setup.exe from the new ZIP once.">HS BG Overlay теперь называется Rollbert. Настройки и история матчей сохраняются, старый ярлык продолжает работать. Чтобы переименовать ярлык, закрой приложение через Ctrl + Shift + Q и один раз запусти Setup.exe из нового архива.</p>
+        </details>
         <details><summary data-en="Do I need an account or subscription?">Нужна ли учётная запись или подписка?</summary>
           <p data-en="No companion account, payment or API key is required. Hero stats and meta builds depend on data availability from external providers.">Компаньон работает без отдельного аккаунта, оплаты и API-ключей. Статистика героев и мета-сборки зависят от доступности внешних данных.</p>
         </details>
