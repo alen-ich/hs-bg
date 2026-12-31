@@ -9,12 +9,11 @@ import shutil
 import subprocess
 import sys
 from urllib.request import urlopen
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile
 
 REPO = "alen-ich/rollbert"
-ZIP = Path("target/HS-BG-Overlay-Windows-x64.zip")
 INSTALLER = Path("target/rollbert-setup.exe")
-LEGACY_INSTALLER = Path("target/HS-BG-Setup.exe")
+CATALOGUE_SOURCE = f"https://github.com/{REPO}/releases/download/v0.4.1/HS-BG-Overlay-Windows-x64.zip"
 PREVIEWS = {"ru": Path("target/overlay-preview.jpg"), "en": Path("target/overlay-preview-en.jpg")}
 CATALOGUE = "bg-names-258741.json"
 CATALOGUE_SHA = "5c2ad763a29f4d9efe92d6eefd434b53251df5720c96928274b08b3101dd1acc"
@@ -24,14 +23,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def release_version(run):
+    toml = Path("Cargo.toml").read_text(encoding="utf-8")
+    base = re.search(r'^version = "(\d+\.\d+\.\d+)"$', toml, re.M)[1]
+    prefix, patch = base.rsplit(".", 1)
+    return base, f"{prefix}.{int(patch) + run}"
+
+
 def stamp_version(run):
     manifest = Path("Cargo.toml")
     lock = Path("Cargo.lock")
     toml = manifest.read_text(encoding="utf-8")
     locked = lock.read_text(encoding="utf-8")
-    base = re.search(r'^version = "(\d+\.\d+\.\d+)"$', toml, re.M)[1]
-    prefix, patch = base.rsplit(".", 1)
-    version = f"{prefix}.{int(patch) + run}"
+    base, version = release_version(run)
     old = f'version = "{base}"'
     new = f'version = "{version}"'
     key = 'name = "hs-bg-overlay"\n'
@@ -42,21 +46,13 @@ def stamp_version(run):
     return version
 
 
-def verify(path, version):
-    if not 0 < path.stat().st_size <= 96 * 1024**2:
-        raise ValueError("ZIP outside the launcher's size limit")
-    with ZipFile(path) as package:
-        names = ["Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE]
-        if sorted(package.namelist()) != sorted(names):
-            raise ValueError("Unexpected ZIP contents")
-        number, stamp, build, app_hash, db_hash = package.read("release.txt").decode("ascii").strip().split("|")
-        if number != version or not stamp.isdecimal() or f"bg-names-{build}.json" != CATALOGUE:
-            raise ValueError("Unexpected release manifest")
-        app = package.read("hs-bg-overlay.exe")
-        if not app.startswith(b"MZ") or not package.read("Setup.exe").startswith(b"MZ"):
-            raise ValueError("Invalid Windows executable")
-        if sha(app) != app_hash.lower() or sha(package.read(CATALOGUE)) != db_hash.lower():
-            raise ValueError("Package checksum mismatch")
+def installer_digest():
+    if not 0 < INSTALLER.stat().st_size <= 96 * 1024**2:
+        raise ValueError("Installer outside the client download limit")
+    data = INSTALLER.read_bytes()
+    if not data.startswith(b"MZ"):
+        raise ValueError("Invalid Windows installer")
+    return sha(data)
 
 
 def preview_digest():
@@ -82,24 +78,19 @@ def build():
     version = stamp_version(int(os.environ["GITHUB_RUN_NUMBER"]))
     print(f"Building v{version}", flush=True)
     # Only extract the pinned card catalogue. Never reuse or run a previous client.
-    with urlopen(f"https://github.com/{REPO}/releases/download/v0.4.1/{ZIP.name}", timeout=60) as response:
+    with urlopen(CATALOGUE_SOURCE, timeout=60) as response:
         with ZipFile(io.BytesIO(response.read(16 * 1024**2))) as baseline:
             cards = baseline.read(CATALOGUE)
     if sha(cards) != CATALOGUE_SHA:
         raise ValueError("Unexpected card catalogue")
-    ZIP.parent.mkdir(exist_ok=True)
-    catalogue = ZIP.parent / CATALOGUE
+    INSTALLER.parent.mkdir(exist_ok=True)
+    catalogue = INSTALLER.parent / CATALOGUE
     catalogue.write_bytes(cards)
     subprocess.run(["cargo", "test", "--locked", "--release", "--target-dir", "target/package"], check=True)
     subprocess.run(["pwsh", "-NoProfile", "-File", "tools/publish.ps1",
                     "-Catalogue", str(catalogue.resolve()), "-BuildNumber", os.environ["GITHUB_RUN_NUMBER"]], check=True)
-    with ZipFile(ZIP, "w", ZIP_DEFLATED) as archive:
-        for name in ("Setup.exe", "hs-bg-overlay.exe", "release.txt", CATALOGUE):
-            archive.write(Path("target/dist/current") / name, name)
-    verify(ZIP, version)
     shutil.copyfile(Path("target/dist/standalone") / INSTALLER.name, INSTALLER)
-    if not 0 < INSTALLER.stat().st_size <= 96 * 1024**2:
-        raise ValueError("Installer outside the client download limit")
+    digest = installer_digest()
     try:
         previews = render_previews(catalogue)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -108,8 +99,8 @@ def build():
         print(f"::warning::Publishing without screenshots. {error}")
         previews = ""
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        print(f"tag=v{version}", f"sha256={sha(ZIP.read_bytes())}", sep="\n", file=out)
-        print(f"installer_sha256={sha(INSTALLER.read_bytes())}", file=out)
+        print(f"tag=v{version}", file=out)
+        print(f"installer_sha256={digest}", file=out)
         print(f"previews={previews}", file=out)
 
 
@@ -126,15 +117,13 @@ def api(endpoint, **fields):
     return json.loads(result.stdout)
 
 
-def publish(tag, commit, digest, installer_digest, previews=""):
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or sha(ZIP.read_bytes()) != digest:
-        raise ValueError("Unexpected tag or artifact")
-    verify(ZIP, tag[1:])
-    if sha(INSTALLER.read_bytes()) != installer_digest:
+def publish(tag, commit, digest, previews=""):
+    _, expected = release_version(int(os.environ["GITHUB_RUN_NUMBER"]))
+    if tag != f"v{expected}":
+        raise ValueError("Unexpected release tag")
+    if installer_digest() != digest:
         raise ValueError("Installer checksum mismatch")
-    # Installed 0.4.x clients request the old filename. Both assets must be byte-identical.
-    shutil.copyfile(INSTALLER, LEGACY_INSTALLER)
-    files = [INSTALLER, LEGACY_INSTALLER, ZIP]
+    files = [INSTALLER]
     layout = {}
     if previews:
         if preview_digest() != previews:
@@ -155,17 +144,19 @@ def publish(tag, commit, digest, installer_digest, previews=""):
                        name=f"Rollbert {tag[1:]}",
                        body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
                             "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
-                            "Мастер установки для Windows с выбором папки и ярлыков. "
+                            "В мастере можно выбрать папку и ярлыки. "
                             "При удалении можно отдельно сохранить настройки и историю матчей. "
                             "В настройках выберите, сворачивать ли окно в трей с уведомлением или полностью закрывать Rollbert. "
                             "На вкладке «Матч» можно включить Power.log. Исправлены названия карт и подсказки в закреплённой сборке.\n\n"
-                            "Choose a folder and shortcuts in the Windows installer. The uninstaller lets you keep settings and match history independently. "
+                            "Choose a folder and shortcuts in the wizard. The uninstaller lets you keep settings and match history independently. "
                             "Choose whether closing the window hides Rollbert in the tray with a notification or quits the app. "
                             "Enable Power.log from Match. Pinned builds now show card names and hover previews.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"
     uploaded = api(endpoint)
+    if {asset["name"] for asset in uploaded["assets"]} != {path.name for path in files}:
+        raise ValueError("GitHub asset verification failed: unexpected release contents")
     for path in files:
         assets = [a for a in uploaded["assets"] if a["name"] == path.name]
         if (not uploaded["draft"] or len(assets) != 1 or assets[0]["state"] != "uploaded"
@@ -191,7 +182,7 @@ if __name__ == "__main__":
         build()
     elif (sys.argv[1:] == ["publish"] and os.environ["GITHUB_EVENT_NAME"] == "push"
           and os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_REPOSITORY"] == REPO):
-        publish(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"], os.environ["RELEASE_SHA256"],
+        publish(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"],
                 os.environ["INSTALLER_SHA256"], os.environ["PREVIEW_SHA256"])
     else:
         sys.exit("Unexpected command or event")
