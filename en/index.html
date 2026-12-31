@@ -25,8 +25,9 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Rollbert’s combat forecast, pinned build and purchase advice">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="../style.css?v=landing-5">
+  <link rel="stylesheet" href="../style.css?v=motion-1">
   <script defer src="../site.js?v=landing-5"></script>
+  <script defer src="../tavern.js?v=motion-1"></script>
 </head>
 <body id="home">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -60,7 +61,16 @@
   </header>
   <main>
     <section class="hero">
-      <div class="art"></div>
+      <div class="art" aria-hidden="true">
+        <video muted loop playsinline preload="none" disablepictureinpicture
+          data-desktop="../assets/tavern-motion.mp4" data-mobile="../assets/tavern-motion-mobile.mp4"></video>
+      </div>
+      <button type="button" class="motion-toggle" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path class="play" d="M7 4 20 12 7 20Z"/>
+          <path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z"/>
+        </svg>
+      </button>
       <div class="wrap">
         <div class="tag"><svg aria-hidden="true"><use href="#swords"/></svg> Hearthstone Battlegrounds <span>Solo</span></div>
         <h1><span>Your partner</span><br><em>in the Tavern</em></h1>
