@@ -739,34 +739,41 @@ impl Action {
                 };
                 ui.horizontal(|ui| {
                     let font = semibold((size * 0.81).max(10.));
-                    let reserve = if self.budget.is_some() {
-                        (size * 4.5).min(ui.available_width() * 0.37)
-                    } else {
-                        0.
-                    };
+                    let price = self.budget.map(|(cost, _)| {
+                        ui.painter().layout_no_wrap(
+                            tf!("{cost} зол.", "{cost} gold"),
+                            semibold(size * 0.91),
+                            GOLD,
+                        )
+                    });
+                    let reserve = price.as_ref().map_or(0., |text| {
+                        text.size().x.ceil() + ui.spacing().item_spacing.x
+                    });
                     let (mark, _) =
                         ui.allocate_exact_size(egui::vec2(10., size * 1.22), egui::Sense::hover());
                     ornament::gem(ui.painter(), mark.center(), 5.5, accent);
                     let available = (ui.available_width() - reserve).max(1.);
+                    // Uppercase is useful for short tags but can add a whole
+                    // line to a mixed-language sequence of card names.
+                    let upper =
+                        ui.painter()
+                            .layout_no_wrap(label.to_uppercase(), font.clone(), accent);
+                    let heading = if upper.size().x <= available {
+                        upper
+                    } else {
+                        ui.painter()
+                            .layout(label.to_owned(), font, accent, available)
+                    };
                     ui.allocate_ui_with_layout(
                         egui::vec2(available, size * 1.22),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(label.to_uppercase()).font(font).color(accent),
-                                )
-                                .wrap(),
-                            );
+                            ui.label(heading);
                         },
                     );
-                    if let Some((cost, _)) = self.budget {
+                    if let Some(price) = price {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(tf!("{cost} зол.", "{cost} gold"))
-                                    .font(semibold(size * 0.91))
-                                    .color(GOLD),
-                            );
+                            ui.label(price);
                         });
                     }
                 });
@@ -796,11 +803,23 @@ impl Action {
                     ui.add_space(5.);
                 }
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&self.title)
-                            .font(semibold(if main { size * 1.2 } else { size }))
-                            .color(if main { TEXT } else { accent }),
+                    let color = if main { TEXT } else { accent };
+                    let title = ui.painter().layout_no_wrap(
+                        self.title.clone(),
+                        semibold(if main { size * 1.2 } else { size }),
+                        color,
                     );
+                    if title.size().x <= ui.available_width() {
+                        ui.label(title);
+                    } else {
+                        // Wrap long names at body size without truncating them.
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&self.title).font(semibold(size)).color(color),
+                            )
+                            .wrap(),
+                        );
+                    }
                     if let Some((_, left)) = self.budget {
                         small(ui, tf!("Останется {left} зол.", "{left} gold left"));
                     }
@@ -866,13 +885,8 @@ mod tests {
                         let names = [(1, "Матч"), (2, "Сборки"), (3, "План"), (4, "Продажа")];
                         assert_eq!(tabs(ui, names, 2, false, scale), None);
                         for (_, name) in names {
-                            let text = ui.fonts(|f| {
-                                f.layout_no_wrap(
-                                    name.into(),
-                                    semibold((13.5 * scale).max(9.)),
-                                    TEXT,
-                                )
-                            });
+                            let font = ornament::tab_font(ui.painter(), name, width / 4., scale);
+                            let text = ui.painter().layout_no_wrap(name.into(), font, TEXT);
                             assert!(text.size().x + 4. * scale <= width / 4.);
                         }
                         metrics(ui, 12, "6".into(), "10".into(), "47".into());
@@ -1044,7 +1058,11 @@ mod tests {
                                 response.response.rect,
                                 ui.max_rect()
                             );
-                            assert!(response.response.rect.height() < 250.);
+                            assert!(
+                                response.response.rect.height() < 250.,
+                                "font {font_size}, scale {scale}, measured {:?}",
+                                response.response.rect.size()
+                            );
                         });
                     });
             });
