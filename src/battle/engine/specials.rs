@@ -30,6 +30,9 @@ impl Row {
                         base_venom: true,
                         ..Unit::body(2, 3, Tribe::Beast)
                     };
+                    // A defending trap can fill the last slot only until
+                    // damage is dealt. Check the mission after that exchange.
+                    self.side.trap_pending = true;
                     self.insert(self.units.len(), cobra, rng);
                     if secret == Secret::RebornCobra {
                         self.units.last_mut().unwrap().reborn = true;
@@ -43,7 +46,14 @@ impl Row {
                         copy.hp = 3;
                     }
                     self.insert(pos + 1, copy, rng);
-                    if self.last_attacker.is_some() && self.next == pos {
+                    // Pack's fixed body takes precedence over the deity aura.
+                    if secret == Secret::Pack && copy.deity {
+                        let token = &mut self.units[pos + 1];
+                        token.atk = 3;
+                        token.hp = 3;
+                        token.max_hp = 3;
+                    }
+                    if self.last_attacker.is_some() && self.next == pos && !copy.deity {
                         self.next = pos + 2;
                     }
                 }
@@ -142,10 +152,15 @@ impl Row {
     }
 
     pub(super) fn sleep(&mut self, c: Unit) {
+        // A second copy may die while the original is already asleep.
+        if self.side.sigil.is_some() {
+            return;
+        }
         self.side.sigil = Some(Sigil {
             id: if c.mult == 2 { 135991 } else { 132510 },
             remaining: 3,
-            stats: [c.atk, c.max_hp],
+            // Keep deity upgrades but drop Tormentor's temporary summon buff.
+            stats: [(c.atk - c.secondary).max(0), c.max_hp],
         });
     }
 
@@ -228,6 +243,7 @@ impl Unit {
             progress: 0,
             returned: false,
             sacrifice: false,
+            defensive_sacrifice: false,
             phylactery: false,
             death_embrace: false,
             nightmares: 0,
@@ -238,7 +254,9 @@ impl Unit {
             assemblers: [0; 2],
             frogs: 0,
             reanimate: false,
-            deathrattle: self.trigger.handles_deathrattle() || self.trigger == Trigger::Reward,
+            deathrattle: self.trigger.handles_deathrattle()
+                || self.trigger == Trigger::Reward
+                || self.grants_card,
             ..self
         }
     }
@@ -270,18 +288,17 @@ impl Unit {
             (104612, 6, 4, 5), // BG28_304
             (122485, 3, 2, 2), // BG33_115
             (99117, 2, 1, 1),  // BG_RLK_957
+            (96780, 3, 4, 2),  // BG_GIL_681
+            (102340, 2, 7, 4), // BG26_361
         ];
         let (body, a, h, t) = STITCHED_BODIES[rng.pick(STITCHED_BODIES.len())];
         let (effect, b, k, s) = EFFECTS[rng.pick(EFFECTS.len())];
         let trigger = match effect {
-            95265 | 99116 | 104551 => Trigger::Spawn {
+            99116 => Trigger::Chicken,
+            95265 | 104551 => Trigger::Spawn {
                 count: if effect == 104551 { 2 } else { 1 },
-                attack: match effect {
-                    95265 => 2,
-                    99116 => 3,
-                    _ => 1,
-                },
-                health: if effect == 99116 { 3 } else { 1 },
+                attack: if effect == 95265 { 2 } else { 1 },
+                health: 1,
                 taunt: false,
                 reborn: effect == 95265,
                 undead: true,
@@ -289,6 +306,10 @@ impl Unit {
             },
             99166 | 99200 | 99202 | 122479 | 126955 => Trigger::Reward,
             122485 => Trigger::UndeadAura,
+            99118 => Trigger::ArmsDealer,
+            99156 => Trigger::LostSpirit,
+            99117 => Trigger::Banshee,
+            95255 => Trigger::JellyBelly,
             104612 => Trigger::Moroes,
             105440 => Trigger::Spirit,
             _ => Trigger::None,
@@ -304,15 +325,22 @@ impl Unit {
             base_reborn: reborn,
             shield: body == 98867,
             base_shield: body == 98867,
+            tribe: if effect == 96780 {
+                Tribe::All
+            } else {
+                Tribe::Undead
+            },
+            mech: effect == 96780,
+            elemental: effect == 96780,
             stealth: matches!(body, 99160 | 103579 | 99162),
             poison: body == 99527,
-            venom: body == 99527,
-            base_venom: body == 99527,
+            venom: body == 99527 || effect == 102340,
+            base_venom: body == 99527 || effect == 102340,
             tier: Some(t.max(s)),
             trigger,
             deathrattle: trigger.handles_deathrattle()
                 || trigger == Trigger::Reward
-                || matches!(effect, 95263 | 99156 | 99117),
+                || effect == 95263,
             grants_card: trigger == Trigger::Reward,
             ..Self::body(a + b, h + k, Tribe::Undead)
         }

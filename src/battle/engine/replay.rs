@@ -84,9 +84,20 @@ impl Attack {
 }
 
 fn trace(fight: &Fight, attacks: &[Attack], actual: Option<usize>, seed: u64) -> Check {
+    trace_branch(fight, attacks, actual, seed, &[])
+}
+
+fn trace_branch(
+    fight: &Fight,
+    attacks: &[Attack],
+    actual: Option<usize>,
+    seed: u64,
+    branches: &[(usize, u64)],
+) -> Check {
     let mut matched = 0;
     let mut error = None;
-    let result = trial_by(fight, &mut Random(seed), |side, us, them, index, _| {
+    let mut changes = branches.iter().peekable();
+    let result = trial_by(fight, &mut Random(seed), |side, us, them, index, rng| {
         let Some(a) = attacks.get(matched) else {
             error = Some(("extra_attack", Value::Null));
             return None;
@@ -94,6 +105,12 @@ fn trace(fight: &Fight, attacks: &[Attack], actual: Option<usize>, seed: u64) ->
         match a.check(side, us, them, index) {
             Ok(t) => {
                 matched += 1;
+                if let Some(&&(at, next)) = changes.peek()
+                    && at == matched
+                {
+                    rng.0 = next;
+                    changes.next();
+                }
                 Some(t)
             }
             Err(reason) => {
@@ -153,11 +170,15 @@ fn diagnose_opening(
     }
     // Other random effects (e.g. a buff's recipient) are unobserved by the
     // engine. Try alternative seeds only for diagnosis, never for scoring.
-    let attempts = if env::var_os("HS_BG_EXTENDED_TRACE").is_some() {
+    let attempts = if env::var_os("HS_BG_DEEP_TRACE").is_some() {
+        262_144
+    } else if env::var_os("HS_BG_EXTENDED_TRACE").is_some() {
         4096
     } else {
         16
     };
+    let mut best_seed = SEED;
+    let mut branches = Vec::new();
     for i in 1..attempts {
         if best.kind == "matched" || best.kind == "unconfirmed" {
             break;
@@ -168,8 +189,28 @@ fn diagnose_opening(
         } else {
             0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(i)
         };
-        let run = trace(&f, attacks, actual, SEED ^ offset);
+        // Only in the opt-in deep diagnostic, also retry the last random
+        // effect without having to roll the whole matching prefix again.
+        let branch = i >= 4096 && i % 2 == 1 && best.matched > 1;
+        let seed = SEED ^ offset;
+        let mut alternative = Vec::new();
+        let run = if branch {
+            // Identical stats may hide different types or Reborn. Back up
+            // a few attacks as well to explore alternative summons.
+            let at = best.matched.saturating_sub(((i >> 1) % 5) as usize).max(1);
+            alternative.extend(branches.iter().copied().take_while(|&(j, _)| j < at));
+            alternative.push((at, seed));
+            trace_branch(&f, attacks, actual, best_seed, &alternative)
+        } else {
+            trace(&f, attacks, actual, seed)
+        };
         if run.matched > best.matched || matches!(run.kind, "matched" | "unconfirmed") {
+            if branch {
+                branches = alternative;
+            } else {
+                best_seed = seed;
+                branches.clear();
+            }
             best = run;
         }
     }

@@ -89,6 +89,7 @@ impl RecruitSnapshot {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Counters {
+    tavern_casts: i32,
     free: i32,
     next_gold: i32,
     spells: [i32; 2],
@@ -1411,7 +1412,8 @@ impl RecruitLog {
     fn buff_owner(&self, reference: &str, tag: &str) -> Option<u32> {
         if matches!(
             tag,
-            "BACON_BLOODGEMBUFFATKVALUE"
+            "3088"
+                | "BACON_BLOODGEMBUFFATKVALUE"
                 | "BACON_BLOODGEMBUFFHEALTHVALUE"
                 | "TAVERN_SPELL_ATTACK_INCREASE"
                 | "TAVERN_SPELL_HEALTH_INCREASE"
@@ -1626,7 +1628,8 @@ impl RecruitLog {
         }
         let card = self.entities.entry(entity).or_default();
         match tag {
-            "BACON_PLAYER_EXTRA_GOLD_NEXT_TURN"
+            "3088"
+            | "BACON_PLAYER_EXTRA_GOLD_NEXT_TURN"
             | "BACON_BLOODGEMBUFFATKVALUE"
             | "BACON_BLOODGEMBUFFHEALTHVALUE"
             | "TAVERN_SPELL_ATTACK_INCREASE"
@@ -1634,6 +1637,7 @@ impl RecruitLog {
                 let c = self.player_effects.entry(entity).or_default();
                 let n = value.parse::<i32>().unwrap_or_default().max(0);
                 match tag {
+                    "3088" => c.tavern_casts = n,
                     "BACON_PLAYER_EXTRA_GOLD_NEXT_TURN" => c.next_gold = n,
                     "BACON_BLOODGEMBUFFATKVALUE" => c.gems[0] = n,
                     "BACON_BLOODGEMBUFFHEALTHVALUE" => c.gems[1] = n,
@@ -1747,12 +1751,14 @@ impl RecruitLog {
             .map(|(race, _)| race.clone())
             .collect();
         sides[0].spells_bonus = s.actions.counters.spells;
+        sides[0].tavern_casts = s.actions.counters.tavern_casts;
         sides[0].beasts = s.actions.counters.beasts;
         if live
             && let Some(foe) = self.tavern_player.and_then(|id| self.players.get(&id))
             && let Some(c) = self.player_effects.get(foe)
         {
             sides[1].spells_bonus = c.spells;
+            sides[1].tavern_casts = c.tavern_casts;
         }
         if !live {
             sides[0].spells = self
@@ -1762,6 +1768,27 @@ impl RecruitLog {
                 .collect();
         }
         for (&id, c) in &self.entities {
+            // A copied enchantment can retain its original controller.
+            // Only inspect buffs on the opponent's visible Scout on board.
+            if live
+                && c.in_play
+                && matches!(c.card_id.as_deref(), Some("BG29_300e" | "BG26_360e"))
+                && let Some(u) = c.attached.and_then(|id| self.entities.get(&id))
+                && u.in_play
+                && u.kind == CardKind::Minion
+                && u.slot > 0
+                && u.controller.is_some()
+                && u.controller == self.tavern_player
+                && matches!(u.card_id.as_deref(), Some("BG32_330" | "BG32_330_G"))
+            {
+                let (index, step) = if c.card_id.as_deref() == Some("BG29_300e") {
+                    (0, 1)
+                } else {
+                    (1, 10)
+                };
+                let stacks = (c.script[1] / step).clamp(0, u8::MAX.into()) as u8;
+                sides[1].scout_buffs[index] = sides[1].scout_buffs[index].max(stacks);
+            }
             let side = if c.controller == Some(local) {
                 0
             } else if live && c.controller.is_some() && c.controller == self.tavern_player {
@@ -1831,6 +1858,9 @@ impl RecruitLog {
             }
             if c.in_hand && c.slot > 0 {
                 input.hand_size += 1;
+                if c.card_id.as_deref() == Some("BG36_520t") {
+                    input.lockbox_turns = c.script[0].clamp(1, 5) as u8;
+                }
                 if side == 0 && c.kind == CardKind::Minion {
                     input.hand.push(c.recruit_card(id));
                 }
@@ -1873,6 +1903,7 @@ impl RecruitLog {
                 continue;
             };
             match key {
+                "BG33_HERO_001p_ALT" => input.inspiration = c.script[0].clamp(0, 15) as u8,
                 "BG22_HERO_000p_Alt" if live && c.script[0] > 0 => input.loaded_cannon = true,
                 "BG22_HERO_003p" => input.storm = c.script[0] > 0,
                 "BG22_HERO_002p" => input.frostwolf = c.script[0] > 0,
@@ -1955,6 +1986,8 @@ impl RecruitLog {
                 | "TB_BaconShop_HP_069e"
                 | "BG37_900e"
                 | "BG36_MidGameEffect_000te2"
+                | "BG36_MidGameEffect_000t2e2"
+                | "BG37_400e"
                 | "BG36_MidGameEffect_000t61e"
                 | "BG32_172_Ge"
                 | "BG25_HERO_103pe"
@@ -2048,7 +2081,18 @@ impl RecruitLog {
                 .flatten()
                 .map_or([0; 2], |c| c.gems),
             ],
-            tier: [s.tier, foe.and_then(|h| h.player_tier)],
+            tier: [
+                s.tier,
+                foe.and_then(|h| h.player_tier).or_else(|| {
+                    if !live {
+                        return None;
+                    }
+                    // The combat player has the current tier even when no
+                    // leaderboard entry is present in a replay or reconnect.
+                    let id = self.players.get(&self.tavern_player?)?;
+                    self.entities.get(id)?.player_tier
+                }),
+            ],
             life: [s.effective_health, enemy_life],
             cap: match self.cap_enabled {
                 Some(false) => Some(i32::MAX),
@@ -2431,6 +2475,33 @@ mod tests {
         );
         assert!(!game.recruit.player_effects.contains_key(&6));
         assert_eq!(game.recruit.entities[&90].resilient, Some(false));
+    }
+
+    #[test]
+    fn hand_buff_estimate_uses_only_public_scout_copies() {
+        let mut log = RecruitLog {
+            local_player: Some(1),
+            tavern_player: Some(9),
+            game_entity: Some(1),
+            ..Default::default()
+        };
+        log.players.extend([(1, 2), (9, 3)]);
+        log.apply_tag(2, "TURN", "8");
+        for (target, zone, bonus) in [(20, "PLAY", "5"), (21, "HAND", "50")] {
+            log.apply_card_id(target, Some("BG32_330"));
+            log.apply_tag(target, "ZONE", zone);
+            log.apply_tag(target, "CONTROLLER", "9");
+            log.apply_tag(target, "CARDTYPE", "MINION");
+            log.apply_tag(target, "ZONE_POSITION", "1");
+            let id = target + 10;
+            log.apply_card_id(id, Some("BG29_300e"));
+            log.apply_tag(id, "ZONE", "PLAY");
+            log.apply_tag(id, "CONTROLLER", "1");
+            log.apply_tag(id, "TAG_SCRIPT_DATA_NUM_2", bonus);
+            log.apply_tag(id, "ATTACHED", &target.to_string());
+        }
+        let inputs = log.battle_inputs(&log.snapshot().unwrap(), true);
+        assert_eq!(inputs[1].scout_buffs, [5, 0]);
     }
 
     #[test]

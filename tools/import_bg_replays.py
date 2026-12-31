@@ -28,7 +28,7 @@ TAGS = {
     2897: "BACON_GLOBAL_ANOMALY_DBID",
     313: "CREATOR",
     471: "MODULAR_ENTITY_PART_1", 472: "MODULAR_ENTITY_PART_2",
-    4983: "RESILIENT",
+    4983: "RESILIENT", 3088: "3088",  # Tavern spells cast so far
 }
 ENUMS = {
     49: {1: "PLAY", 3: "HAND", 6: "SETASIDE", 7: "SECRET"},
@@ -177,6 +177,11 @@ def parse(game, key):
             update(int(node.get("entity")), 49, int(node.get("zone")))
         elif kind == "TagChange":
             eid, tag, value = (int(node.get(k)) for k in ("entity", "tag", "value"))
+            # A deity's definition keeps growing while Pack Tactics fixes
+            # the copy at 3/3. Only ordinary changes alter its combat body.
+            if (tag in (45, 47) and node.get("defChange", "").strip()
+                    and cards.get(tags.get(eid, {}).get(313)) == "TB_Bacon_Secrets_15"):
+                continue
             update(eid, tag, value)
             if eid != game_id:
                 continue

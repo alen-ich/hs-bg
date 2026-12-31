@@ -16,7 +16,37 @@ impl Row {
 
     pub(super) fn gain_cards(&mut self, c: Unit, rng: &mut Random) {
         let old = self.side.hand_size;
-        self.resource(c.mult, rng);
+        let count = match c.trigger {
+            Bananas => 2 * c.mult,
+            Lockbox if self.side.lockbox_turns > 0 => {
+                self.side.lockbox_turns -= 1;
+                if self.side.lockbox_turns == 0 {
+                    // The golden reward replaces the opened box in hand.
+                    self.side.hand_size = old.saturating_sub(1);
+                    1
+                } else {
+                    0
+                }
+            }
+            Lockbox => {
+                // An existing Lockbox advances instead of adding a card.
+                // In replays with a nonempty hidden hand this was observed
+                // on 160/245 first triggers (55/75 for the Rally version).
+                if self.side.hidden_hand && old > 0 {
+                    let (hits, total) = if c.rally { (55, 75) } else { (160, 245) };
+                    if rng.pick(total) < hits {
+                        self.side.lockbox_turns = 4;
+                        return;
+                    }
+                }
+                if old < 10 {
+                    self.side.lockbox_turns = 5;
+                }
+                1
+            }
+            _ => c.mult,
+        };
+        self.resource(count, rng);
         if matches!(c.trigger, Ooze | OozeRattle) {
             for slot in old + 1..=self.side.hand_size {
                 self.side.hand.push(Unit {
@@ -69,15 +99,38 @@ impl Row {
         if n <= 0 {
             return;
         }
-        let [a, h] = self.gem_bonus;
+        // A volley resolves one wave at a time. A completed mission upgrades
+        // even the recipients to its right in that same wave.
+        if self
+            .units
+            .iter()
+            .any(|u| u.trigger == Thornseer && u.amount > 0 && filter(u))
+        {
+            for _ in 0..n {
+                self.gem_wave(1, &filter, rng);
+            }
+        } else {
+            self.gem_wave(n, filter, rng);
+        }
+    }
+
+    fn gem_wave(&mut self, n: i64, filter: impl Fn(&Unit) -> bool, rng: &mut Random) {
         for i in 0..self.units.len() {
             if !filter(&self.units[i]) {
                 continue;
             }
             let c = self.units[i];
+            let [a, h] = self.gem_bonus;
             self.units[i].buff(n * (a + 1), n * (h + 1) + (n - 1) * c.hp_per_gain);
             self.units[i].gem_stats[0] += n * (a + 1);
             self.units[i].gem_stats[1] += n * (h + 1);
+            if c.trigger == Thornseer && c.amount > 0 {
+                self.units[i].amount -= 1;
+                if c.amount == 1 {
+                    self.gem_bonus[0] += 2 * c.mult;
+                    self.gem_bonus[1] += 3 * c.mult;
+                }
+            }
             if c.trigger == GemRelay {
                 for _ in 0..n * c.mult {
                     if let Some(j) = self.choose(rng, |v| v.id != c.id) {
@@ -147,7 +200,7 @@ impl Row {
                 t.buff(4 * n, 2 * n);
             }
             for u in &mut self.units {
-                if u.trigger == UndeadAura {
+                if matches!(u.trigger, UndeadAura | ArmsDealer) {
                     t.buff(u.mult, 0);
                 }
                 if t.trigger == UndeadAura && u.undead {
@@ -171,7 +224,13 @@ impl Row {
                     t.buff(u.amount, 0);
                     u.amount += u.mult;
                 }
-                Tormentor if t.is(Tribe::Aberration) => t.buff(u.amount, 0),
+                Tormentor if t.is(Tribe::Aberration) => {
+                    t.buff(u.amount, 0);
+                    if t.trigger == Nzoth {
+                        t.secondary += u.amount;
+                    }
+                }
+                JellyBelly if t.returned => u.buff(2 * u.mult, 3 * u.mult),
                 Eye if t.is(Tribe::Aberration) => {
                     u.buff(2 * u.mult, u.mult);
                     deity += u.mult;
@@ -267,7 +326,8 @@ impl Row {
                     u.deathrattle = true;
                 }
                 Gnoll => u.buff(u.mult, 0),
-                Shade if dead.deathrattle => shade += 2 * u.mult,
+                Lurker => u.buff(u.mult, u.mult),
+                Shade if dead.deathrattle => shade += u.amount,
                 UndeadMission if u.amount > 0 => {
                     u.amount -= 1;
                     if u.amount == 0 {
@@ -419,12 +479,39 @@ impl Row {
         // A visible Scout reveals one possible target, not every hand slot.
         if mode == Scourfin
             && self.side.hidden_hand
-            && !self.side.hand.is_empty()
             && self.side.hand.len() < self.side.hand_size
-            && rng.pick(self.side.hand_size) >= self.side.hand.len()
+            && (self.side.hand.is_empty() || rng.pick(self.side.hand_size) >= self.side.hand.len())
         {
+            // A single hidden card can be a spell. Five of sixteen such
+            // opponent hands had no visible summon in the replay archive.
+            if self.side.hand_size == 1 && self.side.hand_total.is_none() && rng.pick(16) < 5 {
+                return Option::None;
+            }
             let tier = self.side.tier.unwrap_or(1);
-            let card = self.draw(rng, |u| u.tier.is_some_and(|n| n <= tier))?;
+            // Triple rewards can put a minion one tier above the tavern in hand.
+            let mut card = self.draw(rng, |u| u.tier.is_some_and(|n| n <= tier + 1))?;
+            if let Some(total) = &mut self.side.hand_total {
+                if total[1] <= 0 {
+                    return Option::None;
+                }
+                let slots = (self.side.hand_size - self.side.hand.len()) as i64;
+                card.atk = total[0] / slots;
+                card.hp = (total[1] / slots).max(1);
+                card.max_hp = card.hp;
+                total[0] -= card.atk;
+                total[1] -= card.hp;
+            } else {
+                // The other hidden slots could have received some of the
+                // same repeatable buffs. Choral's known total takes priority.
+                let [hungry, scourfin] = self.side.scout_buffs.map(|n| {
+                    if n == 0 {
+                        0
+                    } else {
+                        rng.pick(usize::from(n) + 1) as i64
+                    }
+                });
+                card.buff(2 * hungry + 10 * scourfin, hungry + 10 * scourfin);
+            }
             self.side.hand_size -= 1;
             return Some(card);
         }
@@ -577,6 +664,16 @@ impl Row {
                     self.side.building = true;
                     self.insert(i + 1, u, rng);
                     self.side.building = false;
+                    // The Automaton is inserted beside its builder, not as
+                    // a Deathrattle replacement for the previous attacker.
+                    if self.next == i + 1 && self.last_attacker.is_some_and(|id| id != c.id) {
+                        self.next += 1;
+                    }
+                    let gained = [u.taunt, u.reborn, u.shield, u.wind, u.venom, u.resilient]
+                        .into_iter()
+                        .filter(|&x| x)
+                        .count();
+                    self.keywords(gained as i64, rng);
                 }
                 _ => {}
             }
@@ -592,6 +689,11 @@ impl Row {
             && let Some(i) = self.choose(rng, |v| v.id != c.id)
         {
             self.units[i].buff(c.atk, 0);
+        }
+        if c.defensive_sacrifice
+            && let Some(i) = self.choose(rng, |v| v.id != c.id)
+        {
+            self.units[i].buff(0, c.max_hp);
         }
         if c.golem {
             n += usize::from(self.insert(at, Unit::body(c.atk, c.max_hp, Tribe::Neutral), rng));
@@ -642,6 +744,7 @@ impl Row {
         }
     }
     fn bless_beasts(&mut self, n: i64) {
+        self.side.tavern_casts += n;
         let [a, h] = self.side.spell.map(|bonus| n * (2 + bonus));
         self.side.beasts[0] += a;
         self.side.beasts[1] += h;
@@ -660,6 +763,13 @@ impl Row {
         let m = c.mult;
         let mut added = 0;
         match c.trigger {
+            Chicken => {
+                let chicken = Unit {
+                    other_tribe: Some(Tribe::Beast),
+                    ..Unit::body(3 * m, 3 * m, Tribe::Undead)
+                };
+                added += usize::from(self.insert(at, chicken, rng));
+            }
             Gibling => {
                 for _ in 0..m {
                     self.side.random_shots.push(c.atk);
@@ -673,9 +783,14 @@ impl Row {
                 }
             }
             Piper => self.gem_bonus[0] += m,
-            Spirit => {
+            Spirit | LostSpirit => {
                 for u in &mut self.units {
-                    u.buff(m, m);
+                    u.buff(m, if c.trigger == Spirit { m } else { 0 });
+                }
+            }
+            Banshee => {
+                if let Some(i) = self.choose(rng, |u| u.undead) {
+                    self.units[i].buff(2 * m, m);
                 }
             }
             Sergeant => {
@@ -758,7 +873,7 @@ impl Row {
                     Sewer => 2,
                     Kangor | RandomDeath => 2 * m,
                     Pirates => 4 * m,
-                    Bassgill | Festergut | EternalSummoner | BrannEgg => m,
+                    Bassgill | Festergut | EternalSummoner | BrannEgg | Nellie => m,
                     Scourfin => 1,
                     Striker => m * (c.progress / 4),
                     Salvager => 2,
@@ -822,20 +937,28 @@ impl Row {
                             }
                             h
                         }
-                        RandomDeath | Pirates | Striker | BrannEgg => {
-                            let Some(t) = self.draw(rng, |v| match c.trigger {
+                        RandomDeath | Pirates | Striker | BrannEgg | Nellie => {
+                            let Some(mut t) = self.draw(rng, |v| match c.trigger {
                                 RandomDeath => v.deathrattle && v.trigger != RandomDeath,
                                 BrannEgg => v.battlecry,
-                                Pirates => v.is(Tribe::Pirate),
+                                Pirates | Nellie => v.is(Tribe::Pirate),
                                 _ => v.undead,
                             }) else {
                                 break;
                             };
+                            // A newly rolled U'cha has no live script values.
+                            // Existing copies already include the opening count.
+                            if c.trigger == RandomDeath && t.trigger == Monkey {
+                                t.amount = 2 * (1 + self.side.tavern_casts) * t.mult;
+                            }
                             t
                         }
                         _ => break,
                     };
                     added += usize::from(self.insert(at + added, t, rng));
+                    if c.trigger == Nellie {
+                        self.resource(1, rng);
+                    }
                 }
             }
         }
@@ -844,32 +967,34 @@ impl Row {
     pub(super) fn menagerie(&mut self, index: usize, rng: &mut Random) {
         for _ in 0..self.units[index].mult {
             let a = self.units[index].amount;
-            let mut seen = [false; 7];
-            let tribes = [
-                Tribe::Mech,
-                Tribe::Beast,
-                Tribe::Quilboar,
-                Tribe::Naga,
-                Tribe::Pirate,
-                Tribe::Undead,
-                Tribe::Murloc,
-                Tribe::Aberration,
-                Tribe::Dragon,
-                Tribe::Elemental,
-                Tribe::Demon,
-            ];
-            for tribe in tribes {
-                if let Some(i) = self.choose(rng, |u| u.tribe == tribe) {
-                    self.units[i].buff(a, a);
-                    seen[i] = true;
-                }
-            }
-            for (i, u) in self.units.iter_mut().enumerate() {
-                if u.tribe == Tribe::All && !seen[i] {
-                    u.buff(a, a);
-                }
-            }
+            self.buff_types(a, a, rng);
             self.units[index].amount += 8;
+        }
+    }
+
+    pub(super) fn buff_types(&mut self, a: i64, h: i64, rng: &mut Random) {
+        let tribes = [
+            Tribe::Mech,
+            Tribe::Beast,
+            Tribe::Quilboar,
+            Tribe::Naga,
+            Tribe::Pirate,
+            Tribe::Undead,
+            Tribe::Murloc,
+            Tribe::Aberration,
+            Tribe::Dragon,
+            Tribe::Elemental,
+            Tribe::Demon,
+        ];
+        for tribe in tribes {
+            if let Some(i) = self.choose(rng, |u| u.hp > 0 && u.tribe == tribe) {
+                self.units[i].buff(a, h);
+            }
+        }
+        for u in &mut self.units {
+            if u.hp > 0 && u.tribe == Tribe::All {
+                u.buff(a, h);
+            }
         }
     }
 }

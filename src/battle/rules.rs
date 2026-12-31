@@ -40,7 +40,7 @@ impl Tribe {
 }
 impl Unit {
     pub fn is(self, tribe: Tribe) -> bool {
-        self.tribe == Tribe::All || self.tribe == tribe
+        self.tribe == Tribe::All || self.tribe == tribe || self.other_tribe == Some(tribe)
     }
     pub fn buff(&mut self, a: i64, h: i64) {
         self.atk = self.atk.saturating_add(a).min(2_147_483_647);
@@ -79,6 +79,7 @@ impl Unit {
     }
     pub fn extra_rattle(&self) -> bool {
         self.sacrifice
+            || self.defensive_sacrifice
             || self.earth
             || self.phylactery
             || self.nightmares > 0
@@ -93,6 +94,7 @@ pub(super) fn amount(t: Trigger, m: i64, data: [i32; 2]) -> i64 {
         Monkey | Evoker | Leviathan => 2 * m,
         Last => 10,
         Tormentor => 3 * m,
+        Shade => 3 * m,
         Converter => 4 * m,
         Sergeant => 3 * m,
         Harbinger => m,
@@ -124,6 +126,17 @@ pub(super) fn ability(id: &str) -> Trigger {
         "TB_BaconShop_HP_105t" => Fish,
         "BG34_Giant_609" => Ghoulacabra,
         "BG31_HERO_811t5" => Gibling,
+        "BG31_HERO_811t6" => Mutalisk,
+        "BG20_HERO_100_Buddy" => Icehowl,
+        "BG37_037" => Thornseer,
+        "BG34_Giant_069" => TimewarpedPiper,
+        "BG25_011" => Swarmguard,
+        "BG36_521" | "BG37_Giant_230" | "BG36_520" => Lockbox,
+        "BG37_326" => Bananas,
+        "BG31_HERO_811t7" => Lurker,
+        "BG34_Giant_679" => Chimera,
+        "BG25_005" => JellyBelly,
+        "BG26_RLK_824" => ArmsDealer,
         "BG28_304" => Moroes,
         "BG33_821" | "BG26_LOOT_534" | "BG34_694" => Reward,
         "BG_CFM_315" | "TB_BaconUps_093" => Cat,
@@ -202,6 +215,8 @@ pub(super) fn rattle(id: &str, text: &str) -> Trigger {
         "BG34_Giant_590" | "BG25_HERO_100_Buddy" => Festergut,
         "BG37_515" => Replicator,
         "BG28_306" => Spirit,
+        "BG26_GIL_513" => LostSpirit,
+        "BG_RLK_957" => Banshee,
         "BG37_Giant_528" => Converter,
         "BG37_Giant_531" => DeitySpawn,
         "BG37_Giant_300" => Rylak,
@@ -287,6 +302,8 @@ pub(crate) struct Inputs {
     pub knights: i64,
     pub built: Vec<u32>,
     pub scouts: Vec<u32>,
+    #[serde(default)]
+    pub scout_buffs: [u8; 2],
     pub storm: bool,
     pub frostwolf: bool,
     pub glory: bool,
@@ -320,6 +337,10 @@ pub(crate) struct Inputs {
     #[serde(skip)]
     pub preview: Option<crate::purchase::Preview>,
     pub hand_size: usize,
+    #[serde(default)]
+    pub lockbox_turns: u8,
+    #[serde(default)]
+    pub inspiration: u8,
     pub banned: Vec<String>,
     pub hand: Vec<RecruitCard>,
     pub attached: Vec<(u32, String)>,
@@ -327,6 +348,8 @@ pub(crate) struct Inputs {
     pub spells: Vec<String>,
     pub beasts: [i32; 2],
     pub spells_bonus: [i32; 2],
+    #[serde(default)]
+    pub tavern_casts: i32,
 }
 #[derive(Clone, Default)]
 pub(super) struct Side {
@@ -351,6 +374,10 @@ pub(super) struct Side {
     pub blood_golem: bool,
     pub beast_doublers: u8,
     pub hidden_hand: bool,
+    pub inspiration: u8,
+    pub scout_buffs: [u8; 2],
+    pub trap_pending: bool,
+    pub lockbox_turns: u8,
     pub sampled_forager: bool,
     pub turn: u32,
     pub tier: Option<i32>,
@@ -365,6 +392,7 @@ pub(super) struct Side {
     pub spells: Vec<String>,
     pub beasts: [i64; 2],
     pub spell: [i64; 2],
+    pub tavern_casts: i64,
     pub extra_rattles: u8,
     pub beetles: u8,
     pub mechs: Vec<Unit>,
@@ -436,6 +464,10 @@ impl Inputs {
                 "TB_BaconShop_HP_024e2" => u.reborn = true,
                 // te3 is the stat gain on the recipient, not a new Deathrattle.
                 "BG36_MidGameEffect_000te2" => u.sacrifice = true,
+                "BG36_MidGameEffect_000t2e2" => u.defensive_sacrifice = true,
+                // The remaining-space counter can reset on a later, smaller
+                // board even though the permanent mission reward is visible.
+                "BG37_400e" if u.trigger == FullBoardMission => u.amount = 0,
                 "BG36_MidGameEffect_000t61e" => u.golem = true,
                 "BG37_900e" => u.rituals = u.rituals.saturating_add(1),
                 "BG32_172e" => u.assemblers[0] = u.assemblers[0].saturating_add(1),
@@ -471,8 +503,12 @@ impl Inputs {
             sigil: self.sigil,
             anomaly: self.anomaly,
             hand_size: self.hand_size,
+            scout_buffs: self.scout_buffs,
+            lockbox_turns: self.lockbox_turns,
+            inspiration: self.inspiration,
             beasts: self.beasts.map(i64::from),
             spell: self.spells_bonus.map(i64::from),
+            tavern_casts: self.tavern_casts.max(0).into(),
             extra_rattles: u8::from(self.tombs)
                 + u8::from(self.spells.iter().any(|s| s == "BG28_843")),
             beetles: 2 * self
@@ -559,9 +595,13 @@ impl Pool {
             let Some(face) = db.faces.get(&entry.id) else {
                 continue;
             };
-            let Some((a, h)) = face.stats else {
+            let Some((a, mut h)) = face.stats else {
                 continue;
             };
+            // Unbuffed copies created by Ghastcoiler in build 258741.
+            if entry.id == "BG36_116" {
+                h = 1;
+            }
             let text = &face.text;
             let mut c = RecruitCard {
                 card_id: Some(entry.id.clone()),
