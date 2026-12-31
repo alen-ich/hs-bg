@@ -174,12 +174,24 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
 }
 
 #[test]
-#[ignore = "needs cached Mech portraits in HS_BG_TEST_PORTRAITS"]
+#[ignore = "needs HS_BG_TEST_NAMES and a portrait cache or network access"]
 fn export_overlay_preview() {
-    let db: crate::hero_stats::Aliases = serde_json::from_slice(
+    let mut db: crate::hero_stats::Aliases = serde_json::from_slice(
         &std::fs::read(std::env::var_os("HS_BG_TEST_NAMES").unwrap()).unwrap(),
     )
     .unwrap();
+    // The bundled catalogue predates Russian names. Use the sample's translations
+    // when a clean runner has no localized cache. Never change the shipped file.
+    for (id, name) in [
+        ("BG37_Giant_171", "Хрономальный святитель"),
+        ("BG35_883", "Балинда Каменный Очаг"),
+        ("BG37_182", "Защитный механизм"),
+        ("BGS_071", "Блокобот"),
+        ("BG37_178", "Светогенератор"),
+        ("BG20_HERO_280", "Куртрус Ливень Пепла"),
+    ] {
+        db.ru_names.entry(id.into()).or_insert_with(|| name.into());
+    }
     let db = std::sync::Arc::new(db);
     crate::i18n::catalogue(Some(&db));
     for language in [
@@ -234,12 +246,12 @@ fn draw_preview() {
         ),
     ];
     let dir = std::path::PathBuf::from(std::env::var_os("HS_BG_TEST_PORTRAITS").unwrap());
-    let mut art = crate::art::Art::new(Some(dir.clone()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut art = crate::art::Art::new(Some(dir));
     for (id, ..) in ids {
-        assert!(dir.join(format!("card-{id}.jpg")).is_file());
         art.texture(id);
     }
-    for _ in 0..100 {
+    for _ in 0..1500 {
         art.poll(&ctx);
         if ids.iter().all(|(id, ..)| art.texture(id).is_some()) {
             break;
@@ -282,10 +294,12 @@ fn draw_preview() {
     };
     let panel = panel_image(&art, &ctx);
     let mut img = RgbImage::from_pixel(1052, 384, image::Rgb([13, 14, 17]));
-    let mut stamp =
-        |x, y, s: &MarkerSpec| image::imageops::replace(&mut img, &marker_image(s), x, y);
-    stamp(20, 20, &example_odds());
-    stamp(20, 104, &pinned);
+    let mut stamp = |x, y, s: &MarkerSpec| {
+        image::imageops::replace(&mut img, &marker_image(s), x, y);
+        [x, y, i64::from(s.width), i64::from(s.height)]
+    };
+    let combat = stamp(20, 20, &example_odds());
+    let build = stamp(20, 104, &pinned);
     for (x, w, title, detail, accent) in [
         (
             20,
@@ -334,13 +348,26 @@ fn draw_preview() {
             },
         );
     }
-    assert!(panel.height() < 384);
-    image::imageops::replace(&mut img, &panel, 700, i64::from(384 - panel.height()) / 2);
-    save(
-        &img,
-        tr!(
-            "target/overlay-preview.jpg",
-            "target/overlay-preview-en.jpg"
-        ),
+    assert!(panel.height() < img.height());
+    let shop = [
+        700,
+        (img.height() - panel.height()) / 2,
+        panel.width(),
+        panel.height(),
+    ];
+    image::imageops::replace(&mut img, &panel, shop[0].into(), shop[1].into());
+    let path = tr!(
+        "target/overlay-preview.jpg",
+        "target/overlay-preview-en.jpg"
     );
+    save(&img, path);
+    // Export the same bounds used to draw each localized panel.
+    let layout = serde_json::json!({
+        "size": [img.width(), img.height()], "shop": shop, "build": build, "combat": combat
+    });
+    std::fs::write(
+        std::path::Path::new(path).with_extension("json"),
+        layout.to_string(),
+    )
+    .unwrap();
 }

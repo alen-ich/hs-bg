@@ -53,6 +53,42 @@ class ReleaseTests(unittest.TestCase):
             self.publish_after("v0.4.1")
         self.api.assert_called_with("releases/45")
 
+    def previews(self):
+        assets = [self.upload]
+        for lang, path in release.PREVIEWS.items():
+            data = b"\xff\xd8" + lang.encode() + b"\xff\xd9"
+            path.write_bytes(data)
+            path.with_suffix(".json").write_text('{"size":[1052,410]}')
+            assets.append({"name": path.name, "state": "uploaded", "size": len(data),
+                           "digest": "sha256:" + release.sha(data)})
+        self.api.side_effect = [[[]], {"id": 45}, {"draft": True, "body": "notes", "assets": assets},
+                                {"html_url": "test"}]
+        return assets
+
+    def test_localized_previews_attached_to_release_only(self):
+        self.previews()
+        release.publish("v0.4.9", "build-sha", self.digest, release.preview_digest())
+        body = self.api.call_args.kwargs["body"]
+        self.assertTrue(body.startswith("notes\n\n<!-- hsbg-preview-v1 "))
+        for lang, path in release.PREVIEWS.items():
+            self.assertIn(str(path), self.run.call_args.args[0])
+            self.assertIn(f'"{lang}": {{"size": [1052, 410]}}', body)
+        self.assertEqual(release.sha(release.ZIP.read_bytes()), self.digest)
+
+    def test_missing_uploaded_preview_stays_draft(self):
+        self.previews().pop()
+        with self.assertRaisesRegex(ValueError, "asset verification"):
+            release.publish("v0.4.9", "build-sha", self.digest, release.preview_digest())
+        self.api.assert_called_with("releases/45")
+
+    def test_tampered_layout_stops_before_upload(self):
+        self.previews()
+        digest = release.preview_digest()
+        release.PREVIEWS["ru"].with_suffix(".json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            release.publish("v0.4.9", "build-sha", self.digest, digest)
+        self.api.assert_not_called()
+
     def test_wrong_version_stops_before_upload(self):
         with self.assertRaises(ValueError):
             release.publish("v0.4.10", "build-sha", self.digest)
