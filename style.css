@@ -635,7 +635,7 @@ dialog button { float: right; display: grid; padding: 6px; margin: -5px -5px 0 5
   }
 
   @supports (animation-timeline: view()) and (animation-range: entry) {
-    .full-preview, .feature-card {
+    .full-preview, .feature-card, .decision-intro > div, .turn-tips article {
       animation: rise-in linear both;
       animation-timeline: view();
       animation-range: entry 0% entry 80%;
