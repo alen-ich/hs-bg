@@ -92,11 +92,24 @@ sealed class WizardInstall {
         home = Validate(home, false);
         // The direct installer restores the client and stamp on registration failure.
         InstallDirect(home, delegate { InstalledApp.Register(bundle, home, true); });
+        RefreshLogLimit();
         launch(client);
         return true;
     }
 
-    internal void Apply(string folder, string desktop, string menu, bool ru) {
+    static void RefreshLogLimit() {
+        // Older wizards did not record the checkbox. Only migrate active Power logs.
+        try {
+            if (!(InstalledApp.PowerLogChoice() ?? HearthstoneLogging.PowerLogEnabled())) return;
+            string folder = HearthstoneLogging.GameDirectory();
+            if (folder != null) HearthstoneLogging.RemoveLimitWithConsent(folder);
+        } catch (Exception error) {
+            // The client is already installed. Declining UAC or a locked file must not prevent restart.
+            Console.Error.WriteLine("Rollbert could not remove the Hearthstone log limit: " + error.Message);
+        }
+    }
+
+    internal void Apply(string folder, string desktop, string menu, bool ru, bool? configurePowerLog = null) {
         string home = Validate(folder, ru);
         var links = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (string path in new[] {desktop, menu}) {
@@ -129,7 +142,7 @@ sealed class WizardInstall {
                     touched.Add(file);
                     WizardShortcut.Save(file, home, Target, Arguments);
                 }
-                InstalledApp.Register(bundle, home, Direct);
+                InstalledApp.Register(bundle, home, Direct, configurePowerLog);
             } catch {
                 foreach (string file in touched) {
                     if (links[file] == null) File.Delete(file);

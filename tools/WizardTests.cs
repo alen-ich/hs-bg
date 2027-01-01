@@ -57,7 +57,7 @@ static class WizardTests {
             wizard.Advance();
             Require(wizard.Item<StackPanel>("Review").Visibility == Visibility.Visible, "Review not shown");
             Require(wizard.Item<CheckBox>("PowerLog").IsChecked == true &&
-                wizard.Item<TextBlock>("Note").Text.Contains("client.config"), "Power.log must default on");
+                wizard.Item<TextBlock>("Note").Text.Contains("автообновлениях"), "Power.log must default on");
             Preview(wizard.View, Path.Combine(work, "review.png"));
             wizard.Item<Button>("Back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             wizard.Item<Button>("Lang").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -72,7 +72,8 @@ static class WizardTests {
             wizard.Item<CheckBox>("Launch").IsChecked = false;
             wizard.Advance();
             FinishInstall(wizard);
-            Require(File.Exists(config) && wizard.Item<TextBlock>("LoggingResult").Text.Contains("without a size limit") &&
+            Require(InstalledApp.PowerLogChoice() == true && File.Exists(config) &&
+                wizard.Item<TextBlock>("LoggingResult").Text.Contains("without a size limit") &&
                 File.ReadAllText(clientConfig) == "[Log]\r\nFileSizeLimit.Int=-1\r\n",
                 "Installation did not configure Power.log before Finish");
             Preview(wizard.View, Path.Combine(work, "complete.png"));
@@ -86,8 +87,12 @@ static class WizardTests {
                 optOut.Item<CheckBox>(name).IsChecked = false;
             optOut.Advance();
             FinishInstall(optOut);
-            Require(!File.Exists(config) && !File.Exists(clientConfig), "Opt-out changed logging");
+            Require(InstalledApp.PowerLogChoice() == false && !File.Exists(config) && !File.Exists(clientConfig),
+                "Opt-out changed logging or was not saved");
             optOut.Advance();
+            var reinstall = new Wizard(assembly);
+            Require(reinstall.Item<CheckBox>("PowerLog").IsChecked == false, "Forgot logging opt-out");
+            reinstall.View.Close();
             string app = Path.Combine(home, Setup.App);
             string digest = Setup.Hash(Path.Combine(args[1], Setup.App));
             Require(Setup.Hash(app) == digest && !Directory.Exists(desktop) && !Directory.Exists(menu), "First install");
@@ -117,7 +122,7 @@ static class WizardTests {
             try { install.Apply(home, desktop, null, true); return 2; } catch (IOException) {}
             try { install.Apply(root, null, null, true); return 3; } catch (IOException) {}
             if (install.Direct) {
-                TestRestartUpdate(install, home, digest, config, existing);
+                TestRestartUpdate(install, home, digest, config, clientConfig, existing);
                 File.WriteAllText(Path.Combine(home, "github-build.txt"), "999999999");
                 try { install.Apply(home, null, null, true); return 4; } catch (InvalidDataException) {}
             } else {
@@ -138,12 +143,29 @@ static class WizardTests {
         }
     }
 
-    static void TestRestartUpdate(WizardInstall install, string home, string digest, string config, string shortcut) {
+    static void TestRestartUpdate(WizardInstall install, string home, string digest, string config, string clientConfig, string shortcut) {
         string app = Path.Combine(home, Setup.App);
         string stamp = Path.Combine(home, "github-build.txt");
         string build = File.ReadAllText(stamp);
         string link = Setup.Hash(shortcut);
         var starts = new List<string>();
+        string game = Path.GetDirectoryName(clientConfig);
+        const string active = "[Other]\nFilePrinting=false\n[Power]\nFilePrinting = TRUE ; tracker\nVerbose=false";
+        const string capped = "[Log]\nFileSizeLimit.Int=10000\nOther=42";
+        File.WriteAllText(config, active);
+        File.WriteAllText(clientConfig, capped);
+        Require(install.RestartUpdate(app, starts.Add) && starts.Count == 1 &&
+            InstalledApp.PowerLogChoice() == false && File.ReadAllText(clientConfig) == capped,
+            "Update ignored explicit opt-out with another tracker active");
+        starts.Clear();
+        // Older releases have no saved choice. An unrelated section must not enable migration.
+        using (var key = Registry.CurrentUser.OpenSubKey(InstalledApp.Key, true))
+            key.DeleteValue("ConfigurePowerLog");
+        File.WriteAllText(config, "[Other]\nFilePrinting=true\n[Power]\nFilePrinting=false");
+        Require(install.RestartUpdate(app, starts.Add) && File.ReadAllText(clientConfig) == capped,
+            "Update changed disabled legacy logging");
+        starts.Clear();
+        File.WriteAllText(config, active);
         Require(!install.RestartUpdate(Path.Combine(home, "other.exe"), starts.Add), "Wrong update target");
         File.WriteAllText(app, "old client");
         File.WriteAllText(stamp, "1");
@@ -153,13 +175,30 @@ static class WizardTests {
                 throw new Exception("Locked stamp was replaced");
             } catch (IOException) {}
         }
-        Require(starts.Count == 0 && File.ReadAllText(app) == "old client" && File.ReadAllText(stamp) == "1",
+        Require(starts.Count == 0 && File.ReadAllText(app) == "old client" && File.ReadAllText(stamp) == "1" &&
+            File.ReadAllText(clientConfig) == capped,
             "Failed update did not roll back");
+        int backups = Directory.GetFiles(game, "client.config.rollbert-*.bak").Length;
         Require(install.RestartUpdate(@"\\?\" + app, starts.Add), "Direct update required the wizard");
         Require(starts.Count == 1 && InstalledApp.Same(starts[0], app) && Setup.Hash(app) == digest &&
             File.ReadAllText(stamp) == build, "Wrong client after restart update");
-        Require(Setup.Hash(shortcut) == link && !File.Exists(config), "Update changed user choices");
-        Console.WriteLine("PASS restart update, custom path, rollback, settings and shortcuts");
+        Require(File.ReadAllText(clientConfig) == capped.Replace("10000", "-1") && File.ReadAllText(config) == active,
+            "Update did not migrate active logging or modified log.config");
+        Require(install.RestartUpdate(app, starts.Add) &&
+            Directory.GetFiles(game, "client.config.rollbert-*.bak").Length == backups + 1,
+            "Repeated update rewrote client.config");
+        install.Apply(home, null, null, false, true);
+        File.Delete(clientConfig);
+        Require(install.RestartUpdate(app, starts.Add) && File.ReadAllText(clientConfig).Contains("FileSizeLimit.Int=-1"),
+            "Opt-in update did not create client.config");
+        File.WriteAllText(clientConfig, capped);
+        starts.Clear();
+        using (File.OpenRead(clientConfig)) {
+            Require(install.RestartUpdate(app, starts.Add) && starts.Count == 1, "Locked client.config blocked restart");
+        }
+        Require(File.ReadAllText(clientConfig) == capped && Setup.Hash(shortcut) == link &&
+            File.ReadAllText(config) == active && InstalledApp.PowerLogChoice() == true, "Update changed user choices");
+        Console.WriteLine("PASS restart update, log limit migration, opt-out, locked config, rollback and shortcuts");
     }
 
     static void FinishInstall(Wizard wizard) {

@@ -30,6 +30,7 @@ sealed class Wizard {
         Folder.Text = registered != null && File.Exists(Path.Combine(registered, install.Target))
             ? registered : install.DefaultFolder;
         if (registered != null) {
+            Item<CheckBox>("PowerLog").IsChecked = InstalledApp.PowerLogChoice() ?? true;
             Item<CheckBox>("Desktop").IsChecked = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Rollbert.lnk"));
             Item<CheckBox>("Menu").IsChecked = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Rollbert.lnk"));
         }
@@ -85,8 +86,8 @@ sealed class Wizard {
             Text("Без новых ярлыков", "No new shortcuts") : Text("Ярлыки — ", "Shortcuts — ") + links));
         Label("Note", Text("Установка только для вашей учётной записи. Настройки и история матчей сохранятся.",
             "Rollbert will be installed for your account. Your settings and match history will be kept.") +
-            (Checked("PowerLog") ? Text("\nRollbert включит Power.log без ограничения размера и сохранит копии log.config и client.config перед изменением. Windows может запросить права администратора.",
-            "\nRollbert will enable Power.log without a size limit and back up log.config and client.config before changing them. Windows may ask for administrator permission.") : "") +
+            (Checked("PowerLog") ? Text("\nRollbert включит Power.log и будет снимать лимит размера при установке и автообновлениях. Перед изменением файлов сохраняются копии. Windows может запросить права администратора.",
+            "\nRollbert will enable Power.log and remove its size limit during setup and automatic updates. Files are backed up before changes. Windows may ask for administrator permission.") : "") +
             (install.Direct ? Text("\nДля обновления в этой папке используйте rollbert-setup.exe.",
             "\nUse rollbert-setup.exe to update Rollbert in this folder.") : ""));
         Label("Result", Text("Папка приложения\n", "Installation folder\n") + Folder.Text);
@@ -130,7 +131,7 @@ sealed class Wizard {
                 var thread = new Thread(new ThreadStart(delegate {
                     Exception failure = null;
                     try {
-                        install.Apply(folder, desktop, menu, russian);
+                        install.Apply(folder, desktop, menu, russian, enableLog);
                         if (enableLog) logging = Setup.ConfigurePowerLog();
                     }
                     catch (Exception ex) { failure = ex; }
