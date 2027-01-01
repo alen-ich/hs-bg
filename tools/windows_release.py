@@ -144,13 +144,16 @@ def publish(tag, commit, digest, previews=""):
                        name=f"Rollbert {tag[1:]}",
                        body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
                             "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
-                            "В мастере можно выбрать папку и ярлыки. "
-                            "При удалении можно отдельно сохранить настройки и историю матчей. "
-                            "В настройках выберите, сворачивать ли окно в трей с уведомлением или полностью закрывать Rollbert. "
-                            "На вкладке «Матч» можно включить Power.log. Исправлены названия карт и подсказки в закреплённой сборке.\n\n"
-                            "Choose a folder and shortcuts in the wizard. The uninstaller lets you keep settings and match history independently. "
-                            "Choose whether closing the window hides Rollbert in the tray with a notification or quits the app. "
-                            "Enable Power.log from Match. Pinned builds now show card names and hover previews.\n\n"
+                            "Панель сохраняет выбранный масштаб на небольших экранах. Текст стал крупнее и контрастнее. "
+                            "Закреплённая сборка видна до начала матча и при наведении на карты магазина. "
+                            "Компактные проценты прошлого боя остаются во время покупок. Это можно отключить в настройках.\n\n"
+                            "Мастер установки по умолчанию включает Power.log и сохраняет копию существующего log.config перед изменением. "
+                            "Если игра была открыта, перезапустите Hearthstone после матча.\n\n"
+                            "The panel keeps your chosen scale on smaller screens. Text is larger and clearer. "
+                            "Pinned builds stay visible before a match and while hovering over shop cards. "
+                            "A compact strip shows the previous fight’s odds during recruitment. You can turn it off in Settings.\n\n"
+                            "Setup enables Power.log by default and backs up an existing log.config before changing it. "
+                            "If Hearthstone was open, restart it after your match.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"
