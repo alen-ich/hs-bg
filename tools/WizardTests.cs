@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -110,6 +111,7 @@ static class WizardTests {
             try { install.Apply(home, desktop, null, true); return 2; } catch (IOException) {}
             try { install.Apply(root, null, null, true); return 3; } catch (IOException) {}
             if (install.Direct) {
+                TestRestartUpdate(install, home, digest, config, existing);
                 File.WriteAllText(Path.Combine(home, "github-build.txt"), "999999999");
                 try { install.Apply(home, null, null, true); return 4; } catch (InvalidDataException) {}
             } else {
@@ -128,6 +130,30 @@ static class WizardTests {
             Registry.CurrentUser.DeleteSubKey(InstalledApp.Key, false);
             Directory.Delete(root, true);
         }
+    }
+
+    static void TestRestartUpdate(WizardInstall install, string home, string digest, string config, string shortcut) {
+        string app = Path.Combine(home, Setup.App);
+        string stamp = Path.Combine(home, "github-build.txt");
+        string build = File.ReadAllText(stamp);
+        string link = Setup.Hash(shortcut);
+        var starts = new List<string>();
+        Require(!install.RestartUpdate(Path.Combine(home, "other.exe"), starts.Add), "Wrong update target");
+        File.WriteAllText(app, "old client");
+        File.WriteAllText(stamp, "1");
+        using (File.OpenRead(stamp)) {
+            try {
+                install.RestartUpdate(app, starts.Add);
+                throw new Exception("Locked stamp was replaced");
+            } catch (IOException) {}
+        }
+        Require(starts.Count == 0 && File.ReadAllText(app) == "old client" && File.ReadAllText(stamp) == "1",
+            "Failed update did not roll back");
+        Require(install.RestartUpdate(@"\\?\" + app, starts.Add), "Direct update required the wizard");
+        Require(starts.Count == 1 && InstalledApp.Same(starts[0], app) && Setup.Hash(app) == digest &&
+            File.ReadAllText(stamp) == build, "Wrong client after restart update");
+        Require(Setup.Hash(shortcut) == link && !File.Exists(config), "Update changed user choices");
+        Console.WriteLine("PASS restart update, custom path, rollback, settings and shortcuts");
     }
 
     static void FinishInstall(Wizard wizard) {

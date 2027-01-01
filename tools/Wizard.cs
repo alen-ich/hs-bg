@@ -159,16 +159,29 @@ sealed class Wizard {
     [STAThread]
     static int Main(string[] args) {
         try {
-            if (args.Length == 2 && args[0] == "--update") {
+            bool restart = args.Length == 3 && args[0] == "--restart-update";
+            if (restart || (args.Length == 2 && args[0] == "--update")) {
+                int pid;
+                if (!int.TryParse(args[1], out pid) || pid <= 0)
+                    throw new ArgumentException("Invalid client process.");
                 try {
-                    using (var parent = Process.GetProcessById(int.Parse(args[1])))
+                    using (var parent = Process.GetProcessById(pid))
                         if (!parent.WaitForExit(30000)) throw new IOException("Close Rollbert and retry.");
                 } catch (ArgumentException) { }
             } else if (args.Length != 0) throw new ArgumentException("Invalid installer arguments.");
             bool owner;
             using (var mutex = new Mutex(true, @"Local\RollbertWizard", out owner)) {
-                if (!owner) return 0;
-                var wizard = new Wizard(Assembly.GetExecutingAssembly());
+                if (!owner) {
+                    if (restart) throw new IOException("Установка уже запущена. / Setup is already running.");
+                    return 0;
+                }
+                var assembly = Assembly.GetExecutingAssembly();
+                if (restart && new WizardInstall(assembly).RestartUpdate(args[2], delegate(string client) {
+                    Process.Start(new ProcessStartInfo(client) {
+                        WorkingDirectory = Path.GetDirectoryName(client), UseShellExecute = false
+                    });
+                })) return 0;
+                var wizard = new Wizard(assembly);
                 wizard.View.ShowDialog();
             }
             return 0;
