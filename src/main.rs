@@ -74,7 +74,7 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {
-    // Setup runs this before Finish, even when "Launch Rollbert" is unchecked.
+    // Older installers use this command to enable logging without launching the HUD.
     if std::env::args_os().skip(1).eq(["--enable-power-log"]) {
         std::process::exit(match log_config::enable_power_log() {
             Ok(false) => 0,

@@ -1,4 +1,4 @@
-//! Hearthstone reads log.config at startup. The installer and Match tab share this writer.
+//! Hearthstone reads log.config at startup. Keep the Match tab settings in sync with tools/HearthstoneLogging.cs.
 use std::{
     env, fs,
     io::{self, Write},

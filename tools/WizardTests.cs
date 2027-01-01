@@ -32,10 +32,14 @@ static class WizardTests {
         string root = Path.Combine(Path.GetTempPath(), "rollbert-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
-            // The verified client inherits this disposable profile, including on repair.
+            // WIZARD_TESTS resolves both files inside this disposable profile.
             string profile = Path.Combine(root, "game profile");
             Environment.SetEnvironmentVariable("LOCALAPPDATA", profile);
             string config = Path.Combine(profile, @"Blizzard\Hearthstone\log.config");
+            string game = Path.Combine(profile, "Test Hearthstone");
+            Directory.CreateDirectory(game);
+            File.WriteAllText(Path.Combine(game, "Hearthstone.exe"), "");
+            string clientConfig = Path.Combine(game, "client.config");
             var assembly = Assembly.Load(File.ReadAllBytes(args[0]));
             var install = new WizardInstall(assembly);
             string home = Path.Combine(root, "Rollbert Тест 測試");
@@ -53,12 +57,12 @@ static class WizardTests {
             wizard.Advance();
             Require(wizard.Item<StackPanel>("Review").Visibility == Visibility.Visible, "Review not shown");
             Require(wizard.Item<CheckBox>("PowerLog").IsChecked == true &&
-                wizard.Item<TextBlock>("Note").Text.Contains("Power.log"), "Power.log must default on");
+                wizard.Item<TextBlock>("Note").Text.Contains("client.config"), "Power.log must default on");
             Preview(wizard.View, Path.Combine(work, "review.png"));
             wizard.Item<Button>("Back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             wizard.Item<Button>("Lang").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(wizard.Item<TextBox>("Folder").Text == home && wizard.Item<CheckBox>("Menu").IsChecked == false, "Lost options");
-            Require(!Directory.Exists(home) && !File.Exists(config), "Navigation changed files");
+            Require(!Directory.Exists(home) && !File.Exists(config) && !File.Exists(clientConfig), "Navigation changed files");
             wizard.Item<CheckBox>("PowerLog").IsChecked = false;
             wizard.Advance();
             Require(!wizard.Item<TextBlock>("Note").Text.Contains("Power.log"), "Ignoring Power.log opt-out");
@@ -68,19 +72,21 @@ static class WizardTests {
             wizard.Item<CheckBox>("Launch").IsChecked = false;
             wizard.Advance();
             FinishInstall(wizard);
-            Require(File.Exists(config) && wizard.Item<TextBlock>("LoggingResult").Text.Contains("Power.log enabled"),
+            Require(File.Exists(config) && wizard.Item<TextBlock>("LoggingResult").Text.Contains("without a size limit") &&
+                File.ReadAllText(clientConfig) == "[Log]\r\nFileSizeLimit.Int=-1\r\n",
                 "Installation did not configure Power.log before Finish");
             Preview(wizard.View, Path.Combine(work, "complete.png"));
             wizard.Advance();
-            TestLogging(home, config);
+            TestLogging(config, clientConfig);
             File.Delete(config);
+            File.Delete(clientConfig);
             var optOut = new Wizard(assembly);
             optOut.Item<TextBox>("Folder").Text = home;
             foreach (string name in new[] {"Desktop", "Menu", "Launch", "PowerLog"})
                 optOut.Item<CheckBox>(name).IsChecked = false;
             optOut.Advance();
             FinishInstall(optOut);
-            Require(!File.Exists(config), "Opt-out created a log.config");
+            Require(!File.Exists(config) && !File.Exists(clientConfig), "Opt-out changed logging");
             optOut.Advance();
             string app = Path.Combine(home, Setup.App);
             string digest = Setup.Hash(Path.Combine(args[1], Setup.App));
@@ -167,16 +173,52 @@ static class WizardTests {
             "Install did not finish. " + wizard.Item<TextBlock>("Error").Text);
     }
 
-    static void TestLogging(string home, string config) {
+    static void TestLogging(string config, string clientConfig) {
         string first = File.ReadAllText(config);
         string folder = Path.GetDirectoryName(config);
         Require(first.Contains("[Power]") && first.Contains("FilePrinting=true") &&
             first.Contains("LogLevel=1") && first.Contains("Verbose=true"), "Incomplete Power.log settings");
-        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Ready &&
-            Directory.GetFiles(folder).Length == 1, "Repeated install rewrote settings");
+        string game = Path.GetDirectoryName(clientConfig);
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.Ready &&
+            Directory.GetFiles(folder).Length == 1 && Directory.GetFiles(game).Length == 2, "Repeated install rewrote settings");
+        string initial = "\uFEFF[Other]\nFileSizeLimit.Int=200\n[log]\n  FileSizeLimit.Int = 10000 ; size\nKeep=1";
+        File.WriteAllText(clientConfig, initial);
+        string hash = Setup.Hash(clientConfig);
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.Changed &&
+            File.ReadAllText(clientConfig).Contains("FileSizeLimit.Int = -1 ; size"), "Existing size limit not removed");
+        string[] copies = Directory.GetFiles(game, "client.config.rollbert-*.bak");
+        Require(copies.Length == 1 && Setup.Hash(copies[0]) == hash &&
+            System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(clientConfig)) == initial.Replace("10000", "-1"),
+            "Lost client settings or BOM");
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.Ready && Directory.GetFiles(game).Length == 3,
+            "Duplicate client backup");
+        foreach (string old in new[] { "[Other]\r\nX=1", "[Log]", "[Log]\r\n[Other]\r\nX=1" }) {
+            File.WriteAllText(clientConfig, old);
+            Require(Setup.ConfigurePowerLog() == Setup.Logging.Changed &&
+                File.ReadAllText(clientConfig).Contains("[Log]\r\nFileSizeLimit.Int=-1\r\n") &&
+                Setup.ConfigurePowerLog() == Setup.Logging.Ready, "Could not add missing limit");
+        }
+        foreach (string bad in new[] { "[Log]\n[LOG]", "[Log]\nFileSizeLimit.Int=1\nFileSizeLimit.Int=2", "[\0L\0" }) {
+            File.WriteAllText(clientConfig, bad);
+            Require(Setup.ConfigurePowerLog() == Setup.Logging.LimitFailed && File.ReadAllText(clientConfig) == bad,
+                "Ambiguous client settings overwritten");
+        }
+        File.WriteAllText(clientConfig, "[Log]\nFileSizeLimit.Int=42");
+        using (File.Open(clientConfig, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Require(Setup.ConfigurePowerLog() == Setup.Logging.LimitFailed, "Locked client.config reported as configured");
+        }
+        Require(File.ReadAllText(clientConfig).EndsWith("=42") && Directory.GetFiles(game, "*.tmp").Length == 0,
+            "Failed update damaged client.config or left temporary files");
+        File.Delete(Path.Combine(game, "Hearthstone.exe"));
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.GameMissing && File.ReadAllText(clientConfig).EndsWith("=42"),
+            "Changed a folder without Hearthstone");
+        File.WriteAllText(Path.Combine(game, "Hearthstone.exe"), "");
+        Require(HearthstoneLogging.ElevatedMain() == 0 && File.ReadAllText(clientConfig).EndsWith("=-1"),
+            "Isolated helper did not remove size limit");
+        Console.WriteLine("PASS automatic log limit removal, backup, reinstall, locked file, invalid config and missing game");
         string previous = "[Other]\r\nVerbose=false\r\n[Power]\r\nFilePrinting=false\r\nCustom=1";
         File.WriteAllText(config, previous);
-        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Changed, "Repair failed");
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.Changed, "Repair failed");
         string[] backups = Directory.GetFiles(folder, "log.config.rollbert-*.bak");
         string repaired = File.ReadAllText(config);
         Require(backups.Length == 1 && File.ReadAllText(backups[0]) == previous &&
@@ -184,7 +226,7 @@ static class WizardTests {
             repaired.Contains("FilePrinting=true") && repaired.Contains("Custom=1"), "Lost tracker settings");
         string ambiguous = "[Power]\n[Power]\n";
         File.WriteAllText(config, ambiguous);
-        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Failed &&
+        Require(Setup.ConfigurePowerLog() == Setup.Logging.Failed &&
             File.ReadAllText(config) == ambiguous, "Ambiguous config overwritten");
         Console.WriteLine("PASS automatic Power.log, reinstall, backup, repair and invalid config");
     }

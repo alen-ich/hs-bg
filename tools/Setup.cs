@@ -15,35 +15,33 @@ static class Setup {
     const string Manifest = "release.txt";
     internal static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Rollbert");
 
-    internal enum Logging { Skipped, Ready, Changed, Failed }
+    internal enum Logging { Skipped, Ready, Changed, Failed, GameMissing, LimitFailed }
 
-    internal static Logging ConfigurePowerLog(string home) {
-        // Use the same backup and merge logic as the Match tab, without opening the HUD.
+    internal static Logging ConfigurePowerLog() {
+        bool enabled;
+        try { enabled = HearthstoneLogging.EnablePowerLog(); }
+        catch (Exception) { return Logging.Failed; }
         try {
-            var info = new ProcessStartInfo(Path.Combine(home, App), "--enable-power-log") {
-                WorkingDirectory = home, UseShellExecute = false, CreateNoWindow = true
-            };
-            using (var client = Process.Start(info)) {
-                if (client == null || !client.WaitForExit(10000)) return Logging.Failed;
-                switch (client.ExitCode) {
-                    case 0: return Logging.Ready;
-                    case 10: return Logging.Changed;
-                    default: return Logging.Failed;
-                }
-            }
-        } catch (System.ComponentModel.Win32Exception) { return Logging.Failed; }
-        catch (InvalidOperationException) { return Logging.Failed; }
-        catch (IOException) { return Logging.Failed; }
-        catch (UnauthorizedAccessException) { return Logging.Failed; }
+            string folder = HearthstoneLogging.GameDirectory();
+            if (folder == null) return Logging.GameMissing;
+            bool uncapped = HearthstoneLogging.RemoveLimitWithConsent(folder);
+            return enabled || uncapped ? Logging.Changed : Logging.Ready;
+        } catch (Exception) { return Logging.LimitFailed; }
     }
 
     internal static string LoggingMessage(Logging result, bool ru) {
         switch (result) {
             case Logging.Changed:
-                return ru ? "Запись Power.log включена. Если Hearthstone уже открыт, полностью закройте игру после партии и запустите заново."
-                    : "Power.log enabled. If Hearthstone is running, quit and restart the game after your match.";
+                return ru ? "Запись Power.log включена без ограничения размера. Если Hearthstone открыт, перезапустите игру после партии."
+                    : "Power.log enabled without a size limit. If Hearthstone is running, restart it after your match.";
             case Logging.Ready:
-                return ru ? "Запись Power.log уже включена." : "Power.log is already enabled.";
+                return ru ? "Запись Power.log уже включена без ограничения размера." : "Power.log is already enabled without a size limit.";
+            case Logging.GameMissing:
+                return ru ? "Запись Power.log включена. Папка Hearthstone не найдена. Чтобы снять лимит, повторите установку Rollbert после установки игры."
+                    : "Power.log enabled. Hearthstone folder not found. Run setup again after installing the game to remove the size limit.";
+            case Logging.LimitFailed:
+                return ru ? "Запись Power.log включена. Не удалось снять лимит размера. Проверьте права на изменение client.config в папке Hearthstone и повторите установку."
+                    : "Power.log enabled. Could not remove the size limit. Check write access to client.config in the Hearthstone folder and run setup again.";
             case Logging.Failed:
                 return ru ? "Не удалось включить Power.log. Откройте вкладку «Матч» в Rollbert и проверьте настройки журнала."
                     : "Could not enable Power.log. Open Match in Rollbert to check game logging.";
@@ -180,6 +178,7 @@ static class Setup {
 
     [STAThread]
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == HearthstoneLogging.LimitCommand) return HearthstoneLogging.ElevatedMain();
         try {
             bool owner;
             using (var mutex = new Mutex(true, @"Local\HS-BG-Overlay-Launcher", out owner)) {
@@ -197,7 +196,10 @@ static class Setup {
         if (args.Length == 0) {
             Update(AppDomain.CurrentDomain.BaseDirectory, Home);
             Install(Home, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-            MessageBox.Show("Готово! Откройте Rollbert с рабочего стола.\nПри запуске ярлык проверит обновления на GitHub.\n\nRollbert is installed. Launch it from the desktop for automatic GitHub updates.", "Rollbert");
+            var logging = ConfigurePowerLog();
+            MessageBox.Show("Готово! Откройте Rollbert с рабочего стола.\n" + LoggingMessage(logging, true) +
+                "\n\nRollbert is installed. Launch it from the desktop for automatic GitHub updates.\n" +
+                LoggingMessage(logging, false), "Rollbert");
             return 0;
         }
         if (args.Length != 1 || args[0] != "--run")
