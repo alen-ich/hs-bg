@@ -37,7 +37,7 @@ impl BuildUi {
         self.tab = tab;
     }
 
-    fn over(&self, rect: Rect) -> bool {
+    pub(super) fn over(&self, rect: Rect) -> bool {
         self.cursor.is_some_and(|p| rect.contains(p))
     }
 }
@@ -129,12 +129,20 @@ impl BuildRow<'_> {
             }
             let (tag, color) = match self.states[i] {
                 State::Shop(slot) => (format!("№{slot}"), GOLD),
-                State::Board => ("✓".to_owned(), GREEN),
+                State::Board => (String::new(), GREEN),
                 State::Hand => (tr!("Р", "H").to_owned(), BLUE),
                 _ => continue,
             };
             let band = Rect::from_min_size(rect.right_bottom() - vec2(24., 15.), vec2(24., 15.));
             p.rect_filled(band, 4, color);
+            if self.states[i] == State::Board {
+                let c = band.center();
+                p.add(egui::Shape::line(
+                    vec![c + vec2(-5., 0.), c + vec2(-1.5, 3.5), c + vec2(5., -3.5)],
+                    egui::Stroke::new(2.2_f32, hud::BACKGROUND),
+                ));
+                continue;
+            }
             p.text(
                 band.center(),
                 egui::Align2::CENTER_CENTER,
@@ -334,16 +342,9 @@ impl Overlay {
             }
             let pages = self.hud.page_count(rows.len());
             let page = self.hud.meta_page.min(pages - 1);
-            hud::line(
-                ui,
-                tf!(
-                    "Сборки   {}/{}    [2] →",
-                    "Builds   {}/{}    [2] →",
-                    page + 1,
-                    pages
-                ),
-                TEXT,
-            );
+            if pages > 1 {
+                hud::line(ui, format!("{}/{}    [2] →", page + 1, pages), TEXT);
+            }
             if self.builds.failure().is_some() {
                 hud::small(ui, tr!("Сохранённые данные", "Saved data"));
             } else if !self.usable()
@@ -357,10 +358,7 @@ impl Overlay {
                     .count()
                     != 5
             {
-                hud::small(
-                    ui,
-                    tr!("Лобби проверено не полностью", "Lobby partially verified"),
-                );
+                hud::small(ui, tr!("Лобби уточняется", "Checking lobby"));
             }
             if rows.is_empty() {
                 hud::small(
@@ -380,8 +378,7 @@ impl Overlay {
         for b in rows {
             let row = self.build_row(b);
             if row.suggested {
-                let label =
-                    ui.colored_label(GREEN, tr!("Совет · ★ закрепить", "Suggested · ★ pin"));
+                let label = ui.colored_label(GREEN, tr!("Совет", "Suggested"));
                 if input.over(label.rect) {
                     input.detail = Some((b.title.clone(), None));
                 }
@@ -415,19 +412,7 @@ impl Overlay {
                 input.detail.as_ref().and_then(|(_, i)| *i),
             );
         } else if meta {
-            hud::small(
-                ui,
-                tr!("★ Закрепить · наведи на карту", "★ Pin · hover a card"),
-            );
-        } else if let Some(p) = &self.plan.pivot {
-            hud::small(ui, &p.reason);
-            hud::small(
-                ui,
-                tr!("Наведи на сборку или карту", "Hover the build or a card"),
-            );
-        }
-        if !meta {
-            ui.separator();
+            hud::small(ui, tr!("★ Закрепить", "★ Pin"));
         }
         clicked
     }

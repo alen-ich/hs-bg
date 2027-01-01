@@ -13,11 +13,11 @@ pub(super) fn example_odds() -> MarkerSpec {
             impact: Some([
                 crate::battle::Impact {
                     damage_tenths: Some(84),
-                    lethal_pct: Some(21),
+                    lethal_tenths: Some(143),
                 },
                 crate::battle::Impact {
                     damage_tenths: Some(22),
-                    lethal_pct: Some(5),
+                    lethal_tenths: Some(12),
                 },
             ]),
         },
@@ -28,7 +28,7 @@ pub(super) fn example_odds() -> MarkerSpec {
         icons: vec![],
         marker: Marker {
             title: tr!("Бой 10", "Fight 10").into(),
-            detail: "×10 000".into(),
+            detail: String::new(),
             accent: Accent::Neutral,
         },
     }
@@ -270,30 +270,27 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
                                 false,
                                 1.,
                             );
-                            hud::metrics(ui, 11, "5".into(), "8".into(), "24".into());
-                            hud::bonuses(
-                                ui,
-                                &[
-                                    tr!("Бесплатных роллов 2", "Free refreshes 2").into(),
-                                    tr!("След. ход +1 зол.", "Next turn +1 gold").into(),
-                                ],
-                            );
+                            hud::tavern_turn(ui, 11);
                             hud::Action {
                                 label: tr!("Купить №3", "Buy #3").into(),
                                 title: crate::i18n::card("BGS_071", "Deflect-o-Bot"),
                                 budget: Some((3, 5)),
                                 card_id: Some("BGS_071".into()),
-                                reasons: vec![
-                                    tr!(
-                                        "Ключевое существо для закреплённой сборки.",
-                                        "Core minion for your pinned build."
-                                    )
-                                    .into(),
-                                ],
+                                reasons: vec![],
                                 color: hud::GREEN,
                             }
-                            .show(ui, art);
-                        })
+                            .show_brief(ui, art);
+                        });
+                        hud::bonus_panel(
+                            ui,
+                            &Default::default(),
+                            310.,
+                            1.,
+                            &[
+                                tr!("Бесплатных роллов 2", "Free refreshes 2").into(),
+                                tr!("Спеллы +2/+2", "Spells +2/+2").into(),
+                            ],
+                        );
                     })
                     .response
                     .rect;

@@ -70,19 +70,16 @@ impl Progress {
             crate::i18n::build(&self.title)
         )
     }
-    pub fn target(&self) -> String {
-        if self.pieces.is_empty() {
-            return tr!("Нет данных об основе", "Core unavailable").into();
-        }
+    pub fn shop_target(&self, shown: &[u32]) -> Option<String> {
         let mut offers: Vec<_> = self
             .pieces
             .iter()
             .filter_map(|p| match p.state {
-                State::Shop(slot) => Some((slot, &p.name)),
+                State::Shop(slot) if !shown.contains(&slot) => Some((slot, &p.name)),
                 _ => None,
             })
             .collect();
-        if !offers.is_empty() {
+        (!offers.is_empty()).then(|| {
             offers.sort_by_key(|(slot, _)| *slot);
             let cards = offers
                 .into_iter()
@@ -93,6 +90,14 @@ impl Progress {
                 .collect::<Vec<_>>()
                 .join("   /   ");
             tf!("В магазине {cards}", "Shop {cards}")
+        })
+    }
+    pub fn target(&self) -> String {
+        if self.pieces.is_empty() {
+            return tr!("Нет данных об основе", "Core unavailable").into();
+        }
+        if let Some(offers) = self.shop_target(&[]) {
+            offers
         } else if let Some(p) = self.pieces.iter().find(|p| p.state == State::Missing) {
             tf!(
                 "Ищем  ·  {}",
@@ -1361,6 +1366,8 @@ mod tests {
         let target = p.target();
         assert!(target.find("№1").unwrap() < target.find("№4").unwrap());
         assert!(target.contains("AA") && target.contains("BB") && !target.contains("CC"));
+        assert_eq!(p.shop_target(&[1]).as_deref(), Some("В магазине №4 · AA"));
+        assert_eq!(p.shop_target(&[1, 4]), None);
         for piece in &mut p.pieces {
             piece.state = State::Board;
         }

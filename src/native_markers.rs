@@ -852,16 +852,11 @@ fn paint_forecast(
         LIGHT,
         BRASS,
     )?;
-    let counter = impact.is_some() && !spec.marker.detail.is_empty();
     if impact.is_some() {
         swords(
             dc,
             center,
-            if counter {
-                h / 4
-            } else {
-                7 + (h - 12) * 3 / 10
-            },
+            7 + (h - 12) * 3 / 10,
             ((h - 12) / 5).clamp(8, 13),
         )?;
     } else {
@@ -882,28 +877,14 @@ fn paint_forecast(
         dc,
         &spec.marker.title,
         RECT {
-            top: if counter { h * 43 / 100 } else { h / 2 },
-            bottom: if counter { h * 68 / 100 } else { h - 8 },
+            top: h / 2,
+            bottom: h - 8,
             ..rim(1)
         },
         (h / 4 - 1).clamp(12, 17).min(badge / 5),
         FW_SEMIBOLD,
         ink(LIGHT),
     )?;
-    if counter {
-        draw_text(
-            dc,
-            &spec.marker.detail,
-            RECT {
-                top: h * 68 / 100,
-                bottom: h - 10,
-                ..rim(1)
-            },
-            (badge / 6).clamp(12, 14),
-            FW_SEMIBOLD,
-            ink(crate::hud::TEXT),
-        )?;
-    }
     let area = Rect::from_min_max(
         pos2((7 + badge + gutter) as f32, 7.),
         pos2((w - gutter) as f32, (h - 9) as f32),
@@ -1575,12 +1556,10 @@ mod tests {
         let mut narrow = spec;
         narrow.width = 420;
         narrow.height = 88;
-        narrow.marker.detail = "×512…".into();
         preview::save(
             &preview::marker_image(&narrow),
             "target/combat-strip-small.jpg",
         );
-        narrow.marker.detail = "×10 000".into();
         narrow.kind = Kind::Odds {
             values: [0, 0, 100],
             partial: true,
@@ -1588,7 +1567,7 @@ mod tests {
                 Default::default(),
                 crate::battle::Impact {
                     damage_tenths: Some(150),
-                    lethal_pct: Some(100),
+                    lethal_tenths: Some(1000),
                 },
             ]),
         };

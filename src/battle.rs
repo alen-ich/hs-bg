@@ -762,7 +762,7 @@ pub(crate) struct Estimate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Impact {
     pub damage_tenths: Option<i64>,
-    pub lethal_pct: Option<u32>,
+    pub lethal_tenths: Option<u32>,
 }
 
 impl Impact {
@@ -771,14 +771,16 @@ impl Impact {
             .map_or_else(|| "—".into(), |n| tf!("{},{}", "{}.{}", n / 10, n % 10))
     }
     pub fn lethal_label(self) -> String {
-        self.lethal_pct
-            .map_or_else(|| "—".into(), |p| format!("{p}%"))
+        match self.lethal_tenths {
+            None => "—".into(),
+            Some(p) if p % 10 == 0 => format!("{}%", p / 10),
+            Some(p) => tf!("{},{}%", "{}.{}%", p / 10, p % 10),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CombatOdds {
-    pub trials: u32,
     pub running: bool,
     pub impact: [Impact; 2],
     pub turn: u32,
@@ -793,7 +795,6 @@ impl Estimate {
             impact: self.impact,
             values: self.win_draw_loss(),
             partial: self.partial || self.trials < LIVE_RUNS,
-            trials: self.trials,
             running,
         })
     }
@@ -960,17 +961,16 @@ impl Estimate {
                 ));
             }
         }
-        // Both rows use the exact number of wins for this side, before rounding.
+        // Damage is conditional on a win. Lethal is a risk for the whole fight.
         let impact = [0, 1].map(|winner| {
             let victim = 1 - winner;
             let wins = r.outcomes[winner];
-            if wins == 0 {
-                return Impact::default();
-            }
             let count = i64::from(wins);
             Impact {
-                damage_tenths: r.damage[victim].map(|total| (10 * total + count / 2) / count),
-                lethal_pct: r.lethal[victim].map(|n| pct(n, wins)),
+                damage_tenths: r.damage[victim]
+                    .filter(|_| wins > 0)
+                    .map(|total| (10 * total + count / 2) / count),
+                lethal_tenths: r.lethal[victim].map(|n| (1000 * n + r.trials / 2) / r.trials),
             }
         });
         Self {
@@ -1101,15 +1101,20 @@ mod tests {
     }
 
     #[test]
-    fn lethal_chance_uses_only_the_corresponding_outcome() {
+    fn lethal_chance_uses_all_trials_even_when_damage_is_unavailable() {
         let o = mirrored_opening();
         let fight = o.prepare(|_| None).unwrap();
         for (outcomes, lethal, expected) in [
-            ([6, 3, 1], [Some(1), Some(4)], [Some(67), Some(33)]),
-            ([6, 3, 991], [Some(1), Some(4)], [Some(67), Some(33)]),
-            ([1, 0, 1023], [Some(0), Some(1)], [Some(100), None]),
-            ([0, 1, 1023], [Some(1), Some(0)], [None, Some(100)]),
-            ([0, 0, 1024], [Some(0), Some(0)], [None, None]),
+            (
+                [6800, 2300, 900],
+                [Some(115), Some(1428)],
+                [Some(143), Some(12)],
+            ),
+            ([6, 3, 1], [Some(1), Some(4)], [Some(400), Some(100)]),
+            ([6, 3, 991], [Some(1), Some(4)], [Some(4), Some(1)]),
+            ([1, 0, 1023], [Some(0), Some(1)], [Some(1), Some(0)]),
+            ([0, 1, 1023], [Some(1), Some(0)], [Some(0), Some(1)]),
+            ([0, 0, 1024], [Some(0), Some(0)], [Some(0), Some(0)]),
             ([2, 5, 3], [None, Some(0)], [Some(0), None]),
         ] {
             let report = Report {
@@ -1119,7 +1124,7 @@ mod tests {
                 lethal,
             };
             let estimate = Estimate::new(&o, &fight, &report);
-            assert_eq!(estimate.impact.map(|v| v.lethal_pct), expected);
+            assert_eq!(estimate.impact.map(|v| v.lethal_tenths), expected);
         }
     }
 
@@ -1144,7 +1149,7 @@ mod tests {
         };
         let estimate = Estimate::new(&o, &o.prepare(|_| None).unwrap(), &report);
         assert_eq!(estimate.impact.map(Impact::damage_label), ["9,2", "6,3"]);
-        assert_eq!(estimate.impact.map(Impact::lethal_label), ["67%", "33%"]);
+        assert_eq!(estimate.impact.map(Impact::lethal_label), ["40%", "10%"]);
         assert!(estimate.details.is_empty());
         assert_eq!((last.turn, last.values), (4, [0, 100, 0]));
         let mut practice = o.clone();

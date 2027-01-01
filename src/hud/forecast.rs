@@ -91,25 +91,33 @@ pub(crate) fn layout(
     let label_size = (detail.height() * 0.37).clamp(12., 16.);
     let number_size = (detail.height() * 0.41).clamp(13., 19.);
     let [enemy, player] = impact;
+    let lethal = |impact: Impact| {
+        let label = impact.lethal_label();
+        if partial && impact.lethal_tenths.is_some() {
+            format!("≈{label}")
+        } else {
+            label
+        }
+    };
     let columns = [
         (
             [
                 tf!("{} врагу", "{} to enemy", enemy.damage_label()),
-                enemy.lethal_label(),
+                lethal(enemy),
             ],
             GREEN,
         ),
         (
             [
                 tr!("Ср. урон", "Avg. damage").into(),
-                tr!("Шанс летала", "Lethal chance").into(),
+                tr!("Летал за бой", "Fight lethal").into(),
             ],
             MUTED,
         ),
         (
             [
                 tf!("{} вам", "{} to you", player.damage_label()),
-                player.lethal_label(),
+                lethal(player),
             ],
             WARN,
         ),
@@ -143,11 +151,11 @@ mod tests {
         let impact = [
             Impact {
                 damage_tenths: Some(84),
-                lethal_pct: Some(21),
+                lethal_tenths: Some(143),
             },
             Impact {
                 damage_tenths: Some(22),
-                lethal_pct: Some(5),
+                lethal_tenths: Some(12),
             },
         ];
         for (width, height) in [(325., 72.), (545., 88.), (631., 94.)] {
@@ -163,9 +171,9 @@ mod tests {
                     .unwrap()
             };
             for [outcome, damage, lethal] in [
-                ["≈68%", "8,4 врагу", "21%"],
-                ["≈9%", "Ср. урон", "Шанс летала"],
-                ["≈23%", "2,2 вам", "5%"],
+                ["≈68%", "8,4 врагу", "≈14,3%"],
+                ["≈9%", "Ср. урон", "Летал за бой"],
+                ["≈23%", "2,2 вам", "≈1,2%"],
             ] {
                 let [top, middle, bottom] = [outcome, damage, lethal].map(locate);
                 assert_eq!(top.center().x, middle.center().x);
@@ -173,6 +181,31 @@ mod tests {
                 assert!(top.bottom() < middle.top() && middle.bottom() <= bottom.top());
                 assert!(area.contains_rect(bottom));
             }
+        }
+    }
+
+    #[test]
+    fn partial_lethal_keeps_unknown_distinct_from_zero() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(545., 88.));
+        let impact = [
+            Impact::default(),
+            Impact {
+                lethal_tenths: Some(0),
+                ..Default::default()
+            },
+        ];
+        for (partial, expected) in [(true, "≈0%"), (false, "0%")] {
+            let items = layout(area, [68, 9, 23], Some(impact), partial);
+            let labels: Vec<_> = items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&"—"));
+            assert!(labels.contains(&expected));
+            assert!(!labels.contains(&"≈—"));
         }
     }
 
