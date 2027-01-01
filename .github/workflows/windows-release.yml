@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
       - run: rustup default stable
       - run: python -m unittest discover -s tools -p test_windows_release.py
+      - run: python -m unittest discover -s tools -p test_sync_landing.py
       - name: Test and package the Windows x64 client
         id: package
         run: python tools/windows_release.py build
@@ -63,3 +64,35 @@ jobs:
           INSTALLER_SHA256: ${{ needs.build.outputs.installer_sha256 }}
           PREVIEW_SHA256: ${{ needs.build.outputs.previews }}
         run: python3 tools/windows_release.py publish
+
+  landing:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pages: write
+    concurrency:
+      group: rollbert-landing-sync
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: gh-pages
+          path: landing
+      - name: Refresh static downloads and screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/sync_landing.py
+          cd landing
+          git add -- index.html en/index.html assets/overlay-preview.jpg assets/overlay-preview-en.jpg
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Refresh fallback downloads and overlay previews"
+            git push origin HEAD:gh-pages
+          fi
+          # Pushes with GITHUB_TOKEN do not trigger legacy Pages builds. Allow retries, too.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
