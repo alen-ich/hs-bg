@@ -197,7 +197,10 @@ impl BuildsFeed {
                 self.snapshot = Some(snapshot);
                 self.failure = None;
             }
-            Err(error) => self.failure = Some(error.to_string()),
+            Err(error) => {
+                log_error!("Build statistics refresh failed: {error}");
+                self.failure = Some(error.to_string());
+            }
         }
     }
 

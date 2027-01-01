@@ -191,6 +191,8 @@ static class InstalledApp {
         if (!Directory.Exists(data)) return;
         CheckFolder(data);
         Purge(Path.Combine(data, "cache"), false);
+        File.Delete(Path.Combine(data, "rollbert.log"));
+        File.Delete(Path.Combine(data, "rollbert.old.log"));
         string updates = Path.Combine(data, "updates");
         if (Directory.Exists(updates)) {
             CheckFolder(updates);

@@ -330,7 +330,7 @@ impl LogReader {
             if let Err(error) = self.read_chunk() {
                 self.reset_tail();
                 self.read_failed = true;
-                eprintln!("Could not read Hearthstone Power.log: {error}");
+                log_error!("Could not read Hearthstone Power.log: {error}");
             }
         }
     }

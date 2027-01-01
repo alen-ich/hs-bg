@@ -46,7 +46,14 @@ static class WizardTests {
             string desktop = Path.Combine(root, "Desktop");
             string menu = Path.Combine(root, "Menu");
             string work = Path.GetDirectoryName(args[0]);
-            var wizard = new Wizard(assembly);
+            Require(WizardView.Russian(new System.Globalization.CultureInfo("ru-RU")) &&
+                !WizardView.Russian(new System.Globalization.CultureInfo("en-US")) &&
+                !WizardView.Russian(new System.Globalization.CultureInfo("de-DE")), "Wrong setup language");
+            var automatic = new Wizard(assembly);
+            Require(automatic.View.Title == (WizardView.Russian(System.Globalization.CultureInfo.CurrentUICulture) ?
+                "Установка Rollbert" : "Rollbert Setup"), "Setup ignored the Windows language");
+            automatic.View.Close();
+            var wizard = new Wizard(assembly, true);
             Require(wizard.Item<TextBox>("Folder").Text == Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Rollbert"),
                 "Unexpected installation folder");
@@ -302,6 +309,7 @@ static class WizardTests {
                 Directory.CreateDirectory(records);
                 File.WriteAllText(Path.Combine(cache, "card-TEST.jpg"), "cache");
                 File.WriteAllText(settings, "settings");
+                File.WriteAllText(Path.Combine(data, "rollbert.log"), "log");
                 File.WriteAllText(history, "history");
                 File.WriteAllText(combat, "combat");
                 if (keepSettings) File.WriteAllText(custom, "keep");
@@ -313,7 +321,7 @@ static class WizardTests {
                 InstalledApp.Remove(home, data, desktop, menu, keepSettings, keepHistory);
                 Require(InstalledApp.RegisteredFolder() == null && !File.Exists(program) &&
                     !File.Exists(client) && !File.Exists(Path.Combine(menu, "Rollbert.lnk")), "Incomplete removal");
-                Require(!Directory.Exists(cache) && File.Exists(settings) == keepSettings &&
+                Require(!Directory.Exists(cache) && !File.Exists(Path.Combine(data, "rollbert.log")) && File.Exists(settings) == keepSettings &&
                     File.Exists(history) == keepHistory && File.Exists(combat) == keepHistory, "Wrong retention");
                 Require(Setup.Hash(unrelated) == original && File.Exists(custom) == keepSettings, "Foreign file damaged");
                 if (keepSettings) File.Delete(custom);

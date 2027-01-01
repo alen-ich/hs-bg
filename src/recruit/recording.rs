@@ -106,7 +106,7 @@ impl Recorder {
                         Ok(false) => (),
                         Err(err) => {
                             progress.failed.store(true, Relaxed);
-                            eprintln!("Local combat archive: {err}");
+                            log_error!("Local combat archive: {err}");
                         }
                     }
                 }

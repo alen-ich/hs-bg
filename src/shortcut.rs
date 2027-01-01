@@ -78,7 +78,7 @@ pub(crate) fn on_startup() {
             if let Some(desktop) = folder(CSIDL_DESKTOPDIRECTORY)
                 && let Err(error) = migrate(&home, &desktop)
             {
-                eprintln!("Rollbert shortcut: {error}");
+                log_error!("Rollbert shortcut: {error}");
             }
         });
 }

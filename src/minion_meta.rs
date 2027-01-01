@@ -150,7 +150,7 @@ impl MinionMetaFeed {
                 let _ = sender.send(refresh_for_patch(&http, |patch| fetch(&http, patch)));
             }) {
             Ok(_) => self.pending = Some(receiver),
-            Err(error) => eprintln!("Could not start minion meta refresh: {error}"),
+            Err(error) => log_error!("Could not start minion meta refresh: {error}"),
         }
     }
 
@@ -190,7 +190,7 @@ impl MinionMetaFeed {
             Ok(FeedState::Ready(meta)) => self.state = FeedState::Ready(meta),
             Ok(state) if self.current().is_none() => self.state = state,
             Ok(_) => {}
-            Err(error) => eprintln!("Minion meta refresh failed: {error}"),
+            Err(error) => log_error!("Minion meta refresh failed: {error}"),
         }
     }
 }

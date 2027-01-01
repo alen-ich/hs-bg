@@ -6,7 +6,7 @@ Local, experimental Windows companion for Solo Hearthstone Battlegrounds. It rea
 
 ## Language
 
-Open **Настройки → Язык** or **Settings → Language** to switch between Russian and English. The choice applies to the desktop window, overlay, card previews and match reviews. Versions with only an English card-name checkbox start in Russian on upgrade. The language is shared across layout profiles. Custom notes and template names stay as written. Missing catalogue entries keep their source names.
+Open **Настройки → Язык** or **Settings → Language** to switch between Russian and English. The choice applies to the desktop window, overlay, card previews and match reviews. On first launch, Rollbert uses Russian if Windows is displayed in Russian and English otherwise. Setup and the uninstaller follow the same rule and have an **EN/RU** button. Updates keep the language saved in your settings. The language is shared across layout profiles. Custom notes and template names stay as written. Missing catalogue entries keep their source names.
 
 ## Start
 
@@ -46,15 +46,21 @@ History → Тренер opens a local turn review using recorded actions, with 
 
 ### Power.log retention
 
-By default, Rollbert checks past sessions when it connects to a new Power.log and once per hour while connected. After history has been imported and saved, it removes only archived Power.log files last modified **more than 72 hours ago**. It skips the active session, locked files, and files whose size has changed since import. Session directories, other logs, saved matches and combat recordings are kept.
+Rollbert keeps old Power.log files unless you turn on **Настройки → Удалять старые Power.log через 3 суток** (**Settings → Delete old Power.log files after 3 days**). Versions up to 0.4.48 had this on by default, so turn it on again after updating if you want it.
 
-Turn off **Настройки → Удалять старые Power.log через 3 суток** (**Settings → Delete old Power.log files after 3 days**) before launching Hearthstone if you need the raw files for another tracker or replay analysis. Cleanup does not change the active log size limit.
+With the option on, Rollbert checks past sessions when it connects to a new Power.log and once per hour while connected. After history has been imported and saved, it removes only archived Power.log files last modified **more than 72 hours ago**. It skips the active session, locked files, and files whose size has changed since import. Session directories, other logs, saved matches and combat recordings are kept.
+
+Leave it off if you need the raw files for another tracker or replay analysis. Cleanup does not change the active log size limit.
+
+### Error log
+
+Rollbert writes startup, network, file and crash errors to `%LOCALAPPDATA%\hs-bg-overlay\rollbert.log`. Open the folder with **Настройки → Открыть папку с логом ошибок** (**Settings → Open error log folder**) and attach the file to a [bug report](https://github.com/alen-ich/rollbert/issues/new). The log stays on your PC and leaves out Power.log lines, but error messages may contain file paths with your Windows username. At 512 KB it is renamed to `rollbert.old.log`, replacing the previous copy. Identical errors are recorded once an hour.
 
 ### Uninstall Rollbert
 
 Quit with **Ctrl+Shift+Q**. In Windows, open **Settings → Apps → Installed apps → Rollbert → Uninstall**. You can also run `rollbert-uninstall.exe` in the installation folder. This option is available after installing a wizard build that includes the uninstaller.
 
-The two boxes are checked by default. Leave them checked to keep settings and profiles, match history and combat records for the next installation. Clear either box to delete that group permanently. Rollbert asks for confirmation before deleting personal data. Removing the application also removes its shortcuts and cache. The uninstaller leaves unrelated files, older installations and Hearthstone files alone.
+The two boxes are checked by default. Leave them checked to keep settings and profiles, match history and combat records for the next installation. Clear either box to delete that group permanently. Rollbert asks for confirmation before deleting personal data. Removing the application also removes its shortcuts, cache and error log. The uninstaller leaves unrelated files, older installations and Hearthstone files alone.
 
 ### Closing the window
 

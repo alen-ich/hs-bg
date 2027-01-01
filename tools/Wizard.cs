@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -10,7 +11,7 @@ using Forms = System.Windows.Forms;
 sealed class Wizard {
     readonly WizardInstall install;
     internal readonly Window View;
-    bool ru = true;
+    bool ru;
     int page;
     bool busy;
     Setup.Logging logging;
@@ -23,7 +24,8 @@ sealed class Wizard {
     void Show(string name, bool visible) { Item<UIElement>(name).Visibility = visible ? Visibility.Visible : Visibility.Collapsed; }
     TextBox Folder { get { return Item<TextBox>("Folder"); } }
 
-    internal Wizard(Assembly assembly) {
+    internal Wizard(Assembly assembly, bool? russian = null) {
+        ru = russian ?? WizardView.Russian(CultureInfo.CurrentUICulture);
         install = new WizardInstall(assembly);
         View = WizardView.Load(assembly);
         string registered = InstalledApp.RegisteredFolder();

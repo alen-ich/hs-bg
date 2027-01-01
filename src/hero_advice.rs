@@ -237,7 +237,7 @@ impl HeroAdviceFeed {
                         }
                         Err(error) => {
                             self.failed = true;
-                            eprintln!("Hero advice: {error}");
+                            log_error!("Hero advice: {error}");
                         }
                     }
                 }

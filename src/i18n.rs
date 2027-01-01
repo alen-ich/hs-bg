@@ -10,6 +10,23 @@ pub(crate) enum Language {
     English,
 }
 
+impl Language {
+    /// First-run choice. Keep in sync with tools/WizardView.cs.
+    pub(crate) fn system() -> Self {
+        // SAFETY: The call takes no arguments and only returns a language identifier.
+        Self::from_windows(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
+    }
+
+    fn from_windows(id: u16) -> Self {
+        // The low ten bits hold the primary language. 0x19 is LANG_RUSSIAN.
+        if id & 0x3ff == 0x19 {
+            Self::Russian
+        } else {
+            Self::English
+        }
+    }
+}
+
 thread_local! {
     static LANGUAGE: Cell<Language> = const { Cell::new(Language::Russian) };
 }
@@ -221,6 +238,14 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&saved).unwrap();
         assert_eq!(loaded.language, Language::English);
         assert_eq!(loaded.font_size, 17);
+    }
+
+    #[test]
+    fn only_russian_windows_starts_in_russian() {
+        assert_eq!(Language::from_windows(0x0419), Language::Russian);
+        for id in [0x0409, 0x0809, 0x0407, 0x0422, 0] {
+            assert_eq!(Language::from_windows(id), Language::English);
+        }
     }
 
     #[test]

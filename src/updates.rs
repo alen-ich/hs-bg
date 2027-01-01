@@ -250,7 +250,7 @@ impl Updates {
                 Ok(Ok(state)) => state,
                 Err(TryRecvError::Empty) => return,
                 Ok(Err(e)) => {
-                    eprintln!("Update: {e}");
+                    log_error!("Update: {e}");
                     failed
                 }
                 Err(TryRecvError::Disconnected) => failed,
@@ -302,7 +302,7 @@ impl Updates {
                         }) {
                             Ok(_) => self.restart = true,
                             Err(e) => {
-                                eprintln!("Installer: {e}");
+                                log_error!("Installer: {e}");
                                 self.state = State::DownloadFailed;
                             }
                         }

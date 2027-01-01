@@ -39,7 +39,7 @@ impl Cleanup {
         let saved = imported.clone();
         self.worker = Some(thread::spawn(move || {
             if let Err(err) = sweep(&path, &saved, SystemTime::now()) {
-                eprintln!("Power.log cleanup skipped: {err}");
+                log_error!("Power.log cleanup skipped: {err}");
             }
         }));
     }
@@ -106,7 +106,7 @@ fn sweep(live: &Path, saved: &BTreeMap<String, u64>, now: SystemTime) -> io::Res
             continue;
         }
         if let Err(err) = remove_old(&path, size, now) {
-            eprintln!("Skipping archived Power.log: {err}");
+            log_error!("Skipping archived Power.log: {err}");
         }
     }
     Ok(())

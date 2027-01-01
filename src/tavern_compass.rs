@@ -128,7 +128,7 @@ fn games(http: &Agent, cache: Option<&Path>) -> Result<Vec<Game>, Failure> {
         if let Some(path) = path
             && let Err(e) = persist_cache(&path, &rows)
         {
-            eprintln!("TavernCompass cache: {e}");
+            log_error!("TavernCompass cache: {e}");
         }
         result.extend(rows);
     }
@@ -354,7 +354,7 @@ impl Feed {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(data)) => self.current = Some(Arc::new(data)),
-                Ok(Err(e)) => eprintln!("TavernCompass: {e}"),
+                Ok(Err(e)) => log_error!("TavernCompass: {e}"),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {}
             }

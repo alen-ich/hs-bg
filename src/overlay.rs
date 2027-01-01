@@ -315,6 +315,7 @@ impl Overlay {
         let window = OverlayWindow::new(raw.hwnd.get() as _)?;
         let path = Settings::path();
         let settings = Settings::load(path.as_deref());
+        crate::i18n::set(settings.language);
         let log_config = crate::log_config::Status::check();
         let main_tab = MainTab::initial(&log_config);
         Ok(Self {
@@ -3315,6 +3316,14 @@ impl Overlay {
                 .on_hover_text(tr!("Столы, эффекты, атаки, прогноз и исход Solo. Без имён и отправки в сеть. Отключение не удаляет записи.", "Solo boards, effects, attacks, forecast and result. No names or uploads. Disabling keeps existing files."));
             ui.checkbox(&mut cfg.cleanup_power_logs, tr!("Удалять старые Power.log через 3 суток", "Delete old Power.log files after 3 days"))
                 .on_hover_text(tr!("Только после импорта и сохранения истории. Журнал текущего сеанса сохраняется. Файлы могут использоваться другими трекерами.", "Only after history is imported and saved. Keeps the active session. Other trackers may also use these files."));
+            if let Some(folder) = crate::error_log::folder()
+                && ui.button(tr!("Открыть папку с логом ошибок", "Open error log folder"))
+                    .on_hover_text(tr!("Файл rollbert.log хранится только на этом ПК. Приложите его к сообщению об ошибке.", "rollbert.log stays on this PC. Attach it when you report a bug."))
+                    .clicked()
+                && let Err(error) = std::process::Command::new("explorer.exe").arg(folder).spawn()
+            {
+                log_error!("Could not open the error log folder: {error}");
+            }
             if let Some(rec) = &self.log.recording {
                 let n = rec.saved();
                 hud::small(ui, tf!("Новых боёв за сеанс · {n}", "New combats this session · {n}"));
@@ -4001,7 +4010,7 @@ impl eframe::App for Overlay {
             bounds.filter(|_| !collapsed),
             !self.editing && !self.build_ui.interactive,
         ) {
-            eprintln!("Overlay positioning failed: {e}");
+            log_error!("Overlay positioning failed: {e}");
             self.native_markers.hide();
             self.widgets.hide();
             let _ = self.window.sync(None, true);
@@ -4082,7 +4091,7 @@ impl eframe::App for Overlay {
         }
         let is_bar = |m: &MarkerSpec| matches!(m.kind, crate::native_markers::Kind::Odds { .. });
         if let Err(e) = self.native_markers.sync(&marker_specs) {
-            eprintln!("Native markers failed: {e}");
+            log_error!("Native markers failed: {e}");
             if marker_specs.iter().any(is_bar) {
                 self.odds_failed = true;
                 marker_specs.retain(|m| !is_bar(m));
