@@ -38,6 +38,12 @@ const WIDTH: f32 = 310.0;
 const PAGE_SIZE: usize = 6;
 const POLL: Duration = Duration::from_millis(50);
 
+// The side margin guides placement only. Size the contents in logical points,
+// reserving the panel's two 10-point margins and one-point strokes.
+fn panel_scale(percent: u8, max_width: f32) -> f32 {
+    (percent as f32 / 100.).min(((max_width - 22.) / WIDTH).max(0.1))
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tab {
     #[default]
@@ -309,13 +315,15 @@ impl Overlay {
         let window = OverlayWindow::new(raw.hwnd.get() as _)?;
         let path = Settings::path();
         let settings = Settings::load(path.as_deref());
+        let log_config = crate::log_config::Status::check();
+        let main_tab = MainTab::initial(&log_config);
         Ok(Self {
             window,
             game: ForegroundGame::default(),
             hotkeys: Hotkeys::new(&cc.egui_ctx)?,
             tray: crate::tray::Tray::new(raw.hwnd.get() as _),
             log: Default::default(),
-            log_config: crate::log_config::Status::check(),
+            log_config,
             history: crate::history::History::load(path.as_deref()),
             stats: Default::default(),
             compass: Default::default(),
@@ -364,7 +372,7 @@ impl Overlay {
             updates: Default::default(),
             main_open: true,
             main_focus: false,
-            main_tab: MainTab::Builds,
+            main_tab,
             hud: Default::default(),
             build_ui: Default::default(),
             keys: Default::default(),
@@ -378,6 +386,11 @@ impl Overlay {
             && !self.log.game.pick.visible()
             && self.log.game.hud_view().is_none()
             && self.log.game.hud_result().is_none()
+    }
+    fn waiting_hud_pin(&self) -> Option<&str> {
+        self.pinned_build
+            .pending_title()
+            .filter(|_| self.settings.widgets.build_enabled())
     }
     fn waiting_message(&self) -> &'static str {
         use crate::log_config::Status;
@@ -402,15 +415,35 @@ impl Overlay {
                 "Запусти Hearthstone и открой окно игры.",
                 "Start Hearthstone and focus the game window."
             )
+        } else if self.log.read_failed {
+            tr!(
+                "Не удалось прочитать Power.log. Проверь доступ к папке Logs игры. Rollbert повторит попытку автоматически.",
+                "Could not read Power.log. Check access to the game's Logs folder. Rollbert will retry automatically."
+            )
         } else if self.log.source().is_none() {
             tr!(
                 "Hearthstone запущен, но Power.log пока нет. Если матч уже идёт, перезапусти игру после партии.",
                 "Hearthstone is running but Power.log is missing. If already playing, restart the game after this match."
             )
+        } else if self.log.offset == 0 {
+            tr!(
+                "Power.log пуст. Если матч уже идёт, полностью закрой Hearthstone после партии и запусти заново.",
+                "Power.log is empty. If already playing, quit and restart Hearthstone after this match."
+            )
+        } else if self.log.game.pick.unsupported_mode() {
+            tr!(
+                "В журнале другой режим. Подсказки работают только в одиночных «Полях сражений», без дуэтов.",
+                "The log shows another mode. Tips are available only in Solo Battlegrounds. Duos are unsupported."
+            )
+        } else if self.log.game.pick.solo() {
+            tr!(
+                "Одиночная партия найдена. Ждём данные о выборе героя или таверне.",
+                "Solo match found. Waiting for hero selection or Tavern data."
+            )
         } else {
             tr!(
-                "Открой одиночные «Поля сражений». Подсказки появятся при выборе героя.",
-                "Start a solo Battlegrounds match. Tips appear at hero selection."
+                "Power.log читается. Ждём начала одиночной партии «Полей сражений».",
+                "Reading Power.log. Waiting for a Solo Battlegrounds match to start."
             )
         }
     }
@@ -461,7 +494,10 @@ impl Overlay {
                 self.save();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if e.id == self.hotkeys.toggle.id() {
-                let waiting = active && !self.editing && self.waiting_for_match();
+                let waiting = active
+                    && !self.editing
+                    && self.waiting_for_match()
+                    && self.waiting_hud_pin().is_none();
                 self.hud.toggle(&mut self.settings.enabled, waiting);
             } else if e.id == self.hotkeys.edit.id() && active && self.settings.enabled {
                 self.editing = !self.editing;
@@ -2673,8 +2709,11 @@ impl Overlay {
                 );
             }
             None => {
-                ui.label(tr!("Ожидание матча", "Waiting for a match"));
+                ui.label(tr!("Подключение к игре", "Game connection"));
                 hud::small(ui, self.waiting_message());
+                if let Some(title) = self.waiting_hud_pin() {
+                    self.waiting_build(ui, title);
+                }
             }
         }
     }
@@ -2948,7 +2987,8 @@ impl Overlay {
         }
         regions
     }
-    fn draw_panel(&mut self, ctx: &egui::Context, pos: Pos2, scale: f32, width: f32) -> Rect {
+    fn draw_panel(&mut self, ctx: &egui::Context, pos: Pos2, scale: f32) -> Rect {
+        let width = WIDTH * scale;
         egui::Area::new(egui::Id::new("hud"))
             .fixed_pos(pos)
             .constrain(false)
@@ -3262,7 +3302,7 @@ impl Overlay {
                     "Win shows average damage dealt and the chance of eliminating your opponent if you win. Loss shows average damage taken and your chance of elimination if you lose. Both exclude ties."
                 ));
             ui.add_enabled_ui(cfg.show_odds, |ui| {
-                ui.checkbox(&mut cfg.keep_shop_odds, tr!("Показывать проценты прошлого боя во время покупок", "Keep the last fight’s percentages during recruitment"));
+                ui.checkbox(&mut cfg.show_shop_odds, tr!("Показывать проценты прошлого боя во время покупок", "Keep the last fight’s percentages during recruitment"));
             });
             ui.checkbox(&mut cfg.record_combats, tr!("Сохранять обезличенные бои на этом ПК", "Save anonymized combats on this PC"))
                 .on_hover_text(tr!("Столы, эффекты, атаки, прогноз и исход Solo. Без имён и отправки в сеть. Отключение не удаляет записи.", "Solo boards, effects, attacks, forecast and result. No names or uploads. Disabling keeps existing files."));
@@ -3378,7 +3418,7 @@ impl Overlay {
             ui.colored_label(WARN, error);
         }
     }
-    fn show_main(&mut self, ctx: &egui::Context, active: bool) {
+    fn show_main(&mut self, ctx: &egui::Context) {
         if !self.main_open {
             return;
         }
@@ -3403,11 +3443,12 @@ impl Overlay {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.main_focus = false;
             }
+            let connected = self.usable() && !self.waiting_for_match();
             companion::sidebar(
                 ctx,
                 &mut self.main_tab,
                 &mut self.settings.nav_collapsed,
-                active,
+                connected,
                 self.settings.enabled,
             );
             egui::CentralPanel::default()
@@ -3442,6 +3483,16 @@ impl Overlay {
                                     let message = self.waiting_message();
                                     let start = self.game.log_location().map(|(_, start)| start);
                                     companion::waiting(ui, message, &mut self.log_config, start);
+                                    if let Some(title) = self.pinned_build.pending_title() {
+                                        let unpin = companion::surface().show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            self.waiting_build(ui, title);
+                                            ui.small_button(tr!("Открепить сборку", "Unpin build")).clicked()
+                                        }).inner;
+                                        if unpin {
+                                            self.pinned_build = Default::default();
+                                        }
+                                    }
                                 } else {
                                     self.build_suggestion(ui);
                                     companion::surface().show(ui, |ui| {
@@ -3738,7 +3789,7 @@ impl eframe::App for Overlay {
         let phase = Phase::current(&self.log.game);
         let previous = phase
             .zip(last_odds)
-            .is_some_and(|(p, o)| p.shows_previous_odds(self.settings.keep_shop_odds, o.turn));
+            .is_some_and(|(p, o)| p.shows_previous_odds(self.settings.show_shop_odds, o.turn));
         let show_bar = self.settings.show_odds
             && self.usable()
             && !pick
@@ -3767,6 +3818,7 @@ impl eframe::App for Overlay {
                 self.editing
                     || self.hud.tab != Tab::Match
                     || self.hud.show_waiting
+                    || (self.waiting_hud_pin().is_some() && self.waiting_for_match())
                     || pick
                     || match_active
                     || show_result
@@ -3838,15 +3890,10 @@ impl eframe::App for Overlay {
                 }
                 // The egui panel uses logical points.
                 let game = Rect::from_min_size(Pos2::ZERO, game.size() / scale);
-                let gutter = crate::spatial::gutter(
-                    game,
-                    self.settings.dock_right,
-                    if auto && !matches!(phase, Some(Phase::Heroes | Phase::Tavern(_))) {
-                        190.
-                    } else {
-                        148.
-                    },
-                );
+                let [max_width, max_height] = b.fit_hud([0, 0], [w, h]).size();
+                let ui_scale = panel_scale(self.settings.hud_scale, max_width as f32 / scale);
+                let available = max_height as f32 / scale;
+                let too_small = ui_scale < 0.65 || available < 160.;
                 let has_pick = marker_specs.iter().any(|m| m.marker.accent == Accent::Buy);
                 let redundant = match phase {
                     Some(Phase::Discover(_)) => has_pick,
@@ -3854,9 +3901,9 @@ impl eframe::App for Overlay {
                     _ => false,
                 };
                 // Keep the native hint windows alive even with the egui surface hidden.
-                if (auto && redundant) || (adaptive && gutter.is_none()) {
+                if (auto && redundant) || (adaptive && too_small) {
                     collapsed = true;
-                    if gutter.is_none() && !(auto && redundant) && (!show_bar || self.odds_failed) {
+                    if too_small && !(auto && redundant) && (!show_bar || self.odds_failed) {
                         let height = ((h as f32 * 0.066) as i32).clamp(20, 46);
                         if height + 4 < h / 12 && w >= 360 {
                             summary = Some(MarkerSpec {
@@ -3872,25 +3919,14 @@ impl eframe::App for Overlay {
                     }
                     return b.fit_panel([0, 0], [1, 1]);
                 }
-                let rail = gutter.filter(|_| adaptive);
-                let limit = rail.map_or(w as f32 / 2., |r| r.width() * scale);
-                let max_scale = (limit.min(w as f32 / 2.).min(640.) / scale - 22.) / WIDTH;
-                let ui_scale = (self.settings.hud_scale as f32 / 100.)
-                    .min(max_scale)
-                    .max(if adaptive { 0.8 } else { 0.65 });
-                let max_height = b.fit_hud([0, 0], [w, h]).size()[1];
-                let available = max_height as f32 / scale;
                 self.hud
-                    .fit(available, self.settings.font_size as f32 * ui_scale);
+                    .fit(available, hud::body_size(&self.settings, ui_scale));
                 self.hud.clamp(self.build_count());
-                let panel = self.draw_panel(
-                    ctx,
-                    ctx.screen_rect().min,
-                    ui_scale,
-                    WIDTH * ui_scale.min(max_scale).max(0.1),
-                );
+                let panel = self.draw_panel(ctx, ctx.screen_rect().min, ui_scale);
                 let offset = Vec2::from(self.settings.panel_offset) * scale;
                 let size = panel.size() * scale;
+                let rail = crate::spatial::gutter(game, self.settings.dock_right, panel.width())
+                    .filter(|_| adaptive);
                 let bounds = if let Some(rail) = rail {
                     let left = (rail.left() * scale).ceil() as i32;
                     let right = (rail.right() * scale).floor() as i32;
@@ -3994,13 +4030,11 @@ impl eframe::App for Overlay {
             } else {
                 None
             };
-            let mut effective = self
-                .settings
-                .widgets
-                .for_help((self.minimal() || self.hidden()) && !preview);
-            if (self.hidden() || inspecting || quiet_combat) && !preview {
-                effective.hide_plan();
-            }
+            let effective = self.settings.widgets.for_play(
+                self.minimal() && !preview,
+                inspecting,
+                (self.hidden() || quiet_combat) && !preview,
+            );
             let mut specs = crate::widgets::Scene {
                 layout: &effective,
                 plan: &self.plan,
@@ -4067,7 +4101,7 @@ impl eframe::App for Overlay {
         }
         self.art.poll(ctx);
         self.updates.poll();
-        self.show_main(ctx, self.game.log_location().is_some());
+        self.show_main(ctx);
         if self.updates.restart {
             self.save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -4116,6 +4150,29 @@ impl Overlay {
 mod tests {
     use super::*;
     #[test]
+    fn panel_keeps_user_scale_across_aspect_ratios_and_dpi() {
+        for size in [
+            [1200, 675],
+            [1200, 800],
+            [1280, 720],
+            [1920, 1200],
+            [2560, 1080],
+        ] {
+            let game = crate::windows::ClientBounds::for_test([-1200, 0], size);
+            let limit = game.fit_hud([0, 0], size).size()[0];
+            for dpi in [1., 1.25, 1.5] {
+                let available = limit as f32 / dpi;
+                assert_eq!(panel_scale(100, available), 1.);
+                for percent in [85, 100, 130] {
+                    let width = WIDTH * panel_scale(percent, available) + 22.;
+                    let requested = WIDTH * (percent as f32 / 100.) + 22.;
+                    assert!((width - requested.min(available)).abs() < 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scout_temporarily_hides_the_overlapping_top_forecast() {
         use crate::native_markers::Kind;
         let mut popup = MarkerSpec {
@@ -4149,6 +4206,14 @@ mod tests {
         popup.y -= 1;
         yield_to_scout(&mut markers, &popup);
         assert!(markers.is_empty());
+    }
+
+    #[test]
+    fn new_install_opens_the_power_log_setup_page() {
+        use crate::log_config::Status;
+        assert!(MainTab::initial(&Status::Missing) == MainTab::Match);
+        assert!(MainTab::initial(&Status::Error("log.config".into())) == MainTab::Match);
+        assert!(MainTab::initial(&Status::Ready) == MainTab::Builds);
     }
 
     #[test]

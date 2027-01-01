@@ -210,18 +210,22 @@ pub(super) fn glyph(p: &Painter, glyph: Glyph, c: Pos2, radius: f32, color: Colo
     }
 }
 
-pub(super) fn tab_font(p: &Painter, name: &str, width: f32, scale: f32) -> egui::FontId {
-    let mut font = super::semibold((13.5 * scale).max(9.));
-    let available = width - 4. * scale;
-    while font.size > 8.
-        && p.layout_no_wrap(name.to_owned(), font.clone(), TEXT)
-            .size()
-            .x
-            > available
-    {
-        font.size = (font.size - 0.5).max(8.);
+pub(super) fn tab_label(
+    p: &Painter,
+    name: &str,
+    scale: f32,
+    width: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut font = super::semibold((14. * scale).max(11.));
+    let room = width - 4. * scale;
+    loop {
+        let label = p.layout_no_wrap(name.into(), font.clone(), color);
+        if label.size().x <= room || font.size <= 9. {
+            return label;
+        }
+        font.size -= 0.5;
     }
-    font
 }
 
 pub(super) fn tab(
@@ -306,11 +310,6 @@ pub(super) fn tab(
         super::semibold((11.5 * scale).max(8.)),
         if selected { BACKGROUND } else { TEXT },
     );
-    p.text(
-        at(0., 43.),
-        egui::Align2::CENTER_CENTER,
-        name,
-        tab_font(p, name, r.width(), scale),
-        accent,
-    );
+    let label = tab_label(p, name, scale, r.width(), accent);
+    p.galley(at(0., 43.) - label.size() / 2., label, accent);
 }

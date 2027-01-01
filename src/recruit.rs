@@ -2323,18 +2323,21 @@ fn tag_value(event: &str) -> Option<(&str, &str)> {
     event.strip_prefix("tag=")?.split_once(" value=")
 }
 
+#[cfg(test)]
+type ReplayEntity = (u32, String, BTreeMap<String, String>);
+
 // Feed the frozen HSReplay state through the same tag and board conversion as Power.log.
 #[cfg(test)]
 #[derive(serde::Deserialize)]
 pub(crate) struct ReplayBoard {
     #[serde(default)]
-    salvaged: Vec<(u32, (u32, String, BTreeMap<String, String>))>,
+    salvaged: Vec<(u32, ReplayEntity)>,
     #[serde(default)]
-    pending: Vec<(u32, String, BTreeMap<String, String>)>,
+    pending: Vec<ReplayEntity>,
     game: u32,
     owners: [u32; 2],
     players: [u32; 2],
-    entities: Vec<(u32, String, BTreeMap<String, String>)>,
+    entities: Vec<ReplayEntity>,
 }
 
 #[cfg(test)]

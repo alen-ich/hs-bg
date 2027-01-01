@@ -9,9 +9,10 @@ use windows_sys::Win32::{
         BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
         CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
         DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
-        DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, GdiFlush, GetDC,
-        HALFTONE, HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject,
-        SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
+        DeleteObject, DrawTextW, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, GdiFlush,
+        GetDC, HALFTONE, HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY,
+        SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits,
+        TRANSPARENT,
     },
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, ULW_ALPHA,
@@ -131,11 +132,11 @@ impl MarkerSpec {
         match self.kind {
             Kind::Odds { values, impact, .. } => {
                 let (minimum, heights) = if impact.is_some() {
-                    (420, 88..=110)
+                    (360, 76..=92)
                 } else {
-                    (300, 52..=62)
+                    (260, 44..=52)
                 };
-                (minimum..=760).contains(&self.width)
+                (minimum..=540).contains(&self.width)
                     && heights.contains(&self.height)
                     && self.icons.is_empty()
                     && values.iter().all(|n| *n <= 100)
@@ -342,21 +343,14 @@ impl MarkerWindow {
         } else {
             let caption = spec.caption();
             let (rect, em) = caption.title;
-            draw_text(
-                dc.mem,
-                &spec.marker.title,
-                rect,
-                em,
-                FW_SEMIBOLD,
-                ink(title),
-            )?;
+            draw_text(dc.mem, &spec.marker.title, rect, em, FW_BOLD, ink(title))?;
             if let Some((rect, em)) = caption.detail {
                 draw_text(
                     dc.mem,
                     &spec.marker.detail,
                     rect,
                     em,
-                    FW_NORMAL,
+                    FW_SEMIBOLD,
                     ink(detail),
                 )?;
             }
@@ -809,12 +803,8 @@ fn paint_forecast(
     use crate::hud::forecast::{self, Item};
     use eframe::egui::{Rect, pos2};
     let (w, h) = (spec.width, spec.height);
-    let badge = if impact.is_some() {
-        (w / 8).clamp(72, 92)
-    } else {
-        78
-    };
-    let gutter = (w / 48).clamp(8, 16);
+    let badge = (w / 7).clamp(64, 76);
+    let gutter = (w / 56).clamp(6, 10);
     let rim = |d| RECT {
         left: 7 + d,
         top: 6 + d,
@@ -868,7 +858,7 @@ fn paint_forecast(
                 bottom: h / 2,
                 ..rim(1)
             },
-            12,
+            11,
             FW_NORMAL,
             ink(LIGHT),
         )?;
@@ -886,8 +876,8 @@ fn paint_forecast(
         ink(LIGHT),
     )?;
     let area = Rect::from_min_max(
-        pos2((7 + badge + gutter) as f32, 7.),
-        pos2((w - gutter) as f32, (h - 9) as f32),
+        pos2((7 + badge + gutter) as f32, 6.),
+        pos2((w - gutter) as f32, (h - 6) as f32),
     );
     let bounds = |r: Rect| RECT {
         left: r.left().round() as i32,
@@ -988,7 +978,7 @@ fn paint_strip(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             bottom: h - 1,
         },
         15,
-        FW_NORMAL,
+        FW_SEMIBOLD,
         ink(crate::hud::TEXT),
     )?;
     for (i, item) in spec.icons.iter().enumerate() {
@@ -1513,7 +1503,7 @@ mod tests {
     #[test]
     fn combat_odds_render_in_an_invisible_window_and_reject_invalid_totals() {
         let window = MarkerWindow::new().unwrap();
-        for (width, height, partial) in [(420, 88, true), (660, 104, false), (760, 110, true)] {
+        for (width, height, partial) in [(360, 76, true), (480, 82, false), (540, 92, true)] {
             let mut spec = MarkerSpec {
                 kind: Kind::Odds {
                     values: [0, 0, 100],
@@ -1554,8 +1544,8 @@ mod tests {
         let image = preview::marker_image(&spec);
         preview::save(&image, "target/combat-strip.jpg");
         let mut narrow = spec;
-        narrow.width = 420;
-        narrow.height = 88;
+        narrow.width = 360;
+        narrow.height = 76;
         preview::save(
             &preview::marker_image(&narrow),
             "target/combat-strip-small.jpg",
@@ -1575,8 +1565,8 @@ mod tests {
             &preview::marker_image(&narrow),
             "target/combat-strip-limit.jpg",
         );
-        narrow.width = 340;
-        narrow.height = 52;
+        narrow.width = 320;
+        narrow.height = 46;
         narrow.marker.detail.clear();
         narrow.kind = Kind::Odds {
             values: [68, 9, 23],
@@ -1584,6 +1574,17 @@ mod tests {
             impact: None,
         };
         preview::save(&preview::marker_image(&narrow), "target/previous-strip.jpg");
+        narrow.width = 260;
+        narrow.height = 44;
+        narrow.kind = Kind::Odds {
+            values: [0, 0, 100],
+            partial: true,
+            impact: None,
+        };
+        preview::save(
+            &preview::marker_image(&narrow),
+            "target/previous-strip-small.jpg",
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ sealed class Wizard {
     bool ru = true;
     int page;
     bool busy;
+    Setup.Logging logging;
 
     internal T Item<T>(string name) where T : class { return (T)View.FindName(name); }
     Button Button(string name) { return Item<Button>(name); }
@@ -76,15 +77,20 @@ sealed class Wizard {
         Hint();
         Item<CheckBox>("Desktop").Content = Text("Создать ярлык на рабочем столе", "Create a desktop shortcut");
         Item<CheckBox>("Menu").Content = Text("Добавить Rollbert в меню «Пуск»", "Add Rollbert to the Start menu");
+        Item<CheckBox>("PowerLog").Content = Text("Включить Power.log в Hearthstone для подсказок в матче",
+            "Enable Hearthstone Power.log for in-game tips");
         string links = Checked("Desktop") ? Text("рабочий стол", "desktop") : "";
         if (Checked("Menu")) links += (links.Length > 0 ? ", " : "") + Text("меню «Пуск»", "Start menu");
         Label("Summary", Folder.Text + "\n" + (links.Length == 0 ?
             Text("Без новых ярлыков", "No new shortcuts") : Text("Ярлыки — ", "Shortcuts — ") + links));
         Label("Note", Text("Установка только для вашей учётной записи. Настройки и история матчей сохранятся.",
             "Rollbert will be installed for your account. Your settings and match history will be kept.") +
+            (Checked("PowerLog") ? Text("\nRollbert включит запись Power.log и сохранит копию log.config перед изменением.",
+            "\nRollbert will enable Power.log and back up any existing log.config before changing it.") : "") +
             (install.Direct ? Text("\nДля обновления в этой папке используйте rollbert-setup.exe.",
             "\nUse rollbert-setup.exe to update Rollbert in this folder.") : ""));
         Label("Result", Text("Папка приложения\n", "Installation folder\n") + Folder.Text);
+        Label("LoggingResult", Setup.LoggingMessage(logging, ru));
         Item<CheckBox>("Launch").Content = Text("Запустить Rollbert", "Launch Rollbert");
         Button("Cancel").Content = Text("Отмена", "Cancel");
         Button("Back").Content = Text("Назад", "Back");
@@ -105,13 +111,17 @@ sealed class Wizard {
                 page = 1;
                 Render();
             } else if (page == 1) {
+#if !WIZARD_TESTS
+                // Wizard tests install into an isolated temporary folder and never launch the HUD.
                 if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Setup.App)).Length != 0)
                     throw new IOException(Text("Закройте Rollbert через Ctrl + Shift + Q и снова нажмите «Установить».",
                         "Quit Rollbert with Ctrl + Shift + Q, then click Install again."));
+#endif
                 string folder = Folder.Text;
                 string desktop = Checked("Desktop") ? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) : null;
                 string menu = Checked("Menu") ? Environment.GetFolderPath(Environment.SpecialFolder.Programs) : null;
                 bool russian = ru;
+                bool enableLog = Checked("PowerLog");
                 busy = true;
                 Show("Error", false);
                 View.IsEnabled = false;
@@ -119,7 +129,10 @@ sealed class Wizard {
                 Item<ProgressBar>("Progress").IsIndeterminate = true;
                 var thread = new Thread(new ThreadStart(delegate {
                     Exception failure = null;
-                    try { install.Apply(folder, desktop, menu, russian); }
+                    try {
+                        install.Apply(folder, desktop, menu, russian);
+                        if (enableLog) logging = Setup.ConfigurePowerLog(folder);
+                    }
                     catch (Exception ex) { failure = ex; }
                     View.Dispatcher.BeginInvoke(new Action(delegate {
                         busy = false;
@@ -146,16 +159,29 @@ sealed class Wizard {
     [STAThread]
     static int Main(string[] args) {
         try {
-            if (args.Length == 2 && args[0] == "--update") {
+            bool restart = args.Length == 3 && args[0] == "--restart-update";
+            if (restart || (args.Length == 2 && args[0] == "--update")) {
+                int pid;
+                if (!int.TryParse(args[1], out pid) || pid <= 0)
+                    throw new ArgumentException("Invalid client process.");
                 try {
-                    using (var parent = Process.GetProcessById(int.Parse(args[1])))
+                    using (var parent = Process.GetProcessById(pid))
                         if (!parent.WaitForExit(30000)) throw new IOException("Close Rollbert and retry.");
                 } catch (ArgumentException) { }
             } else if (args.Length != 0) throw new ArgumentException("Invalid installer arguments.");
             bool owner;
             using (var mutex = new Mutex(true, @"Local\RollbertWizard", out owner)) {
-                if (!owner) return 0;
-                var wizard = new Wizard(Assembly.GetExecutingAssembly());
+                if (!owner) {
+                    if (restart) throw new IOException("Установка уже запущена. / Setup is already running.");
+                    return 0;
+                }
+                var assembly = Assembly.GetExecutingAssembly();
+                if (restart && new WizardInstall(assembly).RestartUpdate(args[2], delegate(string client) {
+                    Process.Start(new ProcessStartInfo(client) {
+                        WorkingDirectory = Path.GetDirectoryName(client), UseShellExecute = false
+                    });
+                })) return 0;
+                var wizard = new Wizard(assembly);
                 wizard.View.ShowDialog();
             }
             return 0;

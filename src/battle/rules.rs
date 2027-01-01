@@ -437,11 +437,11 @@ impl Inputs {
             u.amount = i64::from(n);
         }
         // A stitched minion's printed body includes the first component on Reborn.
-        if let Some(&(_, body)) = self.stitched.iter().find(|(id, _)| *id == u.id) {
-            if let Some(&(_, a, h, _)) = STITCHED_BODIES.iter().find(|v| v.0 == body) {
-                u.base_attack += a;
-                u.base_hp += h;
-            }
+        if let Some(&(_, body)) = self.stitched.iter().find(|(id, _)| *id == u.id)
+            && let Some(&(_, a, h, _)) = STITCHED_BODIES.iter().find(|v| v.0 == body)
+        {
+            u.base_attack += a;
+            u.base_hp += h;
         }
         if u.trigger == Forager {
             u.progress = self.from_hand.iter().filter(|&&id| id == u.id).count() as i64;

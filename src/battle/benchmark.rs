@@ -65,7 +65,7 @@ fn read_fights() -> Result<(Arc<Aliases>, Vec<Replay>), Box<dyn std::error::Erro
             }
             openings += 1;
             // Group reconnects without writing the game seed to disk.
-            let key = game.recruit.replay_seed().map_or(Err(game.id), Ok);
+            let key = game.recruit.replay_seed().ok_or(game.id);
             let next = matches.len() + 1;
             let match_no = *matches.entry(key).or_insert(next);
             let Some(mut fight) = o.prepare(|id| db.faces.get(id)) else {

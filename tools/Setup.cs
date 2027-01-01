@@ -15,6 +15,42 @@ static class Setup {
     const string Manifest = "release.txt";
     internal static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Rollbert");
 
+    internal enum Logging { Skipped, Ready, Changed, Failed }
+
+    internal static Logging ConfigurePowerLog(string home) {
+        // Use the same backup and merge logic as the Match tab, without opening the HUD.
+        try {
+            var info = new ProcessStartInfo(Path.Combine(home, App), "--enable-power-log") {
+                WorkingDirectory = home, UseShellExecute = false, CreateNoWindow = true
+            };
+            using (var client = Process.Start(info)) {
+                if (client == null || !client.WaitForExit(10000)) return Logging.Failed;
+                switch (client.ExitCode) {
+                    case 0: return Logging.Ready;
+                    case 10: return Logging.Changed;
+                    default: return Logging.Failed;
+                }
+            }
+        } catch (System.ComponentModel.Win32Exception) { return Logging.Failed; }
+        catch (InvalidOperationException) { return Logging.Failed; }
+        catch (IOException) { return Logging.Failed; }
+        catch (UnauthorizedAccessException) { return Logging.Failed; }
+    }
+
+    internal static string LoggingMessage(Logging result, bool ru) {
+        switch (result) {
+            case Logging.Changed:
+                return ru ? "Запись Power.log включена. Если Hearthstone уже открыт, полностью закройте игру после партии и запустите заново."
+                    : "Power.log enabled. If Hearthstone is running, quit and restart the game after your match.";
+            case Logging.Ready:
+                return ru ? "Запись Power.log уже включена." : "Power.log is already enabled.";
+            case Logging.Failed:
+                return ru ? "Не удалось включить Power.log. Откройте вкладку «Матч» в Rollbert и проверьте настройки журнала."
+                    : "Could not enable Power.log. Open Match in Rollbert to check game logging.";
+            default: return "";
+        }
+    }
+
     internal static string Hash(string file) {
         using (var sha = SHA256.Create())
         using (var stream = File.OpenRead(file))

@@ -70,6 +70,25 @@ impl Progress {
             crate::i18n::build(&self.title)
         )
     }
+    pub fn ribbon_detail(&self) -> String {
+        let mut line = self.target();
+        if self
+            .pieces
+            .iter()
+            .any(|p| matches!(p.state, State::Shop(_) | State::Missing))
+        {
+            let count = |s| self.pieces.iter().filter(|p| p.state == s).count();
+            let hand = count(State::Hand);
+            let subs = count(State::Substitute);
+            if hand > 0 {
+                line.push_str(&tf!("   /   {hand} в руке", "   /   {hand} in hand"));
+            }
+            if subs > 0 {
+                line.push_str(&tf!("   /   Замены: {subs}", "   /   Substitutes: {subs}"));
+            }
+        }
+        line
+    }
     pub fn shop_target(&self, shown: &[u32]) -> Option<String> {
         let mut offers: Vec<_> = self
             .pieces
@@ -142,6 +161,9 @@ pub(crate) struct BuildPin {
 impl BuildPin {
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
+    }
+    pub fn pending_title(&self) -> Option<&str> {
+        self.title().filter(|_| self.assigned.is_none())
     }
     pub fn toggle(&mut self, title: String, active: Option<u64>) {
         if self.title() == Some(&title) {
@@ -1271,10 +1293,13 @@ mod tests {
     #[test]
     fn preselected_build_survives_replay_but_expires_after_one_match() {
         let mut pin = BuildPin::default();
+        assert_eq!(pin.pending_title(), None);
         pin.toggle("Plan".into(), None);
         pin.sync(11, false);
         pin.sync(12, false);
+        assert_eq!(pin.pending_title(), Some("Plan"));
         pin.sync(13, true);
+        assert_eq!(pin.pending_title(), None);
         assert_eq!(pin.title(), Some("Plan"));
         pin.sync(13, false);
         pin.sync(14, true);
@@ -1368,6 +1393,12 @@ mod tests {
         assert!(target.contains("AA") && target.contains("BB") && !target.contains("CC"));
         assert_eq!(p.shop_target(&[1]).as_deref(), Some("В магазине №4 · AA"));
         assert_eq!(p.shop_target(&[1, 4]), None);
+        assert!(p.ribbon_detail().ends_with("1 в руке"));
+        p.pieces[0].state = State::Substitute;
+        assert_eq!(
+            p.ribbon_detail(),
+            "В магазине №1 · BB   /   1 в руке   /   Замены: 1"
+        );
         for piece in &mut p.pieces {
             piece.state = State::Board;
         }

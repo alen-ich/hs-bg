@@ -48,19 +48,21 @@ impl Layout {
             ..Default::default()
         }
     }
-    pub fn for_help(&self, minimal: bool) -> Self {
+    pub fn for_play(&self, minimal: bool, inspecting: bool, hide_plan: bool) -> Self {
         let mut l = self.clone();
-        if minimal {
-            l.enabled[1] = false;
-            l.enabled[2] = false;
+        if hide_plan {
+            l.enabled[..3].fill(false);
+        } else if minimal || inspecting {
+            // The build is a reference while reading a shop card.
+            l.enabled[1..3].fill(false);
         }
         l
     }
-    pub fn hide_plan(&mut self) {
-        self.enabled[..3].fill(false);
-    }
     pub fn position_enabled(&self) -> bool {
         self.enabled[2]
+    }
+    pub fn build_enabled(&self) -> bool {
+        self.enabled[0]
     }
     pub fn direction_enabled(&self) -> bool {
         self.enabled[1]
@@ -221,15 +223,15 @@ fn odds_rect(
     let y = game.top() + (game.height() * 0.006).round();
     let (height, target, minimum) = if impact.is_some() {
         (
-            (game.height() * 0.096).round().clamp(88., 110.),
-            (game.width() * 0.42).clamp(480., 760.),
-            420.,
+            (game.height() * 0.076).round().clamp(76., 92.),
+            (game.width() * 0.25).clamp(384., 540.),
+            360.,
         )
     } else {
         (
-            (game.height() * 0.055).round().clamp(52., 62.),
-            (game.width() * 0.25).clamp(340., 440.),
-            300.,
+            (game.height() * 0.043).round().clamp(44., 52.),
+            (game.width() / 6.).clamp(280., 360.),
+            260.,
         )
     };
     let left = game.left() + 6.;
@@ -916,7 +918,7 @@ impl Scene<'_> {
                 }
                 (
                     title,
-                    p.target(),
+                    p.ribbon_detail(),
                     if p.complete() {
                         Accent::Buy
                     } else {
@@ -1000,6 +1002,44 @@ mod tests {
                         assert!(zones.iter().all(|z| !z.intersects(r)));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_forecast_shows_only_the_fight_number_and_odds_during_recruitment() {
+        let game = ClientBounds::for_test([0, 0], [1920, 1080]);
+        let panel = game.fit_panel([1580, 8], [320, 520]);
+        for running in [false, true] {
+            let odds = crate::battle::CombatOdds {
+                turn: 10,
+                values: [68, 9, 23],
+                partial: running,
+                impact: Default::default(),
+                running,
+            };
+            let combat = combat_bar(game, panel, odds, false).unwrap();
+            let shop = combat_bar(game, panel, odds, true).unwrap();
+            assert_eq!((combat.width, combat.height), (480, 82));
+            assert_eq!((shop.width, shop.height), (320, 46));
+            assert!(matches!(
+                combat.kind,
+                Kind::Odds {
+                    impact: Some(_),
+                    ..
+                }
+            ));
+            assert!(matches!(
+                shop.kind,
+                Kind::Odds {
+                    impact: None,
+                    values: [68, 9, 23],
+                    ..
+                }
+            ));
+            for bar in [combat, shop] {
+                assert_eq!(bar.marker.title, "Бой 10");
+                assert!(bar.marker.detail.is_empty());
             }
         }
     }
@@ -1292,11 +1332,27 @@ mod tests {
         assert!(scene.content(0).is_none());
     }
     #[test]
+    fn shop_hover_keeps_the_pin_and_respects_hidden_widgets() {
+        let mut layout = Layout::default();
+        for minimal in [false, true] {
+            let inspecting = layout.for_play(minimal, true, false);
+            assert!(inspecting.build_enabled() && inspecting.opponent_enabled());
+            assert!(!inspecting.direction_enabled() && !inspecting.position_enabled());
+            assert!(!layout.for_play(minimal, true, true).build_enabled());
+        }
+        assert!(layout.direction_enabled() && layout.position_enabled());
+        layout.enabled[0] = false;
+        assert!(!layout.for_play(false, true, false).build_enabled());
+    }
+
+    #[test]
     fn pinned_ribbon_survives_real_field_exclusions_and_zooms_from_names() {
         use crate::planner::{Piece, Progress};
         let ctx = egui::Context::default();
         let art = Art::new(None);
         for [w, h] in [
+            [1200, 675],
+            [1200, 800],
             [1280, 720],
             [1366, 768],
             [1920, 1080],
@@ -1328,7 +1384,7 @@ mod tests {
                         enemy: None,
                         preview: false,
                     };
-                    let panel = game.fit_panel([w - w / 9, 8], [w / 9, h / 2]);
+                    let panel = game.place_hud([16, 16], [332, h / 2], true);
                     let place = |cursor| scene.place(&ctx, game, panel, &[], cursor, None);
                     let specs = place(None);
                     assert!(!specs.is_empty(), "{w} x {h}, {n} cards at {scale}%");

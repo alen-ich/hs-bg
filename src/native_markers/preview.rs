@@ -23,8 +23,8 @@ pub(super) fn example_odds() -> MarkerSpec {
         },
         x: 0,
         y: 0,
-        width: 660,
-        height: 104,
+        width: 480,
+        height: 82,
         icons: vec![],
         marker: Marker {
             title: tr!("Бой 10", "Fight 10").into(),

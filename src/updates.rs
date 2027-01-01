@@ -124,29 +124,56 @@ fn verify(pkg: &Package, bytes: &[u8]) -> Result<(), Failure> {
 
 struct Staged {
     path: PathBuf,
+    tag: String,
     // Deny modification and deletion between verification and CreateProcess.
     _lock: File,
 }
 
-fn download(pkg: Package) -> Result<State, Failure> {
+fn fetch(pkg: &Package) -> Result<Vec<u8>, Failure> {
     let url = format!(
         "https://github.com/{REPO}/releases/download/{}/{ASSET}",
         pkg.tag
     );
-    let bytes = stats_http::agent_with_timeout(Duration::from_secs(180))
+    Ok(stats_http::agent_with_timeout(Duration::from_secs(180))
         .get(url)
         .header("User-Agent", "hs-bg-overlay")
         .call()?
         .body_mut()
         .with_config()
         .limit(pkg.size)
-        .read_to_vec()?;
-    verify(&pkg, &bytes)?;
+        .read_to_vec()?)
+}
+
+fn download(pkg: Package) -> Result<State, Failure> {
     let folder = crate::settings::Settings::path()
         .ok_or("LOCALAPPDATA missing")?
         .with_file_name("updates");
     fs::create_dir_all(&folder)?;
-    let path = folder.join(ASSET);
+    stage(&pkg, folder.join(ASSET), fetch)
+}
+
+fn stage(
+    pkg: &Package,
+    path: PathBuf,
+    fetch: impl FnOnce(&Package) -> Result<Vec<u8>, Failure>,
+) -> Result<State, Failure> {
+    let verified = || -> Result<State, Failure> {
+        let mut lock = OpenOptions::new().read(true).share_mode(1).open(&path)?;
+        let mut disk = Vec::new();
+        (&mut lock).take(pkg.size + 1).read_to_end(&mut disk)?;
+        verify(pkg, &disk)?;
+        Ok(State::Ready(Staged {
+            path: path.clone(),
+            tag: pkg.tag.clone(),
+            _lock: lock,
+        }))
+    };
+    // A deferred restart may leave a complete download from the previous session.
+    if let Ok(ready) = verified() {
+        return Ok(ready);
+    }
+    let bytes = fetch(pkg)?;
+    verify(pkg, &bytes)?;
     // A previous installer may still be running. Never overwrite a running file.
     if path.exists() {
         fs::remove_file(&path)?;
@@ -159,11 +186,7 @@ fn download(pkg: Package) -> Result<State, Failure> {
     drop(bytes);
     file.sync_all()?;
     drop(file);
-    let mut lock = OpenOptions::new().read(true).share_mode(1).open(&path)?;
-    let mut disk = Vec::new();
-    (&mut lock).take(pkg.size + 1).read_to_end(&mut disk)?;
-    verify(&pkg, &disk)?;
-    Ok(State::Ready(Staged { path, _lock: lock }))
+    verified()
 }
 
 enum State {
@@ -180,6 +203,7 @@ pub(crate) struct Updates {
     state: State,
     worker: Option<Receiver<Result<State, Failure>>>,
     next: Instant,
+    deferred: bool,
     pub(crate) restart: bool,
 }
 impl Default for Updates {
@@ -188,6 +212,7 @@ impl Default for Updates {
             state: State::Current,
             worker: None,
             next: Instant::now(),
+            deferred: false,
             restart: false,
         }
     }
@@ -203,6 +228,13 @@ impl Updates {
         });
     }
     pub(crate) fn poll(&mut self) {
+        self.poll_with(download);
+    }
+
+    fn poll_with(
+        &mut self,
+        prepare: impl FnOnce(Package) -> Result<State, Failure> + Send + 'static,
+    ) {
         if let Some(rx) = &self.worker {
             let failed = if matches!(self.state, State::Downloading) {
                 State::DownloadFailed
@@ -210,6 +242,11 @@ impl Updates {
                 State::Failed
             };
             self.state = match rx.try_recv() {
+                Ok(Ok(State::Available(pkg))) => {
+                    self.deferred = false;
+                    self.run(State::Downloading, move || prepare(pkg));
+                    return;
+                }
                 Ok(Ok(state)) => state,
                 Err(TryRecvError::Empty) => return,
                 Ok(Err(e)) => {
@@ -227,10 +264,11 @@ impl Updates {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, settings: bool) {
         if !settings
-            && !matches!(
-                self.state,
-                State::Available(_) | State::Downloading | State::Ready(_) | State::DownloadFailed
-            )
+            && (self.deferred
+                || !matches!(
+                    self.state,
+                    State::Downloading | State::Ready(_) | State::DownloadFailed
+                ))
         {
             return;
         }
@@ -244,45 +282,39 @@ impl Updates {
                     ui.spinner();
                     ui.label(tr!("Проверка GitHub…", "Checking GitHub…"));
                 }
-                State::Downloading => {
+                State::Downloading | State::Available(_) => {
                     ui.spinner();
                     ui.label(tr!("Загрузка и проверка…", "Downloading and verifying…"));
                 }
-                State::Available(pkg) => {
-                    ui.label(tf!("Доступна {}", "Available: {}", pkg.tag));
-                    if ui
-                        .button(tr!("Скачать обновление", "Download update"))
-                        .clicked()
-                        && let State::Available(pkg) =
-                            std::mem::replace(&mut self.state, State::Downloading)
-                    {
-                        self.run(State::Downloading, move || download(pkg));
-                    }
-                }
                 State::Ready(stage) => {
+                    ui.strong(tf!("Обновление {} готово", "Update {} is ready", stage.tag));
                     if ui
-                        .button(tr!("Открыть мастер установки", "Open installer"))
+                        .button(tr!("Перезапустить Rollbert", "Restart Rollbert"))
                         .clicked()
                     {
-                        match Command::new(&stage.path)
-                            .arg("--update")
-                            .arg(std::process::id().to_string())
-                            .current_dir(stage.path.parent().unwrap())
-                            .spawn()
-                        {
+                        match std::env::current_exe().and_then(|exe| {
+                            Command::new(&stage.path)
+                                .arg("--restart-update")
+                                .arg(std::process::id().to_string())
+                                .arg(exe)
+                                .current_dir(stage.path.parent().unwrap())
+                                .spawn()
+                        }) {
                             Ok(_) => self.restart = true,
                             Err(e) => {
                                 eprintln!("Installer: {e}");
                                 self.state = State::DownloadFailed;
                             }
                         }
+                    } else if !self.deferred && ui.button(tr!("Позже", "Later")).clicked() {
+                        self.deferred = true;
                     }
                 }
                 State::Current | State::Failed | State::DownloadFailed => {
                     if matches!(self.state, State::DownloadFailed) {
                         ui.label(tr!(
-                            "Не удалось подготовить установщик",
-                            "Could not prepare installer"
+                            "Не удалось подготовить обновление",
+                            "Could not prepare the update"
                         ));
                     } else if matches!(self.state, State::Failed) {
                         ui.label(tr!("Обновление недоступно", "Update unavailable"));
@@ -369,6 +401,47 @@ mod tests {
             r.assets[0].digest = digest;
             assert!(select(r, "0.4.9").is_err());
         }
+    }
+
+    #[test]
+    fn new_release_downloads_without_a_click_and_waits_for_restart() {
+        let path = std::env::temp_dir().join(format!("rollbert-stage-{}.exe", std::process::id()));
+        let pkg = select(release(), "0.4.9").unwrap().unwrap();
+        fs::write(&path, b"MZbad!").unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(State::Available(pkg))).unwrap();
+        let mut updates = Updates {
+            state: State::Checking,
+            worker: Some(rx),
+            ..Default::default()
+        };
+        let destination = path.clone();
+        updates.poll_with(move |pkg| stage(&pkg, destination, |_| Ok(b"MZtest".to_vec())));
+        assert!(matches!(updates.state, State::Downloading));
+        let result = updates
+            .worker
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let State::Ready(ready) = result else {
+            panic!("download not staged")
+        };
+        assert_eq!(ready.tag, "v0.4.10");
+        assert!(fs::write(&path, b"MZbad!").is_err());
+        updates.state = State::Ready(ready);
+        updates.deferred = true;
+        updates.next = Instant::now();
+        updates.poll();
+        assert!(!updates.restart && updates.worker.is_none());
+        drop(updates);
+        let pkg = select(release(), "0.4.9").unwrap().unwrap();
+        assert!(matches!(
+            stage(&pkg, path.clone(), |_| panic!("downloaded twice")),
+            Ok(State::Ready(_))
+        ));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -344,7 +344,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn previous_percentages_are_opt_in_and_only_for_the_next_shop() {
+    fn previous_percentages_are_optional_and_only_for_the_next_shop() {
         assert!(Phase::Tavern(6).shows_previous_odds(true, 5));
         assert!(!Phase::Tavern(6).shows_previous_odds(false, 5));
         for phase in [

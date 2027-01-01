@@ -181,34 +181,34 @@ impl BuildRow<'_> {
                 ui,
                 info.with_min_y(info.bottom() - 20.),
                 &self.states[i].label(),
-                12.,
+                13.,
                 GOLD,
             );
             if let Some(face) = face {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 68.), Sense::hover());
-                text(ui, r, &face.text, egui::FontId::proportional(12.), TEXT, 4);
+                text(ui, r, &face.text, egui::FontId::proportional(14.), TEXT, 4);
             }
         } else {
             if let Some(tip) = meta_ui::strategy(b, patch) {
-                ui.label(egui::RichText::new(tip).size(13.).color(GREEN));
+                ui.label(egui::RichText::new(tip).size(14.).color(GREEN));
             }
             for (key, state) in b.core.iter().zip(&self.states) {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 17.), Sense::hover());
-                let split = r.right() - 66.;
+                let split = r.right() - 72.;
                 meta_ui::clipped(
                     ui,
                     r.with_max_x(split - 3.),
                     &crate::i18n::name(key),
-                    12.,
+                    14.,
                     TEXT,
                 );
                 meta_ui::clipped(
                     ui,
                     r.with_min_x(split),
                     &state.label(),
-                    11.,
+                    13.,
                     if matches!(state, State::Shop(_)) {
                         GOLD
                     } else {
@@ -221,6 +221,31 @@ impl BuildRow<'_> {
 }
 
 impl Overlay {
+    pub(super) fn waiting_build(&self, ui: &mut Ui, title: &str) {
+        ui.colored_label(
+            GOLD,
+            tf!("Закреплено · {}", "Pinned · {}", crate::i18n::build(title)),
+        );
+        // No lobby or ownership information yet. Show the chosen core as a reference.
+        if let Some(build) = self
+            .builds
+            .snapshot()
+            .and_then(|s| s.rows.iter().find(|b| b.title == title))
+        {
+            let names: Vec<_> = build
+                .core
+                .iter()
+                .map(|key| crate::i18n::name(key))
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                for (key, name) in build.core.iter().zip(&names) {
+                    meta_ui::small_portrait(ui, &self.art, build.id(key), name, 42.);
+                }
+            });
+            hud::small(ui, names.join(" · "));
+        }
+    }
+
     fn suggested_title(&self) -> Option<&str> {
         if self.hidden()
             || self.pinned_build.title().is_some()

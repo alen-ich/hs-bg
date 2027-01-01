@@ -79,6 +79,23 @@ sealed class WizardInstall {
         }
     }
 
+    // Only update an existing registered direct install. Never use a command-line
+    // path as an installation destination or as the program to launch.
+    internal bool RestartUpdate(string currentClient, Action<string> launch) {
+        string home = InstalledApp.RegisteredFolder();
+        if (!Direct || home == null) return false;
+        string client = Path.Combine(home, Setup.App);
+        if (currentClient.StartsWith(@"\\?\", StringComparison.Ordinal))
+            currentClient = currentClient.Substring(4);
+        if (!InstalledApp.Same(currentClient, client) || !File.Exists(client) ||
+            !File.Exists(Path.Combine(home, "github-build.txt"))) return false;
+        home = Validate(home, false);
+        // The direct installer restores the client and stamp on registration failure.
+        InstallDirect(home, delegate { InstalledApp.Register(bundle, home, true); });
+        launch(client);
+        return true;
+    }
+
     internal void Apply(string folder, string desktop, string menu, bool ru) {
         string home = Validate(folder, ru);
         var links = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);

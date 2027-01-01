@@ -12,7 +12,7 @@ pub(crate) const SURFACE: Color32 = Color32::from_rgb(25, 26, 31);
 pub(crate) const RAISED: Color32 = Color32::from_rgb(37, 39, 46);
 pub(crate) const BORDER: Color32 = Color32::from_rgb(54, 56, 65);
 pub(crate) const TEXT: Color32 = Color32::from_rgb(241, 244, 252);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(182, 185, 197);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(204, 210, 223);
 pub(crate) const GREEN: Color32 = Color32::from_rgb(96, 228, 184);
 pub(crate) const GOLD: Color32 = Color32::from_rgb(255, 199, 28);
 pub(crate) const BLUE: Color32 = Color32::from_rgb(139, 192, 255);
@@ -97,15 +97,17 @@ pub(crate) fn install(ctx: &egui::Context) {
     let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
     if let Some(root) = std::env::var_os("SystemRoot") {
         let dir = std::path::PathBuf::from(root).join("Fonts");
-        for (name, file) in [
-            ("Segoe UI", "segoeui.ttf"),
-            ("Segoe UI Semibold", "seguisb.ttf"),
+        for (name, file, body) in [
+            ("Segoe UI", "segoeui.ttf", true),
+            ("Segoe UI Semibold", "seguisb.ttf", true),
+            ("Segoe UI Bold", "segoeuib.ttf", false),
         ] {
             if let Ok(data) = std::fs::read(dir.join(file)) {
-                fonts
-                    .font_data
-                    .insert(name.into(), egui::FontData::from_owned(data).into());
-                if name == "Segoe UI" {
+                // Segoe's tall line box leaves small glyphs in egui, especially in Cyrillic.
+                let mut font = egui::FontData::from_owned(data);
+                font.tweak.scale = 1.10;
+                fonts.font_data.insert(name.into(), font.into());
+                if body {
                     fonts
                         .families
                         .entry(egui::FontFamily::Proportional)
@@ -121,14 +123,17 @@ pub(crate) fn install(ctx: &egui::Context) {
         .insert(egui::FontFamily::Name("Semibold".into()), strong);
     ctx.set_fonts(fonts);
 }
+pub(crate) fn body_size(settings: &Settings, scale: f32) -> f32 {
+    (settings.font_size as f32 * scale).max(13.)
+}
 pub(crate) fn style(ui: &mut egui::Ui, settings: &Settings, scale: f32) {
-    let size = settings.font_size as f32 * scale;
+    let size = body_size(settings, scale);
     let style = ui.style_mut();
     style.visuals.override_text_color = Some(TEXT);
     style.spacing.item_spacing = Vec2::new(6. * scale, 4. * scale);
     style.spacing.button_padding = egui::vec2(8., 4.);
     for (key, pt) in [
-        (egui::TextStyle::Small, (size - 2. * scale).max(11.)),
+        (egui::TextStyle::Small, (size - scale).clamp(12., 21.)),
         (egui::TextStyle::Body, size),
         (egui::TextStyle::Button, size),
         (egui::TextStyle::Heading, size + 4. * scale),
@@ -571,7 +576,7 @@ pub(crate) fn bonuses(ui: &mut egui::Ui, labels: &[String]) {
         return;
     }
     let max_width = (ui.available_width() - 12.).max(1.);
-    let size = (egui::TextStyle::Body.resolve(ui.style()).size * 0.82).clamp(10., 16.);
+    let size = (egui::TextStyle::Body.resolve(ui.style()).size * 0.9).clamp(12., 17.);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4., 3.);
         for label in labels {
@@ -626,7 +631,7 @@ fn metric_row(ui: &mut egui::Ui, cells: &[(&str, String, Color32, Glyph)]) {
     let p = ui.painter();
     let cell = width / cells.len() as f32;
     let value = (size * 1.04).min(cell / 3.75);
-    let label = (size * 0.58).min(cell / 6.5).max(6.);
+    let label = (size * 0.78).min(cell / 6.5).max(8.);
     for (i, (title, v, color, glyph)) in cells.iter().cloned().enumerate() {
         let x = row.left() + i as f32 * cell;
         let c = x + cell / 2.;
@@ -758,7 +763,7 @@ impl Action {
                     &self.label
                 };
                 ui.horizontal(|ui| {
-                    let mut font = semibold((size * 0.81).max(10.));
+                    let mut font = semibold((size * 0.92).clamp(12., 19.));
                     let price = self.budget.map(|(cost, _)| {
                         ui.painter().layout_no_wrap(
                             tf!("{cost} зол.", "{cost} gold"),
@@ -772,16 +777,26 @@ impl Action {
                     let (mark, _) =
                         ui.allocate_exact_size(egui::vec2(10., size * 1.22), egui::Sense::hover());
                     let available = (ui.available_width() - reserve).max(1.);
-                    let label = label.to_uppercase();
-                    if roll {
-                        let large = semibold(size * 1.28);
-                        let width = ui
-                            .painter()
-                            .layout_no_wrap(label.clone(), large.clone(), accent)
-                            .size()
-                            .x;
-                        font.size = (large.size * (available / width).min(1.)).max(font.size);
-                    }
+                    let uppercase = label.to_uppercase();
+                    let heading_font = if roll {
+                        semibold(size * 1.28)
+                    } else {
+                        font.clone()
+                    };
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(uppercase.clone(), heading_font.clone(), accent)
+                        .size()
+                        .x;
+                    let label = if roll {
+                        font.size =
+                            (heading_font.size * (available / width).min(1.)).max(font.size);
+                        uppercase
+                    } else if width <= available {
+                        uppercase
+                    } else {
+                        label.to_owned()
+                    };
                     let caption = ui.allocate_ui_with_layout(
                         egui::vec2(available, size * 1.22),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -834,7 +849,7 @@ impl Action {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(&self.title)
-                            .font(semibold(if main { size * 1.2 } else { size }))
+                            .font(semibold(if main { (size * 1.2).min(26.) } else { size }))
                             .color(if main { TEXT } else { accent }),
                     );
                     if brief && let Some(fact) = self.reasons.first() {
@@ -908,8 +923,8 @@ mod tests {
                         let names = [(1, "Матч"), (2, "Сборки"), (3, "План"), (4, "Продажа")];
                         assert_eq!(tabs(ui, names, 2, false, scale), None);
                         for (_, name) in names {
-                            let font = ornament::tab_font(ui.painter(), name, width / 4., scale);
-                            let text = ui.painter().layout_no_wrap(name.into(), font, TEXT);
+                            let text =
+                                ornament::tab_label(ui.painter(), name, scale, width / 4., TEXT);
                             assert!(text.size().x + 4. * scale <= width / 4.);
                         }
                         tavern_turn(ui, 12);
@@ -1089,8 +1104,8 @@ mod tests {
                             );
                             assert!(
                                 response.response.rect.height() < 250.,
-                                "font {font_size}, scale {scale}, measured {:?}",
-                                response.response.rect.size()
+                                "font {font_size}, rect {:?}",
+                                response.response.rect
                             );
                         });
                     });
