@@ -20,7 +20,8 @@ const views = document.querySelectorAll('.views button');
 const examples = document.querySelectorAll('.examples > div');
 const releaseBase = 'https://github.com/alen-ich/rollbert/releases/download/';
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let previewLayout;
+let previewLayout = JSON.parse(walkthrough.dataset.layout || '{}');
+renderCrop();
 let cropAnimation;
 
 function updateDownload(data) {
@@ -60,7 +61,7 @@ function validLayout(layout) {
 }
 
 function renderCrop() {
-  if (!previewLayout) return;
+  if (!previewLayout[walkthrough.dataset.view]) return;
   const [x, y, w, h] = previewLayout[walkthrough.dataset.view];
   const [width, height] = previewLayout.size;
   for (const [key, value] of Object.entries({x, y, w, h, width, height})) {
@@ -132,11 +133,15 @@ document.addEventListener('keydown', event => {
 function showExample(view) {
   if (walkthrough.dataset.view === view) return;
   walkthrough.dataset.view = view;
+  preview.hidden = view === 'plan' || view === 'sale';
+  for (const sample of walkthrough.querySelectorAll('[data-sample]')) {
+    sample.hidden = sample.dataset.sample !== view;
+  }
   renderCrop();
   for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
   for (const panel of examples) panel.hidden = panel.dataset.view !== view;
   cropAnimation?.cancel();
-  if (!reducedMotion.matches) {
+  if (!preview.hidden && !reducedMotion.matches) {
     cropAnimation = crop.animate?.(
       [{opacity: .15, transform: 'scale(.93)'}, {opacity: 1, transform: 'none'}],
       {duration: 360, easing: 'cubic-bezier(.2,.75,.3,1)'}
