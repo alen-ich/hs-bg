@@ -110,11 +110,22 @@ static class HearthstoneLogging {
         return true;
     }
 
+    static string PowerLogPath() {
+        return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), @"Blizzard\Hearthstone\log.config");
+    }
+
+    internal static bool PowerLogEnabled() {
+        string path = PowerLogPath();
+        if (!File.Exists(path)) return false;
+        string text = Utf8.GetString(File.ReadAllBytes(path));
+        // Use the same section and key rules as setup without writing to log.config.
+        return Merge(text, "Power", new[] { "FilePrinting=true" }) == text;
+    }
+
     internal static bool EnablePowerLog() {
-        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        string folder = Path.Combine(local, @"Blizzard\Hearthstone");
-        Directory.CreateDirectory(folder);
-        return Update(Path.Combine(folder, "log.config"), "Power", "LogLevel=1", "FilePrinting=true", "Verbose=true");
+        string path = PowerLogPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        return Update(path, "Power", "LogLevel=1", "FilePrinting=true", "Verbose=true");
     }
 
     static bool RemoveLimit(string folder) {

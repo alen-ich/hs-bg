@@ -97,7 +97,16 @@ static class InstalledApp {
             throw new IOException("Unexpected directory link: " + path);
     }
 
-    internal static void Register(Assembly installer, string home, bool direct) {
+    internal static bool? PowerLogChoice() {
+        using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
+            if (key == null) return null;
+            object choice = key.GetValue("ConfigurePowerLog");
+            if (choice == null) return null;
+            return Object.Equals(choice, 1);
+        }
+    }
+
+    internal static void Register(Assembly installer, string home, bool direct, bool? configurePowerLog = null) {
         CheckFolder(home);
         string exe = Path.Combine(home, Client);
         string path = Path.Combine(home, Uninstaller);
@@ -128,6 +137,8 @@ static class InstalledApp {
                         {"URLInfoAbout", "https://alen-ich.github.io/rollbert/"},
                         {"EstimatedSize", (int)((new FileInfo(exe).Length + new FileInfo(path).Length + 1023) / 1024)}
                     };
+                    if (configurePowerLog.HasValue)
+                        values["ConfigurePowerLog"] = configurePowerLog.Value ? 1 : 0;
                     var old = new Dictionary<string, object>();
                     try {
                         foreach (var pair in values) {

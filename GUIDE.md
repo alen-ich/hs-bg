@@ -175,7 +175,9 @@ The Windows workflow builds and tests one installer, `rollbert-setup.exe`. Pull 
 
 The companion checks GitHub at startup and every six hours. Choose **Настройки → Обновления → Проверить** (**Settings → Updates → Check now**) to check manually. When an update is available, Rollbert downloads it in the background and verifies its size and SHA-256 digest. Click **Перезапустить Rollbert** (**Restart Rollbert**) to apply it and reopen the companion. **Позже** (**Later**) keeps the restart button in Settings. Rollbert waits for your confirmation even during a match.
 
-Restart updates use the registered Windows installation folder, preserve shortcuts and leave the game logging configuration alone. The updater verifies the embedded client and refuses downgrades. Older clients still use **Открыть мастер установки** (**Open installer**) for the first upgrade. Unregistered copies and legacy launcher installations may also need the wizard.
+Restart updates use the registered Windows installation folder and preserve shortcuts. The updater verifies the embedded client and refuses downgrades. Older clients still use **Открыть мастер установки** (**Open installer**) for the first upgrade. Unregistered copies and legacy launcher installations may also need the wizard.
+
+Setup remembers the Power.log checkbox. After a successful restart update, Rollbert removes the size limit in `client.config` if you selected that option. With an older installer that saved no choice, Rollbert checks for `FilePrinting=true` in the `[Power]` section of `log.config`. The updater leaves `log.config` untouched. It backs up `client.config` only when a change is needed. If Windows denies access or you decline the permission prompt, Rollbert still restarts. After a change, restart Hearthstone after your match if it was open.
 
 The public installer defaults to `%LOCALAPPDATA%\Programs\Rollbert`.
 
