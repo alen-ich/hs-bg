@@ -42,6 +42,9 @@ pub(crate) struct Settings {
     pub(crate) hero_labels: bool,
     pub(crate) discover_labels: bool,
     pub(crate) discover_layout: RowLayout,
+    // Settings saved before the language option existed belong to the Russian-only UI.
+    // Only a first run without a settings file follows Windows.
+    #[serde(default)]
     pub(crate) language: crate::i18n::Language,
     pub(crate) hover_details: bool,
     pub(crate) opacity: u8,
@@ -349,9 +352,11 @@ mod tests {
         assert_eq!(settings.panel_offset, [0.0, 20_000.0]);
         assert!(settings.enabled && settings.show_tribes);
         assert!(!settings.show_shop_odds);
-        assert_eq!(settings.language, crate::i18n::Language::system());
-        let saved: Settings = serde_json::from_str(r#"{"language":"Russian"}"#).unwrap();
-        assert_eq!(saved.language, crate::i18n::Language::Russian);
+        assert_eq!(settings.language, crate::i18n::Language::Russian);
+        assert_eq!(
+            Settings::load(None).language,
+            crate::i18n::Language::system()
+        );
     }
 
     #[test]
