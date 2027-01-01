@@ -3313,6 +3313,8 @@ impl Overlay {
             });
             ui.checkbox(&mut cfg.record_combats, tr!("Сохранять обезличенные бои на этом ПК", "Save anonymized combats on this PC"))
                 .on_hover_text(tr!("Столы, эффекты, атаки, прогноз и исход Solo. Без имён и отправки в сеть. Отключение не удаляет записи.", "Solo boards, effects, attacks, forecast and result. No names or uploads. Disabling keeps existing files."));
+            ui.checkbox(&mut cfg.cleanup_power_logs, tr!("Удалять старые Power.log через 3 суток", "Delete old Power.log files after 3 days"))
+                .on_hover_text(tr!("Только после импорта и сохранения истории. Журнал текущего сеанса сохраняется. Файлы могут использоваться другими трекерами.", "Only after history is imported and saved. Keeps the active session. Other trackers may also use these files."));
             if let Some(rec) = &self.log.recording {
                 let n = rec.saved();
                 hud::small(ui, tf!("Новых боёв за сеанс · {n}", "New combats this session · {n}"));
@@ -3607,6 +3609,9 @@ impl eframe::App for Overlay {
                 .map(|b| b.rows.as_slice())
                 .unwrap_or_default(),
         );
+        if self.settings.cleanup_power_logs {
+            self.history.cleanup_logs(&self.log);
+        }
         let build = self.log.game.pick.build;
         if self.main_open
             && matches!(

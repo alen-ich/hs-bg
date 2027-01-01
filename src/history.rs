@@ -1,3 +1,4 @@
+mod cleanup;
 mod coach;
 pub(crate) mod episode;
 pub(crate) use coach::highlight;
@@ -463,6 +464,7 @@ type Import = io::Result<(String, u64, Vec<Record>)>;
 #[derive(Default)]
 pub(crate) struct History {
     trainer: coach::Trainer,
+    cleanup: cleanup::Cleanup,
     path: Option<PathBuf>,
     data: Arc<Book>,
     classified: Option<u32>,
@@ -613,6 +615,20 @@ impl History {
             self.saving = Some(thread::spawn(move || {
                 crate::hero_stats::persist_cache(&path, book.as_ref()).is_ok()
             }));
+        }
+    }
+
+    pub fn cleanup_logs(&mut self, log: &LogReader) {
+        // Never discard an import source before its history has reached disk.
+        if self.path.is_some()
+            && !self.dirty
+            && self.pending.is_none()
+            && self.saving.is_none()
+            && self.failed.is_none()
+            && let Some(live) = log.source()
+            && self.last.as_deref() == Some(live)
+        {
+            self.cleanup.schedule(live, &self.data.imported);
         }
     }
 

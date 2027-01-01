@@ -44,6 +44,12 @@ Match shows the first action. The refresh heading gives the free count or a spen
 
 History → Тренер opens a local turn review using recorded actions, with no account, subscription or AI service.
 
+### Power.log retention
+
+By default, Rollbert checks past sessions when it connects to a new Power.log and once per hour while connected. After history has been imported and saved, it removes only archived Power.log files last modified **more than 72 hours ago**. It skips the active session, locked files, and files whose size has changed since import. Session directories, other logs, saved matches and combat recordings are kept.
+
+Turn off **Настройки → Удалять старые Power.log через 3 суток** (**Settings → Delete old Power.log files after 3 days**) before launching Hearthstone if you need the raw files for another tracker or replay analysis. Cleanup does not change the active log size limit.
+
 ### Uninstall Rollbert
 
 Quit with **Ctrl+Shift+Q**. In Windows, open **Settings → Apps → Installed apps → Rollbert → Uninstall**. You can also run `rollbert-uninstall.exe` in the installation folder. This option is available after installing a wizard build that includes the uninstaller.
