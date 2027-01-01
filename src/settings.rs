@@ -42,6 +42,7 @@ pub(crate) struct Settings {
     pub(crate) hero_labels: bool,
     pub(crate) discover_labels: bool,
     pub(crate) discover_layout: RowLayout,
+    pub(crate) auto_translate_guides: bool,
     // Settings saved before the language option existed belong to the Russian-only UI.
     // Only a first run without a settings file follows Windows.
     #[serde(default)]
@@ -87,6 +88,7 @@ impl Default for Settings {
             hero_labels: true,
             discover_labels: true,
             discover_layout: RowLayout::discover_default(),
+            auto_translate_guides: true,
             language: crate::i18n::Language::system(),
             hover_details: true,
             opacity: 90,

@@ -1,8 +1,11 @@
-param([ValidateRange(1,100)][int]$Count=100, [switch]$Holdout)
+param([ValidateRange(1,100)][int]$Count=100, [switch]$Holdout, [string]$ArchiveBase = $env:BG_REPLAY_ARCHIVE)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $dir = 'target/replays-258741'
-$base = 'https://api.kolodahearthstone.com/v1/battlegrounds/matches'
+if (!$ArchiveBase -or $ArchiveBase -notmatch '^https://') {
+    throw 'Pass the HTTPS matches endpoint with -ArchiveBase or set BG_REPLAY_ARCHIVE. For local files use analyze_bg_replays.ps1 -Folder.'
+}
+$base = $ArchiveBase.TrimEnd('/')
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 if (!(Test-Path -LiteralPath "$dir/candidates.json")) {
     $page = Invoke-RestMethod -Uri "${base}?complete=true&build=258741&limit=200" -TimeoutSec 30

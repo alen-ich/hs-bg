@@ -20,10 +20,10 @@ pub(crate) const WARN: Color32 = Color32::from_rgb(255, 145, 150);
 
 pub(crate) fn tier_color(tier: Option<&str>) -> Color32 {
     match tier {
-        Some("S") => Color32::from_rgb(255, 142, 152),
-        Some("A") => GOLD,
-        Some("B") => BLUE,
-        Some("C") => Color32::from_rgb(189, 169, 255),
+        Some("S" | "T0") => Color32::from_rgb(255, 142, 152),
+        Some("A" | "T1") => GOLD,
+        Some("B" | "T2") => BLUE,
+        Some("C" | "T3") => Color32::from_rgb(189, 169, 255),
         _ => MUTED,
     }
 }
@@ -58,7 +58,15 @@ pub(crate) fn tier_badge(ui: &egui::Ui, r: Rect, tier: Option<&str>) {
         pt(0.5, 0.45),
         egui::Align2::CENTER_CENTER,
         tier.unwrap_or("–"),
-        semibold((r.height() * 0.59).max(10.)),
+        semibold(
+            (r.height()
+                * if tier.is_some_and(|t| t.len() > 1) {
+                    0.43
+                } else {
+                    0.59
+                })
+            .max(10.),
+        ),
         accent,
     );
 }

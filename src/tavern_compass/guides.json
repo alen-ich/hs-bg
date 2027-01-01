@@ -1,0 +1,1099 @@
+[
+  {
+    "id": "73af6750f0ee",
+    "author": "Anonymous",
+    "license": "CC0 1.0",
+    "title": "Dragonstorm Lords",
+    "ru": "Драконы · Чешуйчатый властитель",
+    "tip": "К концу игры соберите Кудесника Скверны, Чешуйчатого властителя и Сумеречную путешественницу. Два Искусных инженера и Чародейка драккари помогут повторять эффекты конца хода.",
+    "en": "Pair the three Dragons with two Efficient Engineers and Drakkari Enchanter to repeat end-of-turn effects.",
+    "races": [
+      "DRAGON"
+    ],
+    "core": [
+      "BG37_011",
+      "BG37_012",
+      "BG32_821",
+      "BG31_301",
+      "BG26_ICC_901"
+    ],
+    "support": [
+      "BG26_963",
+      "BG31_300",
+      "BG33_924",
+      "BG36_245",
+      "BG24_003",
+      "BG34_633"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_585",
+      "BG37_Giant_307",
+      "BG34_PreMadeChamp_022",
+      "BG37_Giant_400",
+      "BG37_Giant_401"
+    ],
+    "rating": "A",
+    "lineup": [
+      "BG32_821",
+      "BG37_011",
+      "BG37_012",
+      "BG31_301",
+      "BG31_301",
+      "BG26_ICC_901"
+    ]
+  },
+  {
+    "id": "89beadcf6f2b",
+    "author": "Anonymous",
+    "license": "CC0 1.0",
+    "title": "Lightfang Menagerie",
+    "ru": "Солянка · состав с музыкантом",
+    "tip": "Оставьте по одному существу разных типов. Итоговый состав включает Коллекционера мечей, двух Искусных инженеров, Эклектичного музыканта, Защитный механизм и Чародейку драккари.",
+    "en": "Play two Engineers with the Musician and Drakkari. Fill out the board with the Sword Collector and Defense Mechanism.",
+    "races": [],
+    "core": [
+      "BG26_817",
+      "BG31_301",
+      "BG37_318",
+      "BG37_182",
+      "BG26_ICC_901"
+    ],
+    "support": [],
+    "early": [],
+    "warp": [],
+    "rating": "B",
+    "lineup": [
+      "BG26_817",
+      "BG31_301",
+      "BG31_301",
+      "BG37_318",
+      "BG37_182",
+      "BG26_ICC_901"
+    ]
+  },
+  {
+    "id": "6c6ff22cc902",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Hand Murlocs",
+    "ru": "Мурлоки · разгон руки",
+    "tip": "Поставьте Юного Мрачноглаза между существами с боевым кличем. Мурлок-хакер даёт ещё +3/+2 за каждый дополнительный вид эффекта на столе. Ученик мурлока-шпиона добавляет по одному за ход. Бранн и Чародейка драккари повторяют срабатывания.",
+    "en": "Place Young Murk-Eye between Battlecry minions. Add keywords each turn and repeat the Battlecries with Brann and Drakkari.",
+    "races": [
+      "MURLOC"
+    ],
+    "core": [
+      "BG22_403",
+      "BG31_148",
+      "BG26_ICC_901",
+      "BG32_332",
+      "BG_LOE_077"
+    ],
+    "support": [
+      "BG33_893",
+      "BG27_000",
+      "BG32_860",
+      "BG29_300",
+      "BG37_864",
+      "BG36_704",
+      "BGS_020"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_017",
+      "BG34_Giant_071",
+      "BG37_Giant_805",
+      "BG34_Giant_801",
+      "BG34_Giant_319",
+      "BG34_Giant_321"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG22_403",
+      "BG31_148",
+      "BG_LOE_077",
+      "BG26_ICC_901",
+      "BG32_332",
+      "BG33_893"
+    ]
+  },
+  {
+    "id": "33719983b154",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Shield Mechs",
+    "ru": "Механизмы · божественные щиты",
+    "tip": "За каждую потерю щита Светогенератор навсегда добавляет заклинаниям таверны 2 атаки. Давайте механизмам щиты и перерождение с помощью магнетизма. После пяти потерь щита Ботомет даёт два механизма с магнетизмом.",
+    "en": "Stack Divine Shield and Reborn with Magnetic. Every shield lost improves Tavern spells, and every fifth loss gives two Magnetic Mechs.",
+    "races": [
+      "MECHANICAL"
+    ],
+    "core": [
+      "BG33_809",
+      "BG37_178",
+      "BGS_071",
+      "BG37_180",
+      "BG_DEEP_015"
+    ],
+    "support": [
+      "BGS_012",
+      "BG26_148",
+      "BG_BOT_911",
+      "BG35_883",
+      "BG37_182"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_656"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG33_809",
+      "BG37_178",
+      "BGS_071",
+      "BG37_180",
+      "BGS_012",
+      "BG26_148"
+    ]
+  },
+  {
+    "id": "02f4a2815809",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "End of Turn Quilboar",
+    "ru": "Свинобразы · конец хода",
+    "tip": "Дайте двум Шаманам Песни Земли дополнительные эффекты Хранителем храма. За каждый эффект шаман разыгрывает ещё один самоцвет. Добавьте Искусного инженера, Чародейку драккари, Кровавого очистителя и Кровавого защитника.",
+    "en": "Give two Earthsong Shamans extra keywords for more Gems. Repeat end-of-turn effects and improve Gem quality.",
+    "races": [
+      "QUILBOAR"
+    ],
+    "core": [
+      "BG35_431",
+      "BG31_301",
+      "BG33_885"
+    ],
+    "support": [
+      "BG26_ICC_901",
+      "BG23_017",
+      "BG27_000",
+      "BG26_159",
+      "BG33_888",
+      "BG35_433",
+      "BG37_312"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_069",
+      "BG34_Giant_306",
+      "BG37_Giant_816",
+      "BG37_Giant_811",
+      "BG34_Giant_104",
+      "BG34_Giant_102"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG35_431",
+      "BG35_431",
+      "BG31_301",
+      "BG33_885",
+      "BG26_ICC_901",
+      "BG23_017"
+    ]
+  },
+  {
+    "id": "0b8e9fab11f1",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Discard Ooze",
+    "ru": "Аберрации · сброс карт",
+    "tip": "Каждый сброс даёт остальным существам +4/+4 благодаря Гур’ше. Неуклюжее исчадие Тьмы ещё и возвращает монеты. Дополните стол Зловещим слизнюком, Безликим некромантом, Титом и Заразителем из Подгнилья.",
+    "en": "Discard for team buffs and gold. Pair the Ooze with the Necromancer, Titus and the Infester.",
+    "races": [
+      "ABERRATION"
+    ],
+    "core": [
+      "BG37_514",
+      "BG25_354",
+      "BG37_512",
+      "BG36_097",
+      "BG37_052"
+    ],
+    "support": [
+      "BG27_000",
+      "BG37_051",
+      "BG37_049",
+      "BG36_311",
+      "BG37_521",
+      "BG36_308",
+      "BG36_312"
+    ],
+    "early": [],
+    "warp": [
+      "BG37_Giant_520",
+      "BG37_Giant_522",
+      "BG37_Giant_526",
+      "BG37_Giant_529"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG37_514",
+      "BG36_097",
+      "BG37_052",
+      "BG37_512",
+      "BG25_354",
+      "BG37_051"
+    ]
+  },
+  {
+    "id": "6fcb7b6356d6",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Undead Bounties",
+    "ru": "Нежить и пираты · награды",
+    "tip": "Роджерс и Бедствующий плут дают награды, а Гордый корсар удваивает их. С Ткачихой каждое заклинание таверны навсегда добавляет нежити 3 атаки. Соберите двух Безруких Отрекшихся и примагнитьте Руку-протез к нежити для перерождения.",
+    "en": "Generate Bounties with Rogers and the pirate, then double them. Scale Undead Attack with spells and magnetize the hand for Reborn.",
+    "races": [
+      "UNDEAD",
+      "PIRATE"
+    ],
+    "core": [
+      "BG34_692",
+      "BG25_010",
+      "BG33_823",
+      "BG33_825",
+      "BG_DEEP_015",
+      "BG33_821"
+    ],
+    "support": [],
+    "early": [],
+    "warp": [
+      "BG34_Giant_081",
+      "BG34_Giant_204",
+      "BG34_Giant_590",
+      "BG34_PreMadeChamp_083",
+      "BG34_Giant_034",
+      "BG37_Giant_822"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG34_692",
+      "BG25_010",
+      "BG25_010",
+      "BG33_823",
+      "BG33_825",
+      "BG33_821"
+    ]
+  },
+  {
+    "id": "ced794119582",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Goldrinn Beasts",
+    "ru": "Звери · Голдринн",
+    "tip": "Поставьте Голдринна левее остальных существ с предсмертным хрипом. Страшный ара при атаке запустит его хрип, а Тит повторит усиление зверей на +6/+6. Добавьте двух Владык стоков и Бананового буяна.",
+    "en": "Make Goldrinn the leftmost Deathrattle so Macaw triggers it. Double the buff with Titus and add two rat summoners and Banana Slamma.",
+    "races": [
+      "BEAST"
+    ],
+    "core": [
+      "BGS_018",
+      "BG35_604",
+      "BG25_354"
+    ],
+    "support": [
+      "BGS_078",
+      "BG27_084",
+      "BG26_802"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_202",
+      "BG37_Giant_302",
+      "BG34_Giant_370",
+      "BG34_Giant_595",
+      "BG34_Giant_362"
+    ],
+    "rating": null,
+    "lineup": [
+      "BGS_018",
+      "BG35_604",
+      "BG35_604",
+      "BG25_354",
+      "BGS_078",
+      "BG26_802"
+    ]
+  },
+  {
+    "id": "d2b1f023fc43",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Pain Demons",
+    "ru": "Демоны · урон герою",
+    "tip": "К 10-му ходу ищите Тихондрия на 6-м уровне. Сначала обеспечьте возврат здоровья Дирижёром душ, Пепельным осквернителем или хрономальным Архимондом. Инквизитор снов и Малчезар тратят здоровье на заклинания и обновления. Играйте по два Тихондрия и Инквизитора с Чародейкой драккари.",
+    "en": "Find a health refund before paying for spells and rolls with health. Aim for two Tichondrius and two Inquisitors with Drakkari around turn 10.",
+    "races": [
+      "DEMON"
+    ],
+    "core": [
+      "BG26_523",
+      "BG32_892",
+      "BG26_524",
+      "BG26_ICC_901",
+      "BG26_174"
+    ],
+    "support": [
+      "BG32_873",
+      "BG37_006",
+      "BG37_007",
+      "BG36_731"
+    ],
+    "early": [
+      "BGS_004",
+      "BG37_008"
+    ],
+    "warp": [
+      "BG34_Giant_584",
+      "BG34_Giant_596"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG26_523",
+      "BG26_523",
+      "BG32_892",
+      "BG32_892",
+      "BG26_524",
+      "BG26_174",
+      "BG26_ICC_901"
+    ]
+  },
+  {
+    "id": "28a71338ac2f",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Keyword Quilboar",
+    "ru": "Свинобразы · Хранитель храма",
+    "tip": "На 5-м уровне ищите Хранителя храма и Геожрицу Бездны, на 6-м — Кровавого защитника. Берите по две копии. Каждый ход бесплатно давайте два эффекта, чтобы Геожрицы разыгрывали самоцветы на остальных. Боевой клич и хрип Защитника усиливают самоцветы на +1/+1. Пик силы около 10-го хода.",
+    "en": "Collect pairs of Guardians and Priests on tier 5 and Champions on tier 6. Activate for free each turn and improve Gems with both Battlecry and Deathrattle. Aim for turn 10.",
+    "races": [
+      "QUILBOAR"
+    ],
+    "core": [
+      "BG37_312",
+      "BG37_034",
+      "BG23_017"
+    ],
+    "support": [
+      "BG22_402",
+      "BG37_035",
+      "BG37_038",
+      "BG35_431"
+    ],
+    "early": [
+      "BG37_037",
+      "BG20_104",
+      "BG37_041"
+    ],
+    "warp": [
+      "BG37_Giant_816",
+      "BG34_Giant_069",
+      "BG34_Giant_306",
+      "BG37_Giant_812",
+      "BG37_Giant_811",
+      "BG34_Giant_608"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG37_312",
+      "BG37_312",
+      "BG37_034",
+      "BG37_034",
+      "BG23_017",
+      "BG23_017",
+      "BG22_402"
+    ]
+  },
+  {
+    "id": "0c4d5b5db353",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Pirate Bounties",
+    "ru": "Пираты · награды",
+    "tip": "На 5-м уровне берите Гордого корсара, на 6-м — адмирала Роджерс и Морщинистого капитана. К 11-му ходу ищите по две копии каждого. Роджерс даёт награду за каждые 10 потраченных монет, Корсар её удваивает, а Капитан усиливает пиратов за каждое применение.",
+    "en": "Prioritize two copies of each core Pirate by turn 11. Spend gold for Bounties, double them and scale the board with the Captain.",
+    "races": [
+      "PIRATE"
+    ],
+    "core": [
+      "BG33_823",
+      "BG33_826",
+      "BG33_825"
+    ],
+    "support": [
+      "BG33_821",
+      "BG26_817",
+      "BG_LOE_077"
+    ],
+    "early": [
+      "BG37_238",
+      "BG37_031",
+      "BG37_400"
+    ],
+    "warp": [
+      "BG34_Giant_208",
+      "BG37_516",
+      "BG34_Giant_074t",
+      "BG34_Giant_680",
+      "BG37_Giant_232",
+      "BG34_Giant_327",
+      "BG34_PreMadeChamp_065"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG33_823",
+      "BG33_823",
+      "BG33_826",
+      "BG33_826",
+      "BG33_825",
+      "BG33_825",
+      "BG33_821"
+    ]
+  },
+  {
+    "id": "3f7c96422999",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Undead Growth",
+    "ru": "Нежить и мурлоки · Бурный рост",
+    "tip": "Оставьте «Бурный рост» крайним слева среди заклинаний в руке. На 5-м уровне берите двух Кровожабров-ученых, на 6-м — Ткачиху и Балинду. К 10-му ходу заклинания из копий «Роста» разгонят атаку нежити. До второй Ткачихи используйте драккари. С 12-го хода заменяйте потерянных Кровожабров нежитью с перерождением, сохраняя Ткачих и Безрукую. Примагнитьте Руку-протез к нежити. Хрономальный преломитель повторит заклинание, направленное на Кровожабра, на его соседа слева. Балинда эту копию не удваивает.",
+    "en": "Keep Growth as the leftmost spell for two Scholars. Add the Weaver and Balinda around turn 10. After turn 12 replace lost Scholars with Undead to use the Attack already earned.",
+    "races": [
+      "UNDEAD",
+      "MURLOC"
+    ],
+    "core": [
+      "BG34_692",
+      "BG37_023",
+      "BG25_010",
+      "BG35_883",
+      "BG_DEEP_015"
+    ],
+    "support": [
+      "BG37_901",
+      "BG26_ICC_901",
+      "BG31_835",
+      "BG28_300",
+      "BG25_001",
+      "BG28_309"
+    ],
+    "early": [],
+    "warp": [
+      "BG37_Giant_896"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG35_883",
+      "BG34_692",
+      "BG34_692",
+      "BG25_010",
+      "BG37_023",
+      "BG37_023"
+    ]
+  },
+  {
+    "id": "1f8d4f204c8b",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Teapot Murlocs",
+    "ru": "Мурлоки · чайный сервиз",
+    "tip": "Сделайте «Власть над стихиями» крайним левым заклинанием в руке. Два Кровожабра-ученых дадут четыре воззвания на следующий ход. Разыгрывайте их на Слияние-привратника ради сервизов. Два Волномута-шамана усилят мурлоков в руке и на столе, Балинда удвоит эффект. Цель — 6-й уровень к 10-му ходу. Давайте воззвания Слиянию по одному. За каждое Волномуты дают мурлокам по +3/+4.",
+    "en": "Keep the Elemental spell leftmost for two Scholars. Target the Amalgam with Invocations for Teapots, two Shaman buffs and Balinda repeats by turn 10.",
+    "races": [
+      "MURLOC"
+    ],
+    "core": [
+      "BG36_640",
+      "BG35_883",
+      "BG36_704",
+      "BG37_023"
+    ],
+    "support": [
+      "BG37_894",
+      "BG37_022",
+      "BG33_893"
+    ],
+    "early": [
+      "BG31_149"
+    ],
+    "warp": [
+      "BG37_Giant_805",
+      "BG37_Giant_806"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG36_640",
+      "BG35_883",
+      "BG36_704",
+      "BG36_704",
+      "BG37_023",
+      "BG37_023",
+      "BG37_022"
+    ]
+  },
+  {
+    "id": "70f9b4fb1611",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Dual Keywords",
+    "ru": "Свинобразы и элементали · эффекты",
+    "tip": "Берите Хранителя храма на 5-м уровне и Пустынную дуэлянтку на 6-м. К 10-му ходу соберите двух Дуэлянток, двух Геожриц и двух Щетинистых извергов. Бесплатно добавляйте эффекты Хранителем и тратьте всё золото. Каждые 5 монет дают Извергу ещё один эффект. Вместо Дуэлянтки подойдёт Кровавый защитник.",
+    "en": "Use the free activation every turn and spend all your gold for extra keywords. Aim for pairs of Duelists, Priests and Brutes by turn 10.",
+    "races": [
+      "QUILBOAR",
+      "ELEMENTAL"
+    ],
+    "core": [
+      "BG37_312",
+      "BG37_888",
+      "BG37_038"
+    ],
+    "support": [
+      "BG37_034",
+      "BG23_017",
+      "BG22_402"
+    ],
+    "early": [],
+    "warp": [],
+    "rating": null,
+    "lineup": [
+      "BG37_038",
+      "BG37_038",
+      "BG37_888",
+      "BG37_888",
+      "BG37_312",
+      "BG37_034",
+      "BG37_034"
+    ]
+  },
+  {
+    "id": "5fb7422727aa",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Keyword Elementals",
+    "ru": "Элементали · Пустынная дуэлянтка",
+    "tip": "На 5-м уровне ищите Хранителя храма и Смотрителя волн. На 6-м к 10-му ходу добавьте двух Дуэлянток. Хранитель даёт два эффекта за ход, Дуэлянтки усиливают весь стол за каждый, Смотритель учитывает число разных эффектов. Если не хватает Наездницы на цунами, берите вторую копию Смотрителя.",
+    "en": "Keep the Guardian and add two Duelists by turn 10. Give extra keywords every turn for board buffs and repeat end-of-turn scaling with Drakkari.",
+    "races": [
+      "ELEMENTAL"
+    ],
+    "core": [
+      "BG37_312",
+      "BG37_888",
+      "BG37_883",
+      "BG37_015"
+    ],
+    "support": [
+      "BG26_ICC_901",
+      "BG37_013",
+      "BG22_402"
+    ],
+    "early": [
+      "BG37_886",
+      "BG37_887"
+    ],
+    "warp": [
+      "BG34_Giant_067",
+      "BG34_Giant_586",
+      "BG37_Giant_836",
+      "BG37_Giant_830",
+      "BG34_Giant_676"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG37_888",
+      "BG37_888",
+      "BG37_015",
+      "BG37_312",
+      "BG37_312",
+      "BG37_883",
+      "BG26_ICC_901"
+    ]
+  },
+  {
+    "id": "3e7c0765fdcd",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Skeleton Overflow",
+    "ru": "Нежить · переполнение стола",
+    "tip": "На 4-м уровне берите Жуткого смотрителя, на 5-м — Тита, на 6-м — двух Надоед из катакомб. К 11-му ходу заполните стол. За 1 монету давайте призыв скелета тому, кто погибнет первым. Примагнитьте к нему Руку-протез. Балинда и Тит умножат хрипы, а каждый лишний скелет даст столу +3/+2 за каждого Надоеду.",
+    "en": "Fill the board by turn 11. Stack Skeleton Deathrattles and Reborn on the first minion to die. Double with Balinda and Titus for permanent overflow buffs.",
+    "races": [
+      "UNDEAD"
+    ],
+    "core": [
+      "BG_DEEP_015",
+      "BG30_129",
+      "BG37_871",
+      "BG25_354"
+    ],
+    "support": [
+      "BG35_883",
+      "BG34_692",
+      "BG37_041",
+      "BG30_124"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_204",
+      "BG34_Giant_330",
+      "BG34_Giant_590",
+      "BG37_Giant_820",
+      "BG34_Giant_331"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG_DEEP_015",
+      "BG30_129",
+      "BG30_129",
+      "BG37_871",
+      "BG37_871",
+      "BG25_354",
+      "BG35_883"
+    ]
+  },
+  {
+    "id": "33f16fbd6d6f",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Illusionist Demons",
+    "ru": "Демоны · усиление и поглощение",
+    "tip": "На 4-м уровне берите Беса-иллюзиониста и Теневую танцовщицу. Усиливайте лавку «Посохом изобилия», затем направляйте «Методичное сумасшествие» на Коварного соблазнителя. Он усилит лавку ещё раз и поглотит двух существ вместе с их эффектами. К 10-му ходу добавьте Балинду и двух Титов.",
+    "en": "Collect both Deathrattles on tier 4. Buff the Tavern before consuming two minions and their keywords. Add Balinda and two copies of Titus by turn 10.",
+    "races": [
+      "DEMON"
+    ],
+    "core": [
+      "BG36_731",
+      "BG35_883",
+      "BG36_762"
+    ],
+    "support": [
+      "BG32_891",
+      "BG25_354",
+      "BG35_152",
+      "BG26_524"
+    ],
+    "early": [],
+    "warp": [],
+    "rating": null,
+    "lineup": [
+      "BG36_731",
+      "BG36_731",
+      "BG32_891",
+      "BG36_762",
+      "BG35_883",
+      "BG25_354",
+      "BG25_354"
+    ]
+  },
+  {
+    "id": "e8ab608d7e5e",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Poet Dragons",
+    "ru": "Драконы · Поэт и Пробудитель",
+    "tip": "Берите Упорного поэта на 4-м уровне, Огневого пробудителя на 6-м к 10-му ходу. Ставьте драконов по обе стороны от Поэта для сохранения боевых усилений. Каждое дешёвое заклинание улучшает эффект Пробудителя на +2/+2. Временно замените недостающих драконов Кудесником Скверны или Профи-поджигателем.",
+    "en": "Place Dragons next to Persistent Poet to keep combat buffs. Buy cheap spells to improve the Evoker and aim for pairs by turn 10.",
+    "races": [
+      "DRAGON"
+    ],
+    "core": [
+      "BG32_822",
+      "BG29_813",
+      "BG37_011"
+    ],
+    "support": [
+      "BG36_245",
+      "BG32_821",
+      "BG28_595",
+      "BG37_012"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_PreMadeChamp_200",
+      "BG37_Giant_826"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG32_822",
+      "BG29_813",
+      "BG36_245",
+      "BG29_813",
+      "BG32_822",
+      "BG37_011",
+      "BG36_245"
+    ]
+  },
+  {
+    "id": "4d89b02ebb19",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Cyclone Elementals",
+    "ru": "Элементали · Трескучий циклон",
+    "tip": "На 5-м уровне берите Смотрителя волн и драккари, на 6-м — Земляного боронильщика. Разыгрывайте и продавайте элементалей для его хрипа. Ставьте его слева перед Циклоном. Щит и неистовство ветра дают Смотрителю два разных эффекта. Реализуйте преимущество к 10-му ходу.",
+    "en": "Cycle Elementals to scale the Deathrattle. Put it before Cyclone, whose two keywords boost the end-of-turn buffs. Push for damage by turn 10.",
+    "races": [
+      "ELEMENTAL"
+    ],
+    "core": [
+      "BG37_014",
+      "BG37_883",
+      "BG26_ICC_901"
+    ],
+    "support": [
+      "BG37_015",
+      "BGS_119",
+      "BG37_013",
+      "BG37_886"
+    ],
+    "early": [],
+    "warp": [],
+    "rating": null,
+    "lineup": [
+      "BG37_015",
+      "BGS_119",
+      "BG37_014",
+      "BG37_883",
+      "BG37_883",
+      "BG26_ICC_901",
+      "BG37_013"
+    ]
+  },
+  {
+    "id": "61a7cc3e1c7f",
+    "author": "Claude",
+    "license": "CC0 1.0",
+    "title": "Musician Menagerie",
+    "ru": "Солянка · повтор конца хода",
+    "tip": "Останьтесь на 5-м уровне и к 10-му ходу соберите Эклектичного музыканта, Чародейку драккари и двух Искусных инженеров. Оставляйте по монете на активацию каждого инженера. Заполняйте стол разными типами существ. Вторую драккари берите только для триплета.",
+    "en": "Stay on tier 5 for the Musician, Drakkari and two Engineers. Reserve a gold for each activation and play as many different types as possible.",
+    "races": [],
+    "core": [
+      "BG26_ICC_901",
+      "BG31_301",
+      "BG37_318"
+    ],
+    "support": [
+      "BG26_817",
+      "BG37_182",
+      "BG37_051"
+    ],
+    "early": [],
+    "warp": [],
+    "rating": null,
+    "lineup": [
+      "BG26_817",
+      "BG31_301",
+      "BG31_301",
+      "BG37_318",
+      "BG37_182",
+      "BG26_ICC_901"
+    ]
+  },
+  {
+    "id": "bc3bc343ce7e",
+    "author": "Anonymous",
+    "license": "CC0 1.0",
+    "title": "Spell Beasts",
+    "ru": "Звери · заклинания",
+    "tip": "Итоговый стол строится вокруг Огромного лютого волка и двух Владык стоков. Дополните их Банановым буяном, Квакающим волшебником и Титом Ривендером. Автор оценил сборку на A в обзоре и на B в подробном гайде.",
+    "en": "Combine the Dire Wolf with two rat summoners, Banana Slamma, the spellcaster and Titus.",
+    "races": [
+      "BEAST"
+    ],
+    "core": [
+      "BG37_327",
+      "BG37_323",
+      "BG35_604",
+      "BG26_802",
+      "BG25_354"
+    ],
+    "support": [
+      "BG27_084",
+      "BG37_322",
+      "BG37_326",
+      "BG36_204",
+      "BG37_321",
+      "BG37_330"
+    ],
+    "early": [],
+    "warp": [
+      "BG37_Giant_302",
+      "BG37_Giant_300",
+      "BG37_Giant_303",
+      "BG34_PreMadeChamp_002",
+      "BG37_Giant_823"
+    ],
+    "rating": "A",
+    "lineup": [
+      "BG37_327",
+      "BG35_604",
+      "BG35_604",
+      "BG26_802",
+      "BG37_323",
+      "BG25_354"
+    ]
+  },
+  {
+    "id": "3bc1058db692",
+    "author": "bf",
+    "license": "CC0 1.0",
+    "title": "Undead Sanctifier",
+    "ru": "Нежить · заклинания на святителя",
+    "tip": "В начале развивайте атаку и экономику с помощью Скованной тени, Вурдалака Ледяных Оков, Чумного вурдалака и Некрорахнида-ползуна. К 10-му ходу выходите на 6-й уровень. С Ткачихой на столе направляйте заклинания на Неудержимого святителя. Его ответное заклинание тоже усиливает нежить. Балинда повторит направленные эффекты, а при наличии свинобразов пригодятся самоцветы.",
+    "en": "Build economy with early Undead. Aim for tier 6 by turn 10, then target the Sanctifier to trigger the Weaver again. Add Balinda and use Blood Gems when available.",
+    "races": [
+      "UNDEAD"
+    ],
+    "core": [
+      "BG35_883",
+      "BG34_692",
+      "BG37_173"
+    ],
+    "support": [
+      "BG25_010",
+      "BG28_309",
+      "BG37_876",
+      "BG34_694",
+      "BG34_690",
+      "BG37_042",
+      "BG28_303"
+    ],
+    "early": [],
+    "warp": [
+      "BG37_HeroPowerSpell_004",
+      "BG34_HeroPowerSpell_017",
+      "BG34_Treasure_900",
+      "BG34_Giant_204",
+      "BG37_Giant_895",
+      "BG34_HeroPowerSpell_006",
+      "BG37_Giant_892",
+      "BG37_Giant_885",
+      "BG34_Treasure_933",
+      "BG34_Treasure_940",
+      "BG34_Treasure_955",
+      "BG34_Giant_035"
+    ],
+    "rating": null,
+    "lineup": []
+  },
+  {
+    "id": "44641cc9fdb9",
+    "author": "bf",
+    "license": "CC0 1.0",
+    "title": "Azerite Absorption",
+    "ru": "Элементали · Поглощение чар",
+    "tip": "Переходите в эту сборку при раннем Живом азерите. К 7-му ходу выходите на 5-й уровень. Усиливайте элементалей в лавке заклинаниями и переносите характеристики на стол «Поглощением чар». Оставьте копию в руке для Кровожабра-ученого. Добавьте Балинду и драккари, а в конце — Буйного элементаля огня.",
+    "en": "Commit with an early Living Azerite. Reach tier 5 by turn 7, grow Tavern Elementals with spells and keep Absorption for the Scholar. Finish with Wildfire Elemental.",
+    "races": [
+      "ELEMENTAL"
+    ],
+    "core": [
+      "BG28_707",
+      "BG35_911",
+      "BG37_023"
+    ],
+    "support": [
+      "BG26_ICC_901",
+      "BG35_881",
+      "BG37_013",
+      "BG35_883",
+      "BG_LOE_077",
+      "BGS_123",
+      "BG22_403"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_067",
+      "BG34_Treasure_900",
+      "BG34_HeroPowerSpell_015",
+      "BG37_HeroPowerSpell_004",
+      "BG37_HeroPowerSpell_005",
+      "BG37_Giant_886",
+      "BG34_Treasure_940",
+      "BG37_Giant_830",
+      "BG37_Giant_831"
+    ],
+    "rating": null,
+    "lineup": []
+  },
+  {
+    "id": "b46d132fd1c2",
+    "author": "bf",
+    "license": "CC BY 4.0",
+    "title": "Azerite Scholar",
+    "ru": "Элементали и мурлоки · Живой азерит",
+    "tip": "К 7-му ходу ищите 5-й уровень и Кровожабра-ученого. Оставьте «Поглощение чар» крайним слева среди заклинаний в руке. Копия переносит характеристики из лавки на стол и снова запускает Живой азерит. Балинда и драккари повторяют эффекты. Позднее поставьте Буйного элементаля огня.",
+    "en": "Reach tier 5 by turn 7. Keep Absorption leftmost for the Scholar to copy. Repeat with Drakkari and Balinda, then add Wildfire Elemental.",
+    "races": [
+      "ELEMENTAL",
+      "MURLOC"
+    ],
+    "core": [
+      "BG28_707",
+      "BG35_911",
+      "BG37_023"
+    ],
+    "support": [
+      "BG26_ICC_901",
+      "BG35_881",
+      "BG37_013",
+      "BG35_883",
+      "BG_LOE_077",
+      "BGS_123",
+      "BG22_403"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_067",
+      "BG34_Treasure_900",
+      "BG34_HeroPowerSpell_015",
+      "BG37_HeroPowerSpell_004",
+      "BG37_HeroPowerSpell_005",
+      "BG37_Giant_886",
+      "BG34_Treasure_940",
+      "BG37_Giant_830",
+      "BG37_Giant_831"
+    ],
+    "rating": null,
+    "lineup": []
+  },
+  {
+    "id": "1449f3fc1f0a",
+    "author": "bf",
+    "license": "CC BY 4.0",
+    "title": "Demon Growth",
+    "ru": "Демоны и мурлоки · Бурный рост",
+    "tip": "Сначала найдите Дирижёра душ или Пепельного осквернителя. Оставьте «Бурный рост» крайним слева среди заклинаний в руке. Кровожабр-ученый скопирует его в конце хода. Поставьте Тихондрия левее Кровожабра, чтобы усиление сработало раньше. Добавьте драккари, Инквизитора снов и Балинду.",
+    "en": "Secure a health refund first. Keep Growth leftmost for the Scholar and put Tichondrius to its left. Add Drakkari, the Inquisitor and Balinda.",
+    "races": [
+      "DEMON",
+      "MURLOC"
+    ],
+    "core": [
+      "BG37_023",
+      "BG26_ICC_901",
+      "BG32_873",
+      "BG32_892",
+      "BG26_523",
+      "BG35_883"
+    ],
+    "support": [
+      "BG37_901",
+      "BG26_174",
+      "BG37_006",
+      "BG37_008"
+    ],
+    "early": [],
+    "warp": [
+      "BG34_Giant_300",
+      "BG37_Giant_896",
+      "BG37_Giant_895",
+      "BG37_Giant_897",
+      "BG34_Giant_596",
+      "BG37_Giant_826",
+      "BG37_Giant_885",
+      "BG34_Treasure_933",
+      "BG34_Treasure_940"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG26_523",
+      "BG37_023",
+      "BG26_ICC_901",
+      "BG32_873",
+      "BG32_892",
+      "BG35_883"
+    ]
+  },
+  {
+    "id": "4b788e12b2df",
+    "author": "bf",
+    "license": "CC0 1.0",
+    "title": "Pirates of Doubt",
+    "ru": "Аберрации и пираты · Тень Сомнения",
+    "tip": "Тратьте золото с двумя копиями Роджерс на столе. Полученные награды запускают Тень Сомнения, а Гордый корсар удваивает розыгрыши. Добавьте Заразителя из Подгнилья и оставьте место для покупки и продажи существ.",
+    "en": "Spend gold with two copies of Rogers. Bounties trigger the Shade and the Privateer doubles them. Add the Infester and leave a cycling slot.",
+    "races": [
+      "ABERRATION",
+      "PIRATE"
+    ],
+    "core": [
+      "BG36_109",
+      "BG33_823",
+      "BG33_825"
+    ],
+    "support": [
+      "BG33_821",
+      "BG33_826",
+      "BG33_822",
+      "BG37_051",
+      "BG36_111"
+    ],
+    "early": [],
+    "warp": [],
+    "rating": null,
+    "lineup": [
+      "BG36_109",
+      "BG33_823",
+      "BG33_823",
+      "BG33_825",
+      "BG37_051"
+    ]
+  },
+  {
+    "id": "07c85d6a5647",
+    "author": "Faceless",
+    "license": "CC0 1.0",
+    "title": "Faceless Quilboar",
+    "ru": "Свинобразы · самоцветы и эффекты",
+    "tip": "К 10-му ходу соберите по два Хранителя храма и Геожрицы Бездны с 5-го уровня, двух Кровавых защитников с 6-го и Королеву богомолов. Каждый ход используйте бесплатные активации Хранителей. Геожрицы разыграют самоцветы, а Защитники усилят их боевым кличем и предсмертным хрипом.",
+    "en": "Aim for pairs of Guardians, Priests and Champions with Mantid Queen around turn 10. Activate the Guardians each turn to trigger the Priests and improve Gems with the Champions.",
+    "races": [
+      "QUILBOAR"
+    ],
+    "core": [
+      "BG37_312",
+      "BG37_034",
+      "BG23_017"
+    ],
+    "support": [
+      "BG22_402",
+      "BG37_035",
+      "BG37_038",
+      "BG35_431"
+    ],
+    "early": [
+      "BG37_037",
+      "BG20_104"
+    ],
+    "warp": [
+      "BG37_Giant_816",
+      "BG34_Giant_069",
+      "BG34_Giant_306",
+      "BG37_Giant_812",
+      "BG37_Giant_811",
+      "BG34_Giant_608"
+    ],
+    "rating": null,
+    "lineup": [
+      "BG37_312",
+      "BG37_312",
+      "BG37_034",
+      "BG37_034",
+      "BG23_017",
+      "BG23_017",
+      "BG22_402"
+    ]
+  }
+]

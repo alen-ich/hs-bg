@@ -995,6 +995,7 @@ mod tests {
         let mut h = History::default();
         h.poll(&mut log, &[]);
         let row = Build {
+            guide: None,
             description: None,
             title: "Test build".into(),
             core: vec!["A".into(), "B".into()],

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -9,14 +9,12 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
 use ureq::Agent;
 
 use crate::stats_http::{LivePatch, agent};
 
-const HERO_STATS_URL: &str = "https://api.kolodahearthstone.com/v1/battlegrounds/heroes/stats?mmr=ALL&period=CURRENT_BATTLEGROUNDS_PATCH&limit=300";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const SNAPSHOT_FILE: &str = "manacost-solo-v2.json";
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Aliases {
@@ -32,6 +30,8 @@ pub(crate) struct Aliases {
     pub(crate) faces: HashMap<String, CardFace>,
     #[serde(default)]
     pub(crate) pool: Vec<PoolMinion>,
+    #[serde(default)]
+    pub(crate) powers: HashMap<String, HeroPowerInfo>,
     skins: HashMap<String, String>,
     pub(crate) names: HashMap<String, String>,
 }
@@ -39,13 +39,9 @@ pub(crate) struct Aliases {
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct HeroStats {
     pub(crate) hero_id: String,
-    pub(crate) dbf_id: Option<u32>,
+
     pub(crate) name_en: Option<String>,
     pub(crate) name_ru: Option<String>,
-    pub(crate) tier: Option<String>,
-    pub(crate) avg_placement: Option<f64>,
-    pub(crate) top4_rate: Option<f64>,
-    pub(crate) top1_rate: Option<f64>,
     pub(crate) hero_power: Option<HeroPowerInfo>,
     #[serde(default)]
     pub(crate) key_minions: Vec<KeyMinion>,
@@ -68,61 +64,6 @@ pub(crate) struct KeyMinion {
 pub(crate) struct BestComposition {
     #[serde(default)]
     pub(crate) tribes: Vec<String>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-struct Meta {
-    source_id: String,
-    mmr: String,
-    period: String,
-    count: usize,
-    fetched_at: String,
-    stale: bool,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Snapshot {
-    data: Vec<HeroStats>,
-    meta: Meta,
-}
-
-impl Snapshot {
-    pub(crate) fn stale(&self) -> bool {
-        self.meta.stale
-    }
-
-    fn valid(&self) -> bool {
-        !self.data.is_empty()
-            && self.meta.count == self.data.len()
-            && self.meta.source_id == "hsreplay_battlegrounds_hero_stats"
-            && self.meta.mmr == "ALL"
-            && self.meta.period == "CURRENT_BATTLEGROUNDS_PATCH"
-            && self
-                .data
-                .iter()
-                .map(|row| &row.hero_id)
-                .collect::<HashSet<_>>()
-                .len()
-                == self.data.len()
-            && self.fetched_at().is_some()
-    }
-
-    pub(crate) fn fetched_at(&self) -> Option<OffsetDateTime> {
-        OffsetDateTime::parse(&self.meta.fetched_at, &Rfc3339)
-            .ok()
-            .map(|time| time.to_offset(time::UtcOffset::UTC))
-    }
-
-    fn matches_patch(&self, patch: &LivePatch, now: OffsetDateTime) -> bool {
-        self.fetched_at()
-            .is_some_and(|date| patch.includes(date, now))
-    }
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-struct StoredSnapshot {
-    etag: Option<String>,
-    snapshot: Snapshot,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +109,7 @@ struct Card {
     dbf_id: Option<u32>,
     #[serde(default)]
     battlegrounds_hero: bool,
+    hero_power_dbf_id: Option<u32>,
     battlegrounds_skin_parent_id: Option<u32>,
 }
 
@@ -242,45 +184,32 @@ impl Card {
     }
 }
 
-enum Delivery {
-    Snapshot(StoredSnapshot),
-    Patch(LivePatch),
-    PatchUnavailable,
-    Finished { offline: bool },
-}
-
 #[derive(Default)]
 pub(crate) struct StatsFeed {
-    data: Option<StoredSnapshot>,
+    heroes: HashMap<String, HeroStats>,
     aliases: Option<(u32, Arc<Aliases>)>,
-    pending: Option<Receiver<Delivery>>,
+    pending: Option<Receiver<Result<LivePatch, Failure>>>,
     catalogue_pending: Option<Receiver<Aliases>>,
     catalogue_request: Option<(u32, Instant)>,
     requested: Option<(u32, Instant)>,
     patch: Option<LivePatch>,
     patch_check_failed: bool,
-    pub(crate) offline: bool,
 }
 
 impl StatsFeed {
     pub(crate) fn poll(&mut self, build: u32) {
-        while let Some(pending) = &self.pending {
-            match pending.try_recv() {
-                Ok(Delivery::Snapshot(snapshot)) => self.data = Some(snapshot),
-                Ok(Delivery::Patch(patch)) => {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(Ok(patch)) => {
                     self.patch = Some(patch);
                     self.patch_check_failed = false;
-                }
-                Ok(Delivery::PatchUnavailable) => self.patch_check_failed = true,
-                Ok(Delivery::Finished { offline }) => {
-                    self.offline = offline;
                     self.pending = None;
                 }
-                Err(TryRecvError::Disconnected) => {
-                    self.offline = true;
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    self.patch_check_failed = true;
                     self.pending = None;
                 }
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => {}
             }
         }
         let now = Instant::now();
@@ -292,19 +221,18 @@ impl StatsFeed {
         {
             return;
         }
-        let prior = self.data.clone();
-        let (sender, receiver) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         self.requested = Some((build, now));
-        match thread::Builder::new()
-            .name("hero-stats".into())
+        if thread::Builder::new()
+            .name("live-patch".into())
             .spawn(move || {
-                refresh(prior, cache_folder().as_deref(), &sender);
-            }) {
-            Ok(_) => self.pending = Some(receiver),
-            Err(error) => {
-                log_error!("Could not start hero stats refresh: {error}");
-                self.offline = true;
-            }
+                let _ = tx.send(LivePatch::fetch(&agent()));
+            })
+            .is_ok()
+        {
+            self.pending = Some(rx);
+        } else {
+            self.patch_check_failed = true;
         }
     }
 
@@ -314,7 +242,34 @@ impl StatsFeed {
         {
             while let Some(rx) = &self.catalogue_pending {
                 match rx.try_recv() {
-                    Ok(aliases) => self.aliases = Some((build, Arc::new(aliases))),
+                    Ok(mut aliases) => {
+                        if aliases.powers.is_empty()
+                            && aliases.catalogue_build.unwrap_or(build) == 258741
+                        {
+                            aliases.powers = serde_json::from_str(include_str!(
+                                "tavern_compass/powers-258741.json"
+                            ))
+                            .expect("bundled powers");
+                        }
+                        self.heroes = aliases
+                            .powers
+                            .iter()
+                            .map(|(id, power)| {
+                                (
+                                    id.clone(),
+                                    HeroStats {
+                                        hero_id: id.clone(),
+                                        hero_power: Some(power.clone()),
+                                        name_en: aliases.names.get(id).cloned(),
+                                        name_ru: aliases.ru_names.get(id).cloned(),
+                                        key_minions: vec![],
+                                        best_composition: None,
+                                    },
+                                )
+                            })
+                            .collect();
+                        self.aliases = Some((build, Arc::new(aliases)));
+                    }
                     Err(TryRecvError::Empty) => return,
                     Err(TryRecvError::Disconnected) => self.catalogue_pending = None,
                 }
@@ -352,29 +307,16 @@ impl StatsFeed {
         self.pending.is_some()
     }
 
-    pub(crate) fn snapshot(&self) -> Option<&Snapshot> {
-        self.data
-            .as_ref()
-            .map(|entry| &entry.snapshot)
-            .filter(|snapshot| {
-                self.patch
-                    .as_ref()
-                    .is_none_or(|patch| snapshot.matches_patch(patch, OffsetDateTime::now_utc()))
-            })
-    }
-
     pub(crate) fn patch_unverified(&self) -> bool {
         self.patch.is_none() || self.patch_check_failed
     }
 
     pub(crate) fn hero(&self, build: Option<u32>, card_id: &str) -> Option<&HeroStats> {
-        let base = self
-            .aliases
-            .as_ref()
-            .filter(|(catalogue_build, _)| Some(*catalogue_build) == build)
-            .and_then(|(_, aliases)| aliases.skins.get(card_id))
-            .map_or(card_id, String::as_str);
-        self.snapshot()?.data.iter().find(|row| row.hero_id == base)
+        let (version, aliases) = self.aliases.as_ref()?;
+        if Some(*version) != build {
+            return None;
+        }
+        self.heroes.get(aliases.base_hero(card_id))
     }
 
     pub(crate) fn card_name(&self, build: Option<u32>, id: &str) -> Option<&str> {
@@ -383,7 +325,9 @@ impl StatsFeed {
     }
 
     pub(crate) fn verified_hero(&self, build: Option<u32>, card_id: &str) -> Option<&HeroStats> {
-        self.patch.as_ref()?;
+        if self.patch_unverified() {
+            return None;
+        }
         self.hero(build, card_id)
     }
 
@@ -394,6 +338,17 @@ impl StatsFeed {
 
 impl Aliases {
     pub(crate) fn base_hero<'a>(&'a self, id: &'a str) -> &'a str {
+        // The transformed Aranna forms use a non-draftable skin parent (61911).
+        // Opponent observations must count toward the hero that was offered.
+        if id == "TB_BaconShop_HERO_59t"
+            || id.starts_with("TB_BaconShop_HERO_59t_SKIN_")
+            || matches!(
+                id,
+                "TB_BaconShop_HERO_59_SKIN_F2t" | "TB_BaconShop_HERO_59_SKIN_Gt"
+            )
+        {
+            return "TB_BaconShop_HERO_59";
+        }
         self.skins.get(id).map_or(id, String::as_str)
     }
 
@@ -532,6 +487,7 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
             catalogue_build: None,
             ru: Default::default(),
             ru_names: Default::default(),
+            powers: HashMap::new(),
             skins,
             faces: HashMap::new(),
             names: HashMap::new(),
@@ -579,72 +535,6 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
     }
 }
 
-fn refresh(prior: Option<StoredSnapshot>, cache: Option<&Path>, sender: &Sender<Delivery>) {
-    let snapshot_path = cache.map(|path| path.join(SNAPSHOT_FILE));
-    let cached = prior.or_else(|| {
-        let snapshot: StoredSnapshot = read_cache(snapshot_path.as_deref())?;
-        if !snapshot.snapshot.valid() {
-            return None;
-        }
-        let _ = sender.send(Delivery::Snapshot(snapshot.clone()));
-        Some(snapshot)
-    });
-    let agent = agent();
-    match LivePatch::fetch(&agent) {
-        Ok(patch) => {
-            let _ = sender.send(Delivery::Patch(patch));
-        }
-        Err(error) => {
-            log_error!("Unable to verify hero statistics patch: {error}");
-            let _ = sender.send(Delivery::PatchUnavailable);
-        }
-    }
-    let offline = match fetch_stats(&agent, cached.as_ref()) {
-        Ok(Some(snapshot)) => {
-            write_cache(snapshot_path.as_deref(), &snapshot);
-            let _ = sender.send(Delivery::Snapshot(snapshot));
-            false
-        }
-        Ok(None) => false,
-        Err(error) => {
-            log_error!("Manacost hero stats refresh failed: {error}");
-            true
-        }
-    };
-    let _ = sender.send(Delivery::Finished { offline });
-}
-
-fn fetch_stats(
-    agent: &Agent,
-    cached: Option<&StoredSnapshot>,
-) -> Result<Option<StoredSnapshot>, Failure> {
-    let mut request = agent.get(HERO_STATS_URL);
-    if let Some(etag) = cached.and_then(|value| value.etag.as_deref()) {
-        request = request.header("If-None-Match", etag);
-    }
-    let mut response = request.call()?;
-    if response.status() == 304 && cached.is_some() {
-        return Ok(None);
-    }
-    if response.status() != 200 {
-        return Err(format!("Unexpected HTTP status {}", response.status()).into());
-    }
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|tag| tag.to_str().ok())
-        .map(str::to_owned);
-    let snapshot: Snapshot = response
-        .body_mut()
-        .with_config()
-        .limit(2 * 1024 * 1024)
-        .read_json()?;
-    if !snapshot.valid() {
-        return Err("Invalid or incomplete Manacost hero snapshot".into());
-    }
-    Ok(Some(StoredSnapshot { etag, snapshot }))
-}
-
 fn load_cards(agent: &Agent, version: &str, locale: &str) -> Result<Vec<Card>, Failure> {
     let url = format!("https://api.hearthstonejson.com/v1/{version}/{locale}/cards.json");
     Ok(agent
@@ -654,6 +544,29 @@ fn load_cards(agent: &Agent, version: &str, locale: &str) -> Result<Vec<Card>, F
         .with_config()
         .limit(48 * 1024 * 1024)
         .read_json()?)
+}
+pub(crate) fn chinese_names(build: u32) -> Result<HashMap<String, String>, Failure> {
+    let path = cache_folder().map(|d| d.join(format!("tc-zh-{build}.json")));
+    if let Some(map) = read_cache(path.as_deref()) {
+        return Ok(map);
+    }
+    let cards = load_cards(&agent(), &build.to_string(), "zhCN")?;
+    let mut names = HashMap::new();
+    for c in cards {
+        if c.id.ends_with("_G") || c.id.starts_with("TB_BaconUps_") {
+            continue;
+        }
+        if (c.is_battlegrounds_pool_minion
+            || c.kind.as_deref() == Some("BATTLEGROUND_SPELL")
+            || c.id.contains("_Giant_")
+            || c.id.contains("_PreMadeChamp_"))
+            && let Some(name) = c.name
+        {
+            names.insert(name, c.id);
+        }
+    }
+    write_cache(path.as_deref(), &names);
+    Ok(names)
 }
 fn fetch_aliases(agent: &Agent, build: u32) -> Result<Aliases, Failure> {
     let version = if build == 0 {
@@ -717,6 +630,24 @@ fn catalogue(cards: Vec<Card>) -> Result<Aliases, Failure> {
             Some((card.id.clone(), (*base).to_owned()))
         })
         .collect();
+    let costs: HashMap<_, _> = cards
+        .iter()
+        .filter_map(|c| Some((c.dbf_id?, c.cost?)))
+        .collect();
+    let powers = cards
+        .iter()
+        .filter(|c| c.battlegrounds_hero && c.battlegrounds_skin_parent_id.is_none())
+        .filter_map(|c| {
+            let id = ids.get(&c.hero_power_dbf_id?)?;
+            Some((
+                c.id.clone(),
+                HeroPowerInfo {
+                    id: (*id).into(),
+                    cost: costs.get(&c.hero_power_dbf_id?).copied(),
+                },
+            ))
+        })
+        .collect();
     let names = cards
         .into_iter()
         .filter_map(|c| Some((c.id, c.name?)))
@@ -725,6 +656,7 @@ fn catalogue(cards: Vec<Card>) -> Result<Aliases, Failure> {
         catalogue_build: None,
         ru: Default::default(),
         ru_names: Default::default(),
+        powers,
         pool,
         faces,
         skins,
@@ -758,10 +690,25 @@ pub(crate) fn persist_cache(path: &Path, value: &impl Serialize) -> Result<(), F
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
 
     use super::*;
-    use crate::hero_log::MatchLog;
+
+    #[test]
+    fn catalogue_supplies_original_power_cost_and_skin_identity() {
+        let table = catalogue(
+            serde_json::from_str(
+                r#"[
+            {"id":"H","battlegroundsHero":true,"dbfId":1,"heroPowerDbfId":2},
+            {"id":"P","dbfId":2,"cost":0},
+            {"id":"S","battlegroundsSkinParentId":1}
+        ]"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let power = &table.powers[table.base_hero("S")];
+        assert_eq!((power.id.as_str(), power.cost), ("P", Some(0)));
+    }
 
     #[test]
     fn pool_excludes_duos_and_resolves_golden() {
@@ -844,65 +791,12 @@ mod tests {
         let old: Aliases = serde_json::from_str(r#"{"names":{"A":"First"},"skins":{}}"#).unwrap();
         assert!(old.faces.is_empty());
         assert_eq!(old.names["A"], "First");
-    }
-
-    #[test]
-    fn accepts_cached_statistics_for_the_same_patch_regardless_of_age() {
-        let now = OffsetDateTime::parse("2026-12-28T00:00:00Z", &Rfc3339).unwrap();
-        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
-            "data":[{"hero_id":"HERO","name_en":"Hero","tier":"S","avg_placement":4.0,"top4_rate":50.0,"top1_rate":10.0}],
-            "meta":{"source_id":"hsreplay_battlegrounds_hero_stats","mmr":"ALL","period":"CURRENT_BATTLEGROUNDS_PATCH","count":1,"fetched_at":"2026-12-10T00:00:00Z","stale":true}
-        })).unwrap();
-        let patch = |start: &str| LivePatch {
-            period_start: OffsetDateTime::parse(start, &Rfc3339)
-                .unwrap()
-                .unix_timestamp()
-                * 1000,
-            patch_version: "37.2.2".into(),
-        };
-        assert!(snapshot.valid());
-        assert!(snapshot.matches_patch(&patch("2026-12-05T00:00:00Z"), now));
-        assert!(!snapshot.matches_patch(&patch("2026-12-11T00:00:00Z"), now));
-    }
-
-    #[test]
-    #[ignore = "requires an actual Power.log and the two public HTTPS endpoints"]
-    fn manacost_matches_a_real_battlegrounds_hero_pick() -> Result<(), Failure> {
-        let path = env::var_os("HS_BG_TEST_POWER_LOG").ok_or("Set HS_BG_TEST_POWER_LOG")?;
-        let mut game = MatchLog::default();
-        for line in BufReader::new(fs::File::open(path)?).lines() {
-            game.line(&line?);
-            if game.pick.visible() {
-                break;
-            }
+        for id in [
+            "TB_BaconShop_HERO_59t",
+            "TB_BaconShop_HERO_59t_SKIN_E",
+            "TB_BaconShop_HERO_59_SKIN_Gt",
+        ] {
+            assert_eq!(old.base_hero(id), "TB_BaconShop_HERO_59");
         }
-        let pick = &game.pick;
-        let build = pick.build.ok_or("No game build in Power.log")?;
-        assert!(pick.visible());
-        assert_eq!(pick.offers.len(), 4);
-        let agent = agent();
-        let snapshot = fetch_stats(&agent, None)?.ok_or("Expected a Manacost snapshot")?;
-        let aliases = fetch_aliases(&agent, build)?;
-        let feed = StatsFeed {
-            data: Some(snapshot),
-            aliases: Some((build, Arc::new(aliases))),
-            ..StatsFeed::default()
-        };
-        for (slot, id) in &pick.offers {
-            let row = feed
-                .hero(Some(build), id)
-                .ok_or("No row for the selected hero")?;
-            assert!(
-                row.avg_placement.is_some() && row.top4_rate.is_some() && row.top1_rate.is_some()
-            );
-            println!("Slot {slot}: {id} -> {}", row.hero_id);
-        }
-        let snapshot = feed.snapshot().unwrap();
-        println!(
-            "Snapshot {} · source stale={}",
-            snapshot.meta.fetched_at, snapshot.meta.stale
-        );
-        let _ = fetch_stats(&agent, feed.data.as_ref())?;
-        Ok(())
     }
 }

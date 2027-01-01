@@ -450,6 +450,7 @@ mod tests {
     fn sample() -> Build {
         Build {
             title: "Mechs - Divine Shield".into(),
+            guide: None,
             description: Some("Play spells to buff Divine Shields".into()),
             tier: Some("B".into()),
             race: Some("MECHANICAL"),
