@@ -27,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod brief;
 mod builds;
 mod context;
 mod heroes;
@@ -1137,10 +1138,9 @@ impl Overlay {
         if b.partial {
             ui.colored_label(
                 GOLD,
-                egui::RichText::new(tf!(
-                    "Симуляций {} · часть эффектов оценена приближённо",
-                    "{} simulations · some effects approximated",
-                    b.trials
+                egui::RichText::new(tr!(
+                    "Часть эффектов оценена приближённо",
+                    "Some effects are approximate"
                 ))
                 .small(),
             );
@@ -1159,7 +1159,7 @@ impl Overlay {
         }
     }
 
-    fn plan_details(&self, ui: &mut egui::Ui, compact: bool, s: &RecruitSnapshot) {
+    fn plan_details(&self, ui: &mut egui::Ui, s: &RecruitSnapshot) {
         if self.plan.pinned.is_none()
             && self.plan.pivot.is_none()
             && self.plan.direction.is_none()
@@ -1178,9 +1178,7 @@ impl Overlay {
         if let Some(p) = &self.plan.pinned {
             ui.separator();
             hud::build_progress(ui, p);
-            if !compact {
-                crate::companion::progress(ui, &self.art, p);
-            }
+            crate::companion::progress(ui, &self.art, p);
         }
         if let Some((_, _, _, start)) = &self.search_start {
             hud::small(ui, self.log.game.recruit.spending.since(*start));
@@ -1244,26 +1242,20 @@ impl Overlay {
             ui.separator();
             hud::line(ui, &c.title, GOLD);
             hud::small(ui, &c.reason);
-            if compact {
-                for (label, piece) in self.plan.transition.iter().take(2) {
-                    hud::small(ui, format!("{label} · {}", crate::i18n::name(&piece.name)));
-                }
-            } else {
-                for (label, piece) in &self.plan.transition {
-                    ui.horizontal_wrapped(|ui| {
-                        let id = piece.id.as_deref();
-                        crate::meta_ui::small_portrait(ui, &self.art, id, &piece.name, 28.);
-                        ui.label(
-                            self.art
-                                .display(id)
-                                .map_or(piece.name.as_str(), |f| f.name.as_str()),
-                        );
-                        hud::small(ui, *label);
-                        if let crate::planner::State::Shop(n) = piece.state {
-                            hud::small(ui, format!("№{n}"));
-                        }
-                    });
-                }
+            for (label, piece) in &self.plan.transition {
+                ui.horizontal_wrapped(|ui| {
+                    let id = piece.id.as_deref();
+                    crate::meta_ui::small_portrait(ui, &self.art, id, &piece.name, 28.);
+                    ui.label(
+                        self.art
+                            .display(id)
+                            .map_or(piece.name.as_str(), |f| f.name.as_str()),
+                    );
+                    hud::small(ui, *label);
+                    if let crate::planner::State::Shop(n) = piece.state {
+                        hud::small(ui, format!("№{n}"));
+                    }
+                });
             }
         } else if self.plan.pivot.is_none()
             && self.plan.direction.is_none()
@@ -1272,21 +1264,13 @@ impl Overlay {
             && self.builds.snapshot().is_some()
         {
             hud::small(ui, tr!("Пока рано выбирать сборку", "Too soon to commit"));
-        } else if (compact || self.plan.pinned.is_some())
+        } else if self.plan.pinned.is_some()
             && let Some(p) = &self.plan.pivot
         {
             ui.separator();
             hud::line(
                 ui,
-                format!(
-                    "{}  ·  {}",
-                    if self.plan.pinned.is_some() {
-                        tr!("Переход", "Pivot")
-                    } else {
-                        tr!("Предлагаю", "Suggested build")
-                    },
-                    crate::i18n::build(&p.title)
-                ),
+                tf!("Переход · {}", "Pivot · {}", crate::i18n::build(&p.title)),
                 GREEN,
             );
             hud::small(ui, &p.reason);
@@ -1349,27 +1333,17 @@ impl Overlay {
     }
     fn draw_action(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, compact: bool) {
         let hero = self.hero_context();
-        let detailed = !compact || self.hud.tab == Tab::Action;
         let advice = self.advice(hero.as_ref());
         let hint = self.turn.first(s, advice);
-        if !detailed {
-            if self.settings.show_purchase {
-                if self.minimal() {
-                    return;
-                }
-                let mut card = self.action(&hint);
-                if self.settings.help == crate::settings::Help::Experienced {
-                    card.reasons.clear();
-                }
-                card.show(ui, &self.art);
-            }
+        if compact {
+            self.draw_brief(ui, s, advice, &hint);
             return;
         }
         if self.settings.show_purchase {
             let steps = self.turn.rest(s, advice, &hint, false);
             let mut action = self.action(&hint);
             if !steps.is_empty() {
-                if detailed && let Some(line) = self.turn.budget(s, &hint, &steps) {
+                if let Some(line) = self.turn.budget(s, &hint, &steps) {
                     hud::line(ui, line, GOLD);
                 }
                 if !action.label.is_empty() {
@@ -1489,26 +1463,13 @@ impl Overlay {
                     );
                 }
             }
-            if detailed && let Some(note) = self.turn.boundary(steps.last().unwrap_or(&hint)) {
+            if let Some(note) = self.turn.boundary(steps.last().unwrap_or(&hint)) {
                 hud::small(ui, note);
             }
-            if detailed {
-                ui.add_space(3.);
-                self.action_options(ui, s, advice);
-            }
-            if (detailed || steps.is_empty())
-                && let Some(alt) = self.turn.alternative(s, advice, &hint)
-            {
-                let branch = detailed.then(|| self.turn.rest(s, advice, &alt, true));
-                let comparison = if let Some(rest) = branch.as_ref() {
-                    let a = crate::purchase::balance(&hint, &steps);
-                    let b = crate::purchase::balance(&alt, rest);
-                    let why = self.turn.explain(s, &hint, &steps, &alt);
-                    Some((a.zip(b), why))
-                } else {
-                    None
-                };
-                let show_roll_reason = matches!(alt, PurchaseHint::Roll { gold_left: 1, .. });
+            ui.add_space(3.);
+            self.action_options(ui, s, advice);
+            if let Some(alt) = self.turn.alternative(s, advice, &hint) {
+                let rest = self.turn.rest(s, advice, &alt, true);
                 let alternative_action = self.action(&alt);
                 ui.add_space(2.);
                 hud::small(ui, tr!("Альтернатива", "Alternative"));
@@ -1519,7 +1480,7 @@ impl Overlay {
                         ))
                         .color(BLUE),
                 );
-                if let Some(rest) = branch.as_ref().filter(|r| !r.is_empty()) {
+                if !rest.is_empty() {
                     let names = rest
                         .iter()
                         .map(|step| {
@@ -1557,54 +1518,42 @@ impl Overlay {
                         .collect::<Vec<_>>();
                     hud::small(ui, tf!("Затем · {}", "Then · {}", names.join(" → ")));
                 }
-                if let Some((amounts, why)) = comparison {
-                    if let Some((a, b)) = amounts {
-                        hud::small(
-                            ui,
-                            tf!(
-                                "Остаток · основной план {a} зол. · другой {b} зол.",
-                                "Gold left · main plan {a} · alternative {b}"
-                            ),
-                        );
-                    }
-                    if let Some(text) = why {
-                        hud::small(ui, text);
-                    }
+                let a = crate::purchase::balance(&hint, &steps);
+                let b = crate::purchase::balance(&alt, &rest);
+                if let Some((a, b)) = a.zip(b) {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "Остаток · основной план {a} зол. · другой {b} зол.",
+                            "Gold left · main plan {a} · alternative {b}"
+                        ),
+                    );
                 }
-                if let Some(end) = self
-                    .turn
-                    .boundary(branch.as_ref().and_then(|v| v.last()).unwrap_or(&alt))
-                {
+                if let Some(text) = self.turn.explain(s, &hint, &steps, &alt) {
+                    hud::small(ui, text);
+                }
+                if let Some(end) = self.turn.boundary(rest.last().unwrap_or(&alt)) {
                     hud::small(ui, end);
                 }
-                if let Some(why) = alternative_action.reasons.first()
-                    && (detailed
-                        || show_roll_reason
-                        || matches!(alt, PurchaseHint::SellForPower { .. })
-                        || why.contains(tr!("освободить место", "make space")))
-                {
+                if let Some(why) = alternative_action.reasons.first() {
                     hud::small(ui, why);
                 }
             }
-            if detailed
-                && let PurchaseHint::Buy {
-                    meta_signal: Some(signal),
-                    ..
-                } = &hint
+            if let PurchaseHint::Buy {
+                meta_signal: Some(signal),
+                ..
+            } = &hint
             {
                 hud::small(ui, signal.label());
             }
         }
-        if detailed
-            && self.settings.strategy
+        if self.settings.strategy
             && let Some(o) = &self.plan.focus.outlook
         {
             hud::outlook(ui, &o.headline, &o.evidence, o.tempo);
         }
         self.direction(ui);
-        if let Some(counter) = &self.plan.focus.counter
-            && (detailed || counter.slot.is_some())
-        {
+        if let Some(counter) = &self.plan.focus.counter {
             let slot = counter.slot.map_or(String::new(), |n| format!(" · №{n}"));
             hud::line(
                 ui,
@@ -1629,7 +1578,7 @@ impl Overlay {
                 ),
             );
         }
-        if detailed {
+        {
             if let Some(line) =
                 crate::strength::summary(&s.board, s.turn, self.log.game.recruit.next_board())
             {
@@ -1645,19 +1594,17 @@ impl Overlay {
             {
                 hud::small(ui, line);
             }
-            if !compact {
-                self.draw_battle(ui);
-            }
-            self.plan_details(ui, compact, s);
+            self.draw_battle(ui);
+            self.plan_details(ui, s);
             ui.separator();
             if !self.settings.show_purchase {
                 self.action_options(ui, s, advice);
             }
-            if !compact && self.settings.show_purchase && !s.board.is_empty() {
-                self.sale_review(ui, s, &hint);
+            if self.settings.show_purchase && !s.board.is_empty() {
+                self.sale_review(ui, s, &hint, false);
                 ui.separator();
             }
-            if !compact && !s.shop.is_empty() && s.shop.len() <= 8 {
+            if !s.shop.is_empty() && s.shop.len() <= 8 {
                 ui.strong(tr!("Магазин", "Shop"));
                 let build = self.highlighted_build();
                 companion::strip(
@@ -1686,17 +1633,23 @@ impl Overlay {
                 }
             }
         }
-        if !compact {
-            if let Some(meta) = advice.meta {
-                ui.small(meta.source_label());
-            } else {
-                ui.small(self.minion_meta.unavailable_message());
-            }
-            self.cards(ui, tr!("Стол", "Board"), &s.board);
+        if let Some(meta) = advice.meta {
+            ui.small(meta.source_label());
+        } else {
+            ui.small(self.minion_meta.unavailable_message());
         }
+        self.cards(ui, tr!("Стол", "Board"), &s.board);
     }
-    fn sale_review(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, hint: &PurchaseHint<'_>) {
-        ui.strong(tr!("Оценка продажи", "Sale review"));
+    fn sale_review(
+        &self,
+        ui: &mut egui::Ui,
+        s: &RecruitSnapshot,
+        hint: &PurchaseHint<'_>,
+        brief: bool,
+    ) {
+        if !brief {
+            hud::small(ui, tr!("Цена · доля силы стола", "Sale price · board share"));
+        }
         if let PurchaseHint::SellForPower {
             sell,
             second: Some(other),
@@ -1714,24 +1667,19 @@ impl Overlay {
                 GREEN,
             );
         }
-        hud::small(
-            ui,
-            tr!(
-                "Золото и доля силы стола до замены",
-                "Gold and share of board strength before replacement"
-            ),
-        );
+        if brief {
+            hud::sale_header(ui);
+        }
+        let mut detail = None;
         for c in &s.board {
             let row = crate::purchase::sale::review(s, c, &self.plan.focus, hint);
-            hud::sale_row(ui, c, self.name(c), &row);
-            if !row.protected && s.board.len() == 7 && s.actions.sell.contains(&c.entity_id) {
-                hud::small(
-                    ui,
-                    tr!(
-                        "После продажи · 6/7 мест занято",
-                        "After sale · 6/7 slots filled"
-                    ),
-                );
+            let rect = hud::sale_row(ui, c, self.name(c), &row, brief);
+            if brief {
+                if self.build_ui.over(rect) {
+                    let name = self.name(c);
+                    detail = Some(format!("{name} · {}", row.reason));
+                }
+                continue;
             }
             if let PurchaseHint::SellFor {
                 sell,
@@ -1748,6 +1696,9 @@ impl Overlay {
                     format!("{} → {} · {line}", self.name(c), self.name(target)),
                 );
             }
+        }
+        if let Some(detail) = detail {
+            hud::small(ui, detail);
         }
     }
 
@@ -2457,7 +2408,7 @@ impl Overlay {
         }
         let hero = self.hero_context();
         let hint = self.turn.first(s, self.advice(hero.as_ref()));
-        self.sale_review(ui, s, &hint);
+        self.sale_review(ui, s, &hint, true);
     }
     fn draw_turn_page(&self, ui: &mut egui::Ui) {
         if self.hidden() {
@@ -2497,16 +2448,6 @@ impl Overlay {
         }
         match game.hud_view() {
             Some(RecruitView::Tavern(s)) if game.recruit.spatial_shop_ready() => {
-                hud::line(
-                    ui,
-                    tf!(
-                        "План хода {}  ·  {} зол.",
-                        "Turn {} plan  ·  {} gold",
-                        s.turn,
-                        number(s.gold)
-                    ),
-                    GOLD,
-                );
                 self.draw_action(ui, s, true);
             }
             Some(RecruitView::Timewarp(shop)) => self.draw_timewarp(ui, shop, true),
@@ -2569,7 +2510,7 @@ impl Overlay {
             return;
         }
         if self.hidden() {
-            if let Some(RecruitView::Tavern(s)) = game.hud_view() {
+            if !compact && let Some(RecruitView::Tavern(s)) = game.hud_view() {
                 hud::metrics(
                     ui,
                     s.turn,
@@ -2638,15 +2579,17 @@ impl Overlay {
         }
         match game.hud_view() {
             Some(RecruitView::Tavern(s)) if game.recruit.spatial_shop_ready() => {
-                hud::metrics(
-                    ui,
-                    s.turn,
-                    number(s.tier),
-                    number(s.gold),
-                    number(s.effective_health),
-                );
+                if !compact {
+                    hud::metrics(
+                        ui,
+                        s.turn,
+                        number(s.tier),
+                        number(s.gold),
+                        number(s.effective_health),
+                    );
+                }
 
-                if self.settings.counters {
+                if !compact && self.settings.counters {
                     hud::bonuses(ui, &s.actions.counters.labels());
                 }
                 self.draw_action(ui, s, compact);
@@ -2671,7 +2614,9 @@ impl Overlay {
                     {
                         facts.push(m.title);
                     }
-                    if let Some(preview) = crate::purchase::impact::preview(s, c, &self.plan.focus)
+                    if !compact
+                        && let Some(preview) =
+                            crate::purchase::impact::preview(s, c, &self.plan.focus)
                     {
                         hud::small(ui, preview);
                     }
@@ -3137,11 +3082,15 @@ impl Overlay {
                         }
                         return;
                     }
+                    if self.usable()
+                        && let Some(Phase::Tavern(turn)) = Phase::current(&self.log.game)
+                    {
+                        hud::tavern_turn(ui, turn);
+                    }
                     match self.hud.tab {
                         Tab::Meta => self.hud_meta(ui),
                         Tab::Sales => self.draw_sales(ui),
                         Tab::Match => {
-                            self.hud_recommendation(ui);
                             if self.settings.contextual_hud
                                 && self.usable()
                                 && let Some(phase) = Phase::current(&self.log.game)
@@ -3150,10 +3099,29 @@ impl Overlay {
                             } else {
                                 self.draw_match(ui, true);
                             }
+                            if !self.hidden() {
+                                self.hud_recommendation(ui);
+                            }
                         }
                         Tab::Action => self.draw_turn_page(ui),
                     }
                 });
+                if matches!(self.hud.tab, Tab::Match | Tab::Action)
+                    && !self.editing
+                    && self.settings.counters
+                    && self.usable()
+                    && !self.hidden()
+                    && matches!(Phase::current(&self.log.game), Some(Phase::Tavern(_)))
+                    && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+                {
+                    hud::bonus_panel(
+                        ui,
+                        &self.settings,
+                        width,
+                        scale,
+                        &s.actions.counters.labels(),
+                    );
+                }
             })
             .response
             .rect

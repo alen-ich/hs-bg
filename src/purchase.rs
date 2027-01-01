@@ -944,7 +944,7 @@ pub(crate) fn offer_fit(
     }
 }
 
-fn minion_price(snapshot: &RecruitSnapshot) -> i32 {
+pub(crate) fn observed_minion_price(snapshot: &RecruitSnapshot) -> Option<i32> {
     snapshot
         .shop
         .iter()
@@ -952,7 +952,10 @@ fn minion_price(snapshot: &RecruitSnapshot) -> i32 {
         .filter_map(|card| card.buy_cost)
         .min()
         .filter(|cost| *cost > 0)
-        .unwrap_or(3)
+}
+
+fn minion_price(snapshot: &RecruitSnapshot) -> i32 {
+    observed_minion_price(snapshot).unwrap_or(3)
 }
 
 fn level_hint<'a>(
@@ -999,15 +1002,9 @@ fn roll_hint<'a>(
                 cost,
                 gold_left: left,
                 reason: if search_spell && pair {
-                    tr!(
-                        "Можно искать дешёвый спелл, но пара из лавки уйдёт",
-                        "You could look for a cheap spell, but the shop pair will disappear"
-                    )
+                    tr!("Спелл · пара уйдёт", "Spell · lose the pair")
                 } else if search_spell {
-                    tr!(
-                        "Ищи дешёвый спелл или заморозь находку на следующий ход",
-                        "Look for a cheap spell or freeze this find for next turn"
-                    )
+                    tr!("Спелл или заморозка", "Spell or freeze")
                 } else if board_blocked && no_buy {
                     tr!(
                         "Нет безопасной замены, которая сразу усилит стол",
@@ -1188,7 +1185,7 @@ struct SpellRule {
 
 // Prefer a long-term target on the current plan. Divine Shield lets a
 // growing attacker retain its attack for another hit.
-fn echoing_roar_target<'a>(
+pub(crate) fn echoing_roar_target<'a>(
     snapshot: &'a RecruitSnapshot,
     focus: &Focus,
 ) -> Option<&'a RecruitCard> {

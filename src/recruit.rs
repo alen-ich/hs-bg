@@ -100,6 +100,10 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    pub(crate) fn free_rolls(&self) -> i32 {
+        self.free
+    }
+
     pub(crate) fn labels(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.free > 0 {

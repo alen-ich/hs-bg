@@ -293,7 +293,8 @@ mod tests {
         tx.send((estimate(), false)).unwrap();
         assert!(!live.update(Some(&o), None, &ctx));
         let odds = live.odds().unwrap();
-        assert!(odds.running && odds.partial && odds.trials == FIRST);
+        assert!(odds.running && odds.partial);
+        assert_eq!(live.result.as_ref().unwrap().trials, FIRST);
         tx.send((estimate(), true)).unwrap();
         o.rows[0][0].health = None;
         assert!(live.update(Some(&o), None, &ctx));

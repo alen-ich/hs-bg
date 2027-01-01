@@ -119,15 +119,16 @@ impl Overlay {
         } else if let Some(Phase::Tavern(turn)) = phase
             && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
         {
-            title = tf!(
-                "Ход {turn} · {} зол.",
-                "Turn {turn} · {} gold",
-                number(s.gold)
-            );
+            title = tf!("Ход {turn}", "Turn {turn}");
             if self.settings.show_purchase && !self.minimal() {
                 let hero = self.hero_context();
-                let action = self.action(&self.turn.first(s, self.advice(hero.as_ref())));
+                let action = self.brief_action(s, &self.turn.first(s, self.advice(hero.as_ref())));
                 title = action.summary();
+                if let Some(fact) = action.reasons.first() {
+                    detail.clone_from(fact);
+                } else if let Some((_, left)) = action.budget {
+                    detail = tf!("Останется {left} зол.", "{left} gold left");
+                }
             }
             if let Some(card) = s.shop.iter().find(|c| Some(c.entity_id) == self.hovered) {
                 detail = format!("№{} · {}", card.slot, self.name(card));
