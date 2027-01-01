@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -16,7 +17,7 @@ using System.Windows.Media;
 sealed class Uninstall {
     internal readonly Window View;
     readonly string home;
-    bool ru = true;
+    bool ru;
     bool busy;
     bool done;
 
@@ -25,6 +26,7 @@ sealed class Uninstall {
     bool Keep(string name) { return Item<CheckBox>(name).IsChecked == true; }
 
     internal Uninstall(Assembly assembly, string folder) {
+        ru = WizardView.Russian(CultureInfo.CurrentUICulture);
         home = folder;
         View = WizardView.Load(assembly);
         foreach (string name in new[] {"Options", "Progress", "Back", "Launch"})

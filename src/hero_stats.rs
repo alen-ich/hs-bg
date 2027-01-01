@@ -302,7 +302,7 @@ impl StatsFeed {
             }) {
             Ok(_) => self.pending = Some(receiver),
             Err(error) => {
-                eprintln!("Could not start hero stats refresh: {error}");
+                log_error!("Could not start hero stats refresh: {error}");
                 self.offline = true;
             }
         }
@@ -575,7 +575,7 @@ fn refresh_catalogue(build: u32, ready: bool, tx: &Sender<Aliases>) {
             }
             let _ = tx.send(aliases);
         }
-        Err(error) => eprintln!("HearthstoneJSON catalogue refresh failed: {error}"),
+        Err(error) => log_error!("HearthstoneJSON catalogue refresh failed: {error}"),
     }
 }
 
@@ -595,7 +595,7 @@ fn refresh(prior: Option<StoredSnapshot>, cache: Option<&Path>, sender: &Sender<
             let _ = sender.send(Delivery::Patch(patch));
         }
         Err(error) => {
-            eprintln!("Unable to verify hero statistics patch: {error}");
+            log_error!("Unable to verify hero statistics patch: {error}");
             let _ = sender.send(Delivery::PatchUnavailable);
         }
     }
@@ -607,7 +607,7 @@ fn refresh(prior: Option<StoredSnapshot>, cache: Option<&Path>, sender: &Sender<
         }
         Ok(None) => false,
         Err(error) => {
-            eprintln!("Manacost hero stats refresh failed: {error}");
+            log_error!("Manacost hero stats refresh failed: {error}");
             true
         }
     };
@@ -741,7 +741,7 @@ fn write_cache(path: Option<&Path>, value: &impl Serialize) {
         return;
     };
     if let Err(error) = persist_cache(path, value) {
-        eprintln!("Could not save overlay cache: {error}");
+        log_error!("Could not save overlay cache: {error}");
     }
 }
 

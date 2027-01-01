@@ -4,6 +4,9 @@
 #[macro_use]
 mod i18n;
 #[cfg(windows)]
+#[macro_use]
+mod error_log;
+#[cfg(windows)]
 mod art;
 #[cfg(windows)]
 mod battle;
@@ -82,8 +85,9 @@ fn main() -> eframe::Result {
             Err(_) => 1,
         });
     }
+    error_log::init();
     shortcut::on_startup();
-    overlay::run()
+    overlay::run().inspect_err(|error| log_error!("Could not start the overlay: {error}"))
 }
 
 #[cfg(not(windows))]

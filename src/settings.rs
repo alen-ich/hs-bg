@@ -21,6 +21,9 @@ pub(crate) struct Settings {
     pub show_odds: bool,
     pub show_shop_odds: bool,
     pub record_combats: bool,
+    // Versions up to 0.4.48 saved "cleanup_power_logs": true without asking.
+    // A new key makes deletion an explicit choice after the update.
+    #[serde(rename = "delete_old_power_logs")]
     pub cleanup_power_logs: bool,
     pub close_to_tray: bool,
     pub practice: bool,
@@ -63,7 +66,7 @@ impl Default for Settings {
             show_odds: true,
             show_shop_odds: false,
             record_combats: true,
-            cleanup_power_logs: true,
+            cleanup_power_logs: false,
             close_to_tray: true,
             practice: false,
             contextual_hud: true,
@@ -81,7 +84,7 @@ impl Default for Settings {
             hero_labels: true,
             discover_labels: true,
             discover_layout: RowLayout::discover_default(),
-            language: Default::default(),
+            language: crate::i18n::Language::system(),
             hover_details: true,
             opacity: 90,
             panel_offset: [16.0; 2],
@@ -346,11 +349,25 @@ mod tests {
         assert_eq!(settings.panel_offset, [0.0, 20_000.0]);
         assert!(settings.enabled && settings.show_tribes);
         assert!(!settings.show_shop_odds);
-        assert!(settings.cleanup_power_logs);
-        let mut disabled: Settings =
-            serde_json::from_str(r#"{"cleanup_power_logs":false}"#).unwrap();
-        disabled.switch(1);
-        assert!(!disabled.cleanup_power_logs);
+        assert_eq!(settings.language, crate::i18n::Language::system());
+        let saved: Settings = serde_json::from_str(r#"{"language":"Russian"}"#).unwrap();
+        assert_eq!(saved.language, crate::i18n::Language::Russian);
+    }
+
+    #[test]
+    fn old_log_deletion_needs_an_explicit_choice_after_updating() {
+        assert!(!Settings::default().cleanup_power_logs);
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"cleanup_power_logs":true}"#).unwrap();
+        assert!(!settings.cleanup_power_logs);
+        settings.cleanup_power_logs = true;
+        settings.switch(1);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(
+            serde_json::from_str::<Settings>(&saved)
+                .unwrap()
+                .cleanup_power_logs
+        );
     }
 
     #[test]

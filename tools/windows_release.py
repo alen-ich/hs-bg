@@ -144,14 +144,12 @@ def publish(tag, commit, digest, previews=""):
                        name=f"Rollbert {tag[1:]}",
                        body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
                             "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
-                            "При автообновлении Rollbert теперь снимает ограничение размера журнала для длинных матчей. "
-                            "Достаточно нажать «Перезапустить Rollbert». Если раньше выбор не сохранялся, обновление проверит, включена ли запись Power.log. "
-                            "Мастер запоминает отказ от настройки журнала. Перед изменением client.config сохраняется копия. "
-                            "Windows может запросить разрешение. Если Hearthstone открыт, перезапустите игру после матча.\n\n"
-                            "Automatic updates now remove the log size limit for long matches when you click Restart Rollbert. "
-                            "For older installations without a saved preference, the updater checks whether Power.log is enabled. "
-                            "Setup remembers your opt-out. The updater backs up client.config before changing it. "
-                            "Windows may ask for permission. If Hearthstone is running, restart it after your match.\n\n"
+                            "Установщик и приложение при первом запуске выбирают язык по языку Windows. Сохранённый язык не меняется. "
+                            "Старые Power.log теперь удаляются, только если включить это в настройках. После обновления очистка выключена, даже если раньше работала. "
+                            "Ошибки пишутся в rollbert.log на вашем ПК. Папку с ним можно открыть в настройках.\n\n"
+                            "Setup and the app now pick their first-run language from Windows. Your saved language stays the same. "
+                            "Old Power.log files are deleted only if you turn that on in Settings. Cleanup is off after this update, even if it was on before. "
+                            "Errors are written to rollbert.log on your PC. Open its folder from Settings.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"

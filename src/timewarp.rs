@@ -229,7 +229,7 @@ impl TimewarpFeed {
                     }
                     match refresh.data {
                         Ok(meta) => self.current = Some(meta),
-                        Err(error) => eprintln!("Timewarp stats refresh failed: {error}"),
+                        Err(error) => log_error!("Timewarp stats refresh failed: {error}"),
                     }
                 }
                 Err(TryRecvError::Empty) => return,

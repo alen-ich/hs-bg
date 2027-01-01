@@ -109,6 +109,7 @@ impl LobbyOcr {
                                 }
                             }
                             Err(error) => {
+                                log_error!("Lobby OCR: {error}");
                                 self.previous = None;
                                 self.error = Some(error);
                                 self.last_attempt = Some(Instant::now());
