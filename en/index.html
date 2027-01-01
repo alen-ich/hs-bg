@@ -275,9 +275,9 @@
             <code id="hash">46E2624C49D3230DD3508332C8908EC3F6C74EBA66FCB8D08A25F1D0F0A98725</code>
           </details>
         </li>
-        <li>Run the installer. Click <strong>EN</strong> in the top right to switch to English. Choose the Rollbert folder and select the desktop and Start menu shortcuts you want.</li>
+        <li>Run the installer. Setup follows your Windows language. Use the EN/RU button in the top right to change it. Choose the Rollbert folder and select the desktop and Start menu shortcuts you want.</li>
         <li>Leave <strong>Enable Hearthstone Power.log and remove the size limit</strong> checked so tips keep working through long games. Windows may ask for permission. Click Next → Install → Finish.</li>
-        <li>If Hearthstone is open, restart it after the match. By default, Rollbert deletes old Power.log files after 72 hours. If another tracker needs them, <a class="text-link" href="#match-data">disable cleanup</a> before starting the game.</li>
+        <li>If Hearthstone is open, restart it after the match. Old Power.log files are kept unless you <a class="text-link" href="#match-data">turn on cleanup</a>.</li>
         <li>Start a Solo Battlegrounds match. Press Ctrl + Shift + O to hide or show the overlay.</li>
       </ol>
     </section>
@@ -295,7 +295,7 @@
           <p>The current client is designed for Solo Battlegrounds on Windows x64. Duos and mobile devices are not supported.</p>
         </details>
         <details id="match-data"><summary>How is my match data handled?</summary>
-          <p><strong>Power.log cleanup.</strong> To keep raw logs for other trackers, clear “Delete old Power.log files after 3 days” in Settings. Rollbert checks previous sessions on connection and hourly afterwards. It only deletes Power.log files last modified more than 72 hours ago, after importing and saving match history. The active log, match history and combat recordings are preserved.</p>
+          <p><strong>Power.log cleanup.</strong> Rollbert keeps old logs by default. To free up disk space, turn on “Delete old Power.log files after 3 days” in Settings. Leave it off if another tracker needs them. With cleanup on, Rollbert checks previous sessions on connection and hourly afterwards. It only deletes Power.log files last modified more than 72 hours ago, after importing and saving match history. The active log, match history and combat recordings are preserved.</p>
           <p>Logs, screenshots, match history and any combat records stay on your PC. The client requests card art and statistics using public card IDs. Rollbert checks GitHub for updates without sending match data.</p>
           <p>Solo fight recording is on by default. It saves boards, minion effects, attacks and targets, the outcome and any forecast. The files contain no names, BattleTags, account IDs or raw log lines. An unusual board may still be recognizable.</p>
           <p>To turn recording off, clear “Save anonymized combats on this PC” in Settings. To remove existing recordings, open this folder in File Explorer and delete the files.</p>
@@ -305,10 +305,13 @@
           <p>No. It shows suggestions in a separate window, without reading game memory or sending commands. Predictions are estimates. Check the rules of your tournament before using it.</p>
         </details>
         <details><summary>How do I change the client language?</summary>
-          <p>Open Settings in the desktop app. Under Language, select English or Russian. This changes the overlay, card previews and match reviews independently of the website.</p>
+          <p>On first launch, Rollbert uses Russian if Windows is in Russian and English otherwise. To change it, open Settings in the desktop app. Under Language, select English or Russian. This changes the overlay, card previews and match reviews independently of the website.</p>
         </details>
         <details id="update"><summary>How do I update the client?</summary>
-          <p>Open Settings → Updates in Rollbert. When a new version is available, click Download update. Once Rollbert verifies the file, click Open installer.</p>
+          <p>Rollbert checks for updates at startup and every six hours, then downloads and verifies them in the background. When an update is ready, click Restart Rollbert. If you click Later, the button stays in Settings → Updates.</p>
+        </details>
+        <details id="error-log"><summary>Where is the error log?</summary>
+          <p>Open Settings → Open error log folder and attach rollbert.log to your <a class="text-link" href="https://github.com/alen-ich/rollbert/issues/new">bug report</a>. The log stays on your PC until you share it. It may contain file paths with your Windows username.</p>
         </details>
         <details id="uninstall"><summary>How do I uninstall Rollbert and keep my match history?</summary>
           <p>Quit Rollbert with Ctrl + Shift + Q. In Windows, open Settings → Apps → Installed apps. Find Rollbert and select Uninstall.</p>
