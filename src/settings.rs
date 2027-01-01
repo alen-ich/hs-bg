@@ -19,9 +19,9 @@ pub(crate) enum Help {
 pub(crate) struct Settings {
     pub help: Help,
     pub show_odds: bool,
-    // The compact strip starts enabled even on upgrades from the old opt-in keep_shop_odds.
     pub show_shop_odds: bool,
     pub record_combats: bool,
+    pub cleanup_power_logs: bool,
     pub close_to_tray: bool,
     pub practice: bool,
     pub contextual_hud: bool,
@@ -61,8 +61,9 @@ impl Default for Settings {
         Self {
             help: Help::default(),
             show_odds: true,
-            show_shop_odds: true,
+            show_shop_odds: false,
             record_combats: true,
+            cleanup_power_logs: true,
             close_to_tray: true,
             practice: false,
             contextual_hud: true,
@@ -344,19 +345,24 @@ mod tests {
         assert_eq!(settings.opacity, 20);
         assert_eq!(settings.panel_offset, [0.0, 20_000.0]);
         assert!(settings.enabled && settings.show_tribes);
-        assert!(settings.show_shop_odds);
+        assert!(!settings.show_shop_odds);
+        assert!(settings.cleanup_power_logs);
+        let mut disabled: Settings =
+            serde_json::from_str(r#"{"cleanup_power_logs":false}"#).unwrap();
+        disabled.switch(1);
+        assert!(!disabled.cleanup_power_logs);
     }
 
     #[test]
-    fn compact_shop_forecast_defaults_on_and_remembers_opt_out() {
+    fn compact_shop_forecast_defaults_off_and_remembers_opt_in() {
         let mut settings: Settings =
             serde_json::from_str(r#"{"keep_shop_odds":false,"show_odds":false}"#).unwrap();
-        assert!(settings.show_shop_odds && !settings.show_odds);
-        settings.show_shop_odds = false;
+        assert!(!settings.show_shop_odds && !settings.show_odds);
+        settings.show_shop_odds = true;
         settings.switch(1);
         let saved = serde_json::to_string(&settings).unwrap();
         assert!(
-            !serde_json::from_str::<Settings>(&saved)
+            serde_json::from_str::<Settings>(&saved)
                 .unwrap()
                 .show_shop_odds
         );

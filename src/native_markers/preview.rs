@@ -78,6 +78,7 @@ fn export_pinned_ribbon() {
     }
     let plan = Plan {
         pinned: Some(Progress {
+            held_behind_substitute: 0,
             title: "Нежить - APM".into(),
             pieces: ids
                 .into_iter()

@@ -81,7 +81,7 @@ impl BuildRow<'_> {
         let w = ui.available_width();
         let side = portrait_size(w, b.core.len(), font);
         let (r, _) = ui.allocate_exact_size(vec2(w, 44. + side), Sense::hover());
-        let star = Rect::from_min_size(r.right_top() - vec2(32., 0.), vec2(32., 40.));
+        let star = Rect::from_min_size(r.right_top() - vec2(40., 0.), vec2(40., 40.));
         let hot = input.over(star);
         input.interactive |= hot;
         let response = ui
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(frame(card, None), (false, false, Some(4)));
         assert_eq!(frame(card, Some(true)), (false, false, Some(4)));
         assert_eq!(frame(card, Some(false)), (false, false, Some(4)));
-        let star = Pos2::new(194., 20.);
+        let star = Pos2::new(174., 20.);
         assert_eq!(frame(star, None), (true, false, None));
         assert_eq!(frame(star, Some(true)), (true, false, None));
         assert_eq!(frame(star, Some(false)), (true, true, None));

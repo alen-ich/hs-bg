@@ -809,6 +809,10 @@ impl Overlay {
             .hero_context()
             .filter(|_| self.stats.live_patch() == self.builds.snapshot().map(|s| &s.patch));
         let mut view = crate::meta_ui::View {
+            shop: match self.log.game.hud_view() {
+                Some(RecruitView::Tavern(s)) if self.usable() => Some((s, &self.log.game.recruit)),
+                _ => None,
+            },
             feed: &self.builds,
             hero,
             art: &self.art,
@@ -1684,7 +1688,10 @@ impl Overlay {
         brief: bool,
     ) {
         if !brief {
-            hud::small(ui, tr!("Цена · доля силы стола", "Sale price · board share"));
+            hud::small(
+                ui,
+                tr!("Цена · доля силы стола", "Sale price · board share"),
+            );
         }
         if let PurchaseHint::SellForPower {
             sell,
@@ -2775,7 +2782,7 @@ impl Overlay {
                     PurchaseHint::Buy { card, .. } | PurchaseHint::BuySpell { card, .. }
                         if self.settings.show_purchase =>
                     {
-                        Some(card.entity_id)
+                        Some((card.entity_id, card.slot))
                     }
                     _ => None,
                 };
@@ -2783,7 +2790,7 @@ impl Overlay {
                     let build = self.highlighted_build();
                     for (card, rect) in s.shop.iter().zip(rects) {
                         let fit = offer_fit(card, s, hero.as_ref(), &self.plan.focus);
-                        let selected = chosen == Some(card.entity_id);
+                        let selected = chosen == Some((card.entity_id, card.slot));
                         let pin = self.library.marked(card, &self.art, recruit.lobby_races())
                             || card
                                 .card_id
@@ -2814,7 +2821,7 @@ impl Overlay {
                             } if selected && reserve.entity_id == card.entity_id => Some(Marker {
                                 title: tr!("В ЗАПАС", "HOLD").into(),
                                 detail: String::new(),
-                                accent: Accent::Bundle,
+                                accent: Accent::Buy,
                             }),
                             PurchaseHint::SellFor { target, .. }
                                 if self.settings.show_purchase
@@ -3306,6 +3313,8 @@ impl Overlay {
             });
             ui.checkbox(&mut cfg.record_combats, tr!("Сохранять обезличенные бои на этом ПК", "Save anonymized combats on this PC"))
                 .on_hover_text(tr!("Столы, эффекты, атаки, прогноз и исход Solo. Без имён и отправки в сеть. Отключение не удаляет записи.", "Solo boards, effects, attacks, forecast and result. No names or uploads. Disabling keeps existing files."));
+            ui.checkbox(&mut cfg.cleanup_power_logs, tr!("Удалять старые Power.log через 3 суток", "Delete old Power.log files after 3 days"))
+                .on_hover_text(tr!("Только после импорта и сохранения истории. Журнал текущего сеанса сохраняется. Файлы могут использоваться другими трекерами.", "Only after history is imported and saved. Keeps the active session. Other trackers may also use these files."));
             if let Some(rec) = &self.log.recording {
                 let n = rec.saved();
                 hud::small(ui, tf!("Новых боёв за сеанс · {n}", "New combats this session · {n}"));
@@ -3600,6 +3609,9 @@ impl eframe::App for Overlay {
                 .map(|b| b.rows.as_slice())
                 .unwrap_or_default(),
         );
+        if self.settings.cleanup_power_logs {
+            self.history.cleanup_logs(&self.log);
+        }
         let build = self.log.game.pick.build;
         if self.main_open
             && matches!(

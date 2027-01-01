@@ -373,8 +373,8 @@ pub(crate) fn hero_rects(game: Rect, slots: &[u32]) -> Option<Vec<Rect>> {
 pub(crate) fn tag(fit: Option<&str>, buy: bool, core: bool, pin: bool) -> Option<Marker> {
     let (label, accent) = match fit {
         Some("Triple") => (tr!("ТРИПЛЕТ", "TRIPLE"), Accent::Fit),
-        Some("Build core") => (tr!("ОСНОВА", "CORE"), Accent::Bundle),
-        _ if core => (tr!("ОСНОВА", "CORE"), Accent::Bundle),
+        Some("Build core") => (tr!("ЯДРО", "CORE"), Accent::Bundle),
+        _ if core => (tr!("ЯДРО", "CORE"), Accent::Bundle),
         Some("Counter") => (tr!("КОНТРПИК", "COUNTER"), Accent::Fit),
         Some("Build support") => (tr!("СВЯЗКА", "COMBO"), Accent::Synergy),
         Some("Pair") => (tr!("ПАРА", "PAIR"), Accent::Pair),
@@ -672,11 +672,30 @@ pub(crate) fn build_progress(ui: &mut egui::Ui, p: &crate::planner::Progress) {
         let (track, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.), egui::Sense::hover());
         ui.painter().rect_filled(track, 3, BORDER);
-        let filled = track.width() * p.count() as f32 / total as f32;
-        if filled > 0. {
-            ui.painter()
-                .rect_filled(track.with_max_x(track.left() + filled), 3, GREEN);
+        use crate::planner::State;
+        let count = |state| p.pieces.iter().filter(|c| c.state == state).count();
+        let (board, hand, subs) = (
+            count(State::Board),
+            count(State::Hand) + p.held_behind_substitute,
+            count(State::Substitute),
+        );
+        let mut x = track.left();
+        for (n, color) in [(board, GREEN), (hand, Color32::from_rgb(201, 172, 255))] {
+            let end = x + track.width() * n as f32 / total as f32;
+            if end > x {
+                ui.painter()
+                    .rect_filled(track.with_min_x(x).with_max_x(end), 2, color);
+            }
+            x = end;
         }
+        let mut detail = tf!(
+            "На столе {board}  ·  В руке {hand}",
+            "On board {board}  ·  In hand {hand}"
+        );
+        if subs > 0 {
+            detail.push_str(&tf!("  ·  Замены {subs}", "  ·  Substitutes {subs}"));
+        }
+        small(ui, detail);
     }
     let shop = p
         .pieces
@@ -855,7 +874,8 @@ impl Action {
                     if brief && let Some(fact) = self.reasons.first() {
                         small(ui, fact);
                     } else if let Some((_, left)) = self.budget {
-                        small(ui, tf!("Останется {left} зол.", "{left} gold left"));
+                        let balance = tf!("Останется {left} зол.", "{left} gold left");
+                        ui.label(RichText::new(balance).color(GOLD).strong());
                     }
                 });
             });

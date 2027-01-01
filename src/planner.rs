@@ -38,6 +38,8 @@ pub(crate) struct Piece {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Progress {
+    // A temporary replacement can be on the board while the real card is in hand.
+    pub held_behind_substitute: usize,
     pub title: String,
     pub pieces: Vec<Piece>,
 }
@@ -52,22 +54,25 @@ impl Progress {
         !self.pieces.is_empty() && self.count() == self.pieces.len()
     }
 
+    // Possession is distinct from board readiness, which allows substitutes.
+    pub fn owned(&self) -> usize {
+        self.held_behind_substitute
+            + self
+                .pieces
+                .iter()
+                .filter(|p| matches!(p.state, State::Board | State::Hand))
+                .count()
+    }
     pub fn summary(&self) -> String {
-        let hand = self
-            .pieces
-            .iter()
-            .filter(|p| p.state == State::Hand)
-            .count();
-        let extra = if hand == 0 {
-            String::new()
-        } else {
-            tf!(" · в руке {hand}", " · in hand {hand}")
-        };
-        format!(
-            "{}/{}{extra}  ·  {}",
-            self.count(),
-            self.pieces.len(),
-            crate::i18n::build(&self.title)
+        let owned = self.owned();
+        let total = self.pieces.len();
+        let title = crate::i18n::build(&self.title);
+        if total == 0 {
+            return title.to_string();
+        }
+        tf!(
+            "Ядро {owned}/{total}  ·  {title}",
+            "Core {owned}/{total}  ·  {title}"
         )
     }
     pub fn ribbon_detail(&self) -> String {
@@ -78,7 +83,7 @@ impl Progress {
             .any(|p| matches!(p.state, State::Shop(_) | State::Missing))
         {
             let count = |s| self.pieces.iter().filter(|p| p.state == s).count();
-            let hand = count(State::Hand);
+            let hand = count(State::Hand) + self.held_behind_substitute;
             let subs = count(State::Substitute);
             if hand > 0 {
                 line.push_str(&tf!("   /   {hand} в руке", "   /   {hand} in hand"));
@@ -492,6 +497,130 @@ pub(crate) fn evaluate_offers<'a>(
 ) -> Plan {
     evaluate_for_hero(s, rows, pin, None, special_offers, available, name)
 }
+fn core_evidence<'a, 'b>(
+    s: &'a RecruitSnapshot,
+    b: &'b Build,
+    selected: bool,
+    name: &impl Fn(&'a RecruitCard) -> &'a str,
+) -> (Evidence<'b>, Vec<Piece>) {
+    let is_card = |key: &str, c: &'a RecruitCard| {
+        if c.spell {
+            return false;
+        }
+        let id = c.card_id.as_deref();
+        let label = if b.id(key).is_none() || id.is_none_or(|id| id.starts_with("TB_BaconUps_")) {
+            name(c)
+        } else {
+            ""
+        };
+        b.matches_card(key, id, label)
+    };
+    let have = |key: &str| s.board.iter().any(|c| is_card(key, c));
+    let mut ev = Evidence {
+        build: b,
+        have: 0,
+        first_board: None,
+        hand: Vec::new(),
+        offers: Vec::new(),
+        commit: b
+            .commit
+            .iter()
+            .find(|k| !b.core.contains(k) && have(k))
+            .map(String::as_str),
+    };
+    let mut pieces = Vec::new();
+    for key in &b.core {
+        let held = s.actions.hand_minions.iter().find(|c| is_card(key, c));
+        let state = if have(key) {
+            ev.have += 1;
+            ev.first_board.get_or_insert(key);
+            State::Board
+        } else if held.is_some() {
+            ev.hand.push(key);
+            State::Hand
+        } else if let Some(card) = s.shop.iter().filter(|c| is_card(key, c)).min_by_key(|c| {
+            (
+                c.health_cost.is_some(),
+                c.buy_cost.unwrap_or(i32::MAX),
+                c.slot,
+            )
+        }) {
+            if let Some(price) = card.buy_cost
+                && price >= 0
+                && card.health_cost.is_none()
+            {
+                ev.offers.push((price, card.slot, key));
+            }
+            State::Shop(card.slot)
+        } else {
+            State::Missing
+        };
+        if selected {
+            let mut piece = Piece {
+                name: key.clone(),
+                id: b.id(key).map(str::to_owned),
+                state,
+            };
+            // These two minions cast Sanctify with different triggers. Only the
+            // pinned checklist accepts the substitute. Never merge triple IDs or scores.
+            if state != State::Board {
+                let sanctifier = piece.id.as_deref().map_or_else(
+                    || key.eq_ignore_ascii_case("Surging Sanctifier"),
+                    |id| id == "BG37_173",
+                );
+                if sanctifier
+                    && let Some(card) = s.board.iter().find(|c| {
+                        matches!(
+                            c.card_id.as_deref(),
+                            Some("BG37_Giant_171" | "BG37_Giant_171_G")
+                        ) && !b.has_core(c.card_id.as_deref(), "Timewarped Sanctifier")
+                    })
+                {
+                    piece.state = State::Substitute;
+                    piece.name = "Timewarped Sanctifier".to_owned();
+                    piece.id.clone_from(&card.card_id);
+                } else if let Some(card) = held
+                    && card.card_id.is_some()
+                {
+                    piece.id.clone_from(&card.card_id);
+                }
+            }
+            pieces.push(piece);
+        }
+    }
+    // Count only distinct missing pieces that can be bought together now.
+    ev.offers.sort_unstable();
+    ev.offers
+        .truncate(10usize.saturating_sub(s.actions.hand_size));
+    let mut gold = s.gold.unwrap_or(-1);
+    ev.offers.retain(|&(price, _, _)| {
+        if price > gold {
+            return false;
+        }
+        gold -= price;
+        true
+    });
+    (ev, pieces)
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Fit {
+    pub owned: usize,
+    pub affordable: usize,
+}
+
+pub(crate) fn build_fit<'a>(
+    s: &'a RecruitSnapshot,
+    b: &Build,
+    name: impl Fn(&'a RecruitCard) -> &'a str,
+) -> Fit {
+    let (ev, _) = core_evidence(s, b, false, &name);
+    Fit {
+        owned: ev.have + ev.hand.len(),
+        affordable: ev.offers.len(),
+    }
+}
+
 pub(crate) fn evaluate_for_hero<'a>(
     s: &'a RecruitSnapshot,
     rows: &[&Build],
@@ -517,104 +646,7 @@ pub(crate) fn evaluate_for_hero<'a>(
         if mixed && !menagerie::named(&b.title) && !selected {
             continue;
         }
-        let is_card = |key: &str, c: &'a RecruitCard| {
-            if c.spell {
-                return false;
-            }
-            let id = c.card_id.as_deref();
-            let label = if b.id(key).is_none() || id.is_none_or(|id| id.starts_with("TB_BaconUps_"))
-            {
-                name(c)
-            } else {
-                ""
-            };
-            b.matches_card(key, id, label)
-        };
-        let have = |key: &str| s.board.iter().any(|c| is_card(key, c));
-        let mut ev = Evidence {
-            build: b,
-            have: 0,
-            first_board: None,
-            hand: Vec::new(),
-            offers: Vec::new(),
-            commit: b
-                .commit
-                .iter()
-                .find(|k| !b.core.contains(k) && have(k))
-                .map(String::as_str),
-        };
-        let mut pieces = Vec::new();
-        for key in &b.core {
-            let held = s.actions.hand_minions.iter().find(|c| is_card(key, c));
-            let state = if have(key) {
-                ev.have += 1;
-                ev.first_board.get_or_insert(key);
-                State::Board
-            } else if held.is_some() {
-                ev.hand.push(key);
-                State::Hand
-            } else if let Some(card) = s.shop.iter().filter(|c| is_card(key, c)).min_by_key(|c| {
-                (
-                    c.health_cost.is_some(),
-                    c.buy_cost.unwrap_or(i32::MAX),
-                    c.slot,
-                )
-            }) {
-                if let Some(price) = card.buy_cost
-                    && price >= 0
-                    && card.health_cost.is_none()
-                {
-                    ev.offers.push((price, card.slot, key));
-                }
-                State::Shop(card.slot)
-            } else {
-                State::Missing
-            };
-            if selected {
-                let mut piece = Piece {
-                    name: key.clone(),
-                    id: b.id(key).map(str::to_owned),
-                    state,
-                };
-                // These two minions cast Sanctify with different triggers. Only the
-                // pinned checklist accepts the substitute. Never merge triple IDs or scores.
-                if state != State::Board {
-                    let sanctifier = piece.id.as_deref().map_or_else(
-                        || key.eq_ignore_ascii_case("Surging Sanctifier"),
-                        |id| id == "BG37_173",
-                    );
-                    if sanctifier
-                        && let Some(card) = s.board.iter().find(|c| {
-                            matches!(
-                                c.card_id.as_deref(),
-                                Some("BG37_Giant_171" | "BG37_Giant_171_G")
-                            ) && !b.has_core(c.card_id.as_deref(), "Timewarped Sanctifier")
-                        })
-                    {
-                        piece.state = State::Substitute;
-                        piece.name = "Timewarped Sanctifier".to_owned();
-                        piece.id.clone_from(&card.card_id);
-                    } else if let Some(card) = held
-                        && card.card_id.is_some()
-                    {
-                        piece.id.clone_from(&card.card_id);
-                    }
-                }
-                pieces.push(piece);
-            }
-        }
-        // Count only distinct missing pieces that can be bought together now.
-        ev.offers.sort_unstable();
-        ev.offers
-            .truncate(10usize.saturating_sub(s.actions.hand_size));
-        let mut gold = s.gold.unwrap_or(-1);
-        ev.offers.retain(|&(price, _, _)| {
-            if price > gold {
-                return false;
-            }
-            gold -= price;
-            true
-        });
+        let (ev, pieces) = core_evidence(s, b, selected, &name);
         let evidence = (ev.have, ev.commit.is_some());
         if ev.have >= 2 || (ev.have == 1 && ev.commit.is_some()) {
             if evidence > strongest {
@@ -627,6 +659,8 @@ pub(crate) fn evaluate_for_hero<'a>(
         }
         if selected {
             plan.pinned = Some(Progress {
+                held_behind_substitute: ev.hand.len()
+                    - pieces.iter().filter(|p| p.state == State::Hand).count(),
                 title: b.title.clone(),
                 pieces,
             });
@@ -1291,6 +1325,28 @@ mod tests {
         }
     }
     #[test]
+    fn catalogue_counts_distinct_owned_and_jointly_affordable_core() {
+        let b = build("Test", &["AA", "BB", "CC", "DD"]);
+        let mut s = snapshot();
+        s.actions.hand_minions.push(card(1, "DD"));
+        s.shop.push(card(2, "CC"));
+        assert_eq!(
+            build_fit(&s, &b, |_| ""),
+            Fit {
+                owned: 2,
+                affordable: 1
+            }
+        );
+        s.gold = Some(6);
+        assert_eq!(build_fit(&s, &b, |_| "").affordable, 2);
+        s.actions.hand_size = 10;
+        assert_eq!(build_fit(&s, &b, |_| "").affordable, 0);
+        s.actions.hand_size = 1;
+        s.gold = None;
+        assert_eq!(build_fit(&s, &b, |_| "").affordable, 0);
+    }
+
+    #[test]
     fn preselected_build_survives_replay_but_expires_after_one_match() {
         let mut pin = BuildPin::default();
         assert_eq!(pin.pending_title(), None);
@@ -1324,6 +1380,7 @@ mod tests {
         assert!(!b.matches_card("BG37_173", Some("BG37_Giant_171_G"), ""));
         s.actions.hand_minions.push(card(2, "BG37_173"));
         assert_eq!(check(&s).count(), 2);
+        assert_eq!(check(&s).owned(), 3);
         assert_eq!(check(&s).pieces[0].state, State::Substitute);
         s.actions.hand_minions.clear();
         assert_eq!(check(&s).pieces[1].state, State::Shop(1));
@@ -1371,6 +1428,7 @@ mod tests {
     #[test]
     fn pinned_shop_targets_follow_slot_order_and_do_not_count_as_played() {
         let mut p = Progress {
+            held_behind_substitute: 0,
             title: "Test".into(),
             pieces: vec![],
         };
@@ -1388,6 +1446,10 @@ mod tests {
             });
         }
         assert_eq!(p.count(), 0);
+        assert_eq!(p.owned(), 1);
+        p.pieces[2].state = State::Board;
+        assert_eq!(p.owned(), 1);
+        p.pieces[2].state = State::Hand;
         let target = p.target();
         assert!(target.find("№1").unwrap() < target.find("№4").unwrap());
         assert!(target.contains("AA") && target.contains("BB") && !target.contains("CC"));
@@ -1395,6 +1457,7 @@ mod tests {
         assert_eq!(p.shop_target(&[1, 4]), None);
         assert!(p.ribbon_detail().ends_with("1 в руке"));
         p.pieces[0].state = State::Substitute;
+        assert_eq!(p.owned(), 1);
         assert_eq!(
             p.ribbon_detail(),
             "В магазине №1 · BB   /   1 в руке   /   Замены: 1"

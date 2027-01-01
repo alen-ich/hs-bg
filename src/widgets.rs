@@ -786,7 +786,7 @@ impl Scene<'_> {
             let (kind, [width, height]) = if i == 0 {
                 (
                     Kind::Pinned {
-                        filled: self.plan.pinned.as_ref().map_or(0, |p| p.count()),
+                        filled: self.plan.pinned.as_ref().map_or(0, |p| p.owned()),
                         total: self.plan.pinned.as_ref().map_or(0, |p| p.pieces.len()),
                     },
                     pin_size([w, h], if icons.is_empty() { 5 } else { icons.len() }),
@@ -912,7 +912,7 @@ impl Scene<'_> {
                         card
                     })
                     .collect();
-                let mut title = crate::i18n::build(&p.title);
+                let mut title = p.summary();
                 if p.pieces.len() > 7 {
                     title = format!("+{}  ·  {title}", p.pieces.len() - 7);
                 }
@@ -1284,6 +1284,7 @@ mod tests {
         let empty = Plan::default();
         let plan = Plan {
             pinned: Some(Progress {
+                held_behind_substitute: 0,
                 title: "Pirates".into(),
                 pieces: [State::Board, State::Shop(2), State::Missing]
                     .into_iter()
@@ -1304,7 +1305,7 @@ mod tests {
             preview: false,
         };
         let (marker, icons) = scene.content(0).unwrap();
-        assert_eq!(marker.title, crate::i18n::build("Pirates"));
+        assert_eq!(marker.title, "Ядро 1/3  ·  Пираты");
         assert!(marker.detail.contains("№2"));
         assert_eq!(icons.len(), 3);
         assert_eq!(icons[0].status, "На столе");
@@ -1363,6 +1364,7 @@ mod tests {
             for n in [4, 5, 7] {
                 let plan = Plan {
                     pinned: Some(Progress {
+                        held_behind_substitute: 0,
                         title: "Undead - APM".into(),
                         pieces: (0..n)
                             .map(|i| Piece {
@@ -1467,6 +1469,7 @@ mod tests {
         use crate::planner::{Piece, Progress};
         let plan = Plan {
             pinned: Some(Progress {
+                held_behind_substitute: 0,
                 title: "Test".into(),
                 pieces: (0..9)
                     .map(|i| Piece {
