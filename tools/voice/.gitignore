@@ -1,0 +1,8 @@
+/tinyasr/
+/target/
+/audio*/
+*.pcm
+*.wav
+
+/voices/
+*.csv
