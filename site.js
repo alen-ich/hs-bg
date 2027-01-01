@@ -137,7 +137,10 @@ function showExample(view) {
   for (const panel of examples) panel.hidden = panel.dataset.view !== view;
   cropAnimation?.cancel();
   if (!reducedMotion.matches) {
-    cropAnimation = crop.animate([{opacity: .65}, {opacity: 1}], {duration: 200, easing: 'ease-out'});
+    cropAnimation = crop.animate?.(
+      [{opacity: .15, transform: 'scale(.93)'}, {opacity: 1, transform: 'none'}],
+      {duration: 360, easing: 'cubic-bezier(.2,.75,.3,1)'}
+    );
   }
 }
 for (const button of views) {
@@ -192,4 +195,49 @@ if (navigator.share) {
   }
 }
 
+// Start a timed entrance once enough of a block is visible, even after an anchor jump.
+function setupEntrances() {
+  if (!('IntersectionObserver' in window)) return;
+  const blocks = document.querySelectorAll(`
+    .decision-intro > div, .turn-tips article, .showcase-heading, .full-preview,
+    .walkthrough > div, .walkthrough > .preview, .split > div:first-child,
+    .feature-card, #compare tr, #install li, #faq > h2, #faq details, footer .wrap > *
+  `);
+  const observer = new IntersectionObserver(entries => {
+    let order = 0;
+    entries.sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+    for (const {target, isIntersecting, intersectionRatio} of entries) {
+      if (reducedMotion.matches || target.matches(':focus-within')) continue;
+      if (!isIntersecting) {
+        target.classList.remove('entered');
+        target.classList.add('awaiting-entry');
+      } else if (intersectionRatio >= .12 && target.classList.contains('awaiting-entry')) {
+        target.style.setProperty('--stagger', Math.min(order++, 4) * 85 + 'ms');
+        target.classList.replace('awaiting-entry', 'entered');
+        // Ignore crossings caused by the animation's own vertical movement.
+        observer.unobserve(target);
+        const entrance = target.getAnimations?.().find(a => a.animationName === 'block-in');
+        const resume = () => { if (!reducedMotion.matches) observer.observe(target); };
+        if (entrance) entrance.finished.then(resume, resume);
+        else resume();
+      }
+    }
+  }, {threshold: [0, .12]});
+
+  function sync() {
+    observer.disconnect();
+    for (const block of blocks) {
+      block.classList.remove('entered');
+      block.classList.toggle('awaiting-entry', !reducedMotion.matches && !block.matches(':target, :focus-within'));
+      if (!reducedMotion.matches) observer.observe(block);
+    }
+  }
+  for (const block of blocks) {
+    block.addEventListener('focusin', () => block.classList.remove('awaiting-entry', 'entered'));
+  }
+  reducedMotion.addEventListener('change', sync);
+  sync();
+}
+
 refreshRelease();
+setupEntrances();
