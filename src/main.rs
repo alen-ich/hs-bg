@@ -74,6 +74,14 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> eframe::Result {
+    // Setup runs this before Finish, even when "Launch Rollbert" is unchecked.
+    if std::env::args_os().skip(1).eq(["--enable-power-log"]) {
+        std::process::exit(match log_config::enable_power_log() {
+            Ok(false) => 0,
+            Ok(true) => 10, // Setup can suggest restarting an already running game.
+            Err(_) => 1,
+        });
+    }
     shortcut::on_startup();
     overlay::run()
 }

@@ -31,6 +31,10 @@ static class WizardTests {
         string root = Path.Combine(Path.GetTempPath(), "rollbert-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            // The verified client inherits this disposable profile, including on repair.
+            string profile = Path.Combine(root, "game profile");
+            Environment.SetEnvironmentVariable("LOCALAPPDATA", profile);
+            string config = Path.Combine(profile, @"Blizzard\Hearthstone\log.config");
             var assembly = Assembly.Load(File.ReadAllBytes(args[0]));
             var install = new WizardInstall(assembly);
             string home = Path.Combine(root, "Rollbert Тест 測試");
@@ -47,29 +51,36 @@ static class WizardTests {
             wizard.Item<CheckBox>("Menu").IsChecked = false;
             wizard.Advance();
             Require(wizard.Item<StackPanel>("Review").Visibility == Visibility.Visible, "Review not shown");
+            Require(wizard.Item<CheckBox>("PowerLog").IsChecked == true &&
+                wizard.Item<TextBlock>("Note").Text.Contains("Power.log"), "Power.log must default on");
             Preview(wizard.View, Path.Combine(work, "review.png"));
             wizard.Item<Button>("Back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             wizard.Item<Button>("Lang").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(wizard.Item<TextBox>("Folder").Text == home && wizard.Item<CheckBox>("Menu").IsChecked == false, "Lost options");
-            Require(!Directory.Exists(home), "Navigation changed files");
-            wizard.Item<CheckBox>("Desktop").IsChecked = false;
+            Require(!Directory.Exists(home) && !File.Exists(config), "Navigation changed files");
+            wizard.Item<CheckBox>("PowerLog").IsChecked = false;
             wizard.Advance();
-            if (System.Diagnostics.Process.GetProcessesByName("hs-bg-overlay").Length == 0) {
-                wizard.Advance();
-                var timeout = DateTime.UtcNow.AddSeconds(15);
-                while (!wizard.View.IsEnabled && DateTime.UtcNow < timeout) {
-                    Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.Background, new Action(delegate {}));
-                    System.Threading.Thread.Sleep(10);
-                }
-                Require(wizard.Item<StackPanel>("Complete").Visibility == Visibility.Visible,
-                    "Install did not finish. " + wizard.Item<TextBlock>("Error").Text);
-                Preview(wizard.View, Path.Combine(work, "complete.png"));
-                wizard.Item<CheckBox>("Launch").IsChecked = false;
-                wizard.Advance();
-            } else {
-                wizard.View.Close();
-                install.Apply(home, null, null, true);
-            }
+            Require(!wizard.Item<TextBlock>("Note").Text.Contains("Power.log"), "Ignoring Power.log opt-out");
+            wizard.Item<Button>("Back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            wizard.Item<CheckBox>("PowerLog").IsChecked = true;
+            wizard.Item<CheckBox>("Desktop").IsChecked = false;
+            wizard.Item<CheckBox>("Launch").IsChecked = false;
+            wizard.Advance();
+            FinishInstall(wizard);
+            Require(File.Exists(config) && wizard.Item<TextBlock>("LoggingResult").Text.Contains("Power.log enabled"),
+                "Installation did not configure Power.log before Finish");
+            Preview(wizard.View, Path.Combine(work, "complete.png"));
+            wizard.Advance();
+            TestLogging(home, config);
+            File.Delete(config);
+            var optOut = new Wizard(assembly);
+            optOut.Item<TextBox>("Folder").Text = home;
+            foreach (string name in new[] {"Desktop", "Menu", "Launch", "PowerLog"})
+                optOut.Item<CheckBox>(name).IsChecked = false;
+            optOut.Advance();
+            FinishInstall(optOut);
+            Require(!File.Exists(config), "Opt-out created a log.config");
+            optOut.Advance();
             string app = Path.Combine(home, Setup.App);
             string digest = Setup.Hash(Path.Combine(args[1], Setup.App));
             Require(Setup.Hash(app) == digest && !Directory.Exists(desktop) && !Directory.Exists(menu), "First install");
@@ -117,6 +128,39 @@ static class WizardTests {
             Registry.CurrentUser.DeleteSubKey(InstalledApp.Key, false);
             Directory.Delete(root, true);
         }
+    }
+
+    static void FinishInstall(Wizard wizard) {
+        wizard.Advance();
+        var timeout = DateTime.UtcNow.AddSeconds(20);
+        while (!wizard.View.IsEnabled && DateTime.UtcNow < timeout) {
+            Dispatcher.CurrentDispatcher.Invoke(DispatcherPriority.Background, new Action(delegate {}));
+            System.Threading.Thread.Sleep(10);
+        }
+        Require(wizard.Item<StackPanel>("Complete").Visibility == Visibility.Visible,
+            "Install did not finish. " + wizard.Item<TextBlock>("Error").Text);
+    }
+
+    static void TestLogging(string home, string config) {
+        string first = File.ReadAllText(config);
+        string folder = Path.GetDirectoryName(config);
+        Require(first.Contains("[Power]") && first.Contains("FilePrinting=true") &&
+            first.Contains("LogLevel=1") && first.Contains("Verbose=true"), "Incomplete Power.log settings");
+        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Ready &&
+            Directory.GetFiles(folder).Length == 1, "Repeated install rewrote settings");
+        string previous = "[Other]\r\nVerbose=false\r\n[Power]\r\nFilePrinting=false\r\nCustom=1";
+        File.WriteAllText(config, previous);
+        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Changed, "Repair failed");
+        string[] backups = Directory.GetFiles(folder, "log.config.rollbert-*.bak");
+        string repaired = File.ReadAllText(config);
+        Require(backups.Length == 1 && File.ReadAllText(backups[0]) == previous &&
+            repaired.StartsWith("[Other]\r\nVerbose=false\r\n[Power]") &&
+            repaired.Contains("FilePrinting=true") && repaired.Contains("Custom=1"), "Lost tracker settings");
+        string ambiguous = "[Power]\n[Power]\n";
+        File.WriteAllText(config, ambiguous);
+        Require(Setup.ConfigurePowerLog(home) == Setup.Logging.Failed &&
+            File.ReadAllText(config) == ambiguous, "Ambiguous config overwritten");
+        Console.WriteLine("PASS automatic Power.log, reinstall, backup, repair and invalid config");
     }
 
     static void TestRemoval(WizardInstall install, string root, string home, string desktop, string menu, string work) {

@@ -94,7 +94,13 @@ fn rules(text: &str) -> (Vec<&str>, Option<&str>, &str) {
 }
 
 // Measure with the same font, device scale and wrap rules used to draw.
-fn measure(dc: HDC, text: &str, size: i32, weight: u32, width: i32) -> io::Result<(i32, i32)> {
+pub(super) fn measure(
+    dc: HDC,
+    text: &str,
+    size: i32,
+    weight: u32,
+    width: i32,
+) -> io::Result<(i32, i32)> {
     if text.is_empty() {
         return Ok((0, 0));
     }
@@ -393,9 +399,9 @@ pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<cra
     let mut effect_h = 0;
     if !body.is_empty() || trigger.is_some() {
         let heading = trigger.unwrap_or(tr!("Эффект", "Effect"));
-        let (size, h) = fit(dc, heading, FW_SEMIBOLD, WIDTH, 64, 17)?;
+        let (size, h) = fit(dc, heading, FW_BOLD, WIDTH, 64, 18)?;
         let top = h + 24;
-        let (body_size, body_h) = fit(dc, body, FW_NORMAL, WIDTH, MAX_H - top - 16, 17)?;
+        let (body_size, body_h) = fit(dc, body, FW_SEMIBOLD, WIDTH, MAX_H - top - 16, 18)?;
         effect_h = top + body_h + 16;
         panel(dc, effect_h, INK)?;
         draw_label(
@@ -403,7 +409,7 @@ pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<cra
             heading,
             rect(16, 14, FACE_W - 16, 14 + h),
             size,
-            FW_SEMIBOLD,
+            FW_BOLD,
             ink(LIGHT),
             DT_WORDBREAK,
         )?;
@@ -412,7 +418,7 @@ pub(crate) fn render_face(card: &CardFace, art: Option<&[u8]>) -> io::Result<cra
             body,
             rect(16, top, FACE_W - 16, top + body_h + 1),
             body_size,
-            FW_NORMAL,
+            FW_SEMIBOLD,
             ink(TEXT),
             DT_WORDBREAK,
         )?;

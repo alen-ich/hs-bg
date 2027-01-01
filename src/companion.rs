@@ -55,6 +55,14 @@ pub(crate) enum MainTab {
     Settings,
 }
 impl MainTab {
+    pub(crate) fn initial(config: &crate::log_config::Status) -> Self {
+        if matches!(config, crate::log_config::Status::Ready) {
+            Self::Builds
+        } else {
+            Self::Match
+        }
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Match => tr!("Матч", "Match"),
@@ -170,7 +178,7 @@ pub(crate) fn sidebar(
     ctx: &egui::Context,
     tab: &mut MainTab,
     collapsed: &mut bool,
-    active: bool,
+    connected: bool,
     enabled: bool,
 ) {
     let narrow = ctx.screen_rect().width() < 820.;
@@ -277,14 +285,17 @@ pub(crate) fn sidebar(
                 }
                 ui.separator();
                 let (r, b) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+                if b.clicked() {
+                    *tab = MainTab::Match;
+                }
                 let c = r.left_center() + vec2(23., 0.);
                 let (color, msg) = if !enabled {
                     (MUTED, tr!("HUD выключен", "HUD off"))
-                } else if active {
+                } else if connected {
                     (GREEN, tr!("Игра подключена", "Game connected"))
                 } else {
-                    (GOLD, tr!("Ожидание игры", "Waiting for game"))
+                    (GOLD, tr!("Ждём матч", "Waiting for match"))
                 };
                 ui.painter()
                     .circle_filled(c, 8., tint(BACKGROUND, color, 14));
@@ -298,7 +309,8 @@ pub(crate) fn sidebar(
                         TEXT,
                     );
                 }
-                b.on_hover_text(format!("{msg}  ·  Ctrl+Shift+O"));
+                b.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr!("Открыть вкладку «Матч»", "Open the Match tab"));
             });
         });
 }

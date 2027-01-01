@@ -65,7 +65,7 @@ fn header(dc: HDC, spec: &MarkerSpec, filled: usize, total: usize) -> io::Result
             style,
             rect(33, 26, right, top - 3),
             15,
-            FW_NORMAL,
+            FW_SEMIBOLD,
             ink(TEXT),
         )?;
     } else {
@@ -220,7 +220,7 @@ pub(super) fn paint(dc: HDC, spec: &MarkerSpec, filled: usize, total: usize) -> 
             FW_SEMIBOLD,
             width,
             caption - 2,
-            if height < 90 { 13 } else { 15 },
+            if height < 90 { 14 } else { 16 },
         )?;
         let bottom = tile.bottom - caption;
         portrait(dc, icon, RECT { bottom, ..inside })?;
@@ -237,11 +237,20 @@ pub(super) fn paint(dc: HDC, spec: &MarkerSpec, filled: usize, total: usize) -> 
     let y = spec.ribbon_tile(0).bottom;
     if spec.height - y > 5 {
         fill(dc, &rect(12, y + 3, spec.width - 12, y + 4), ink(BORDER))?;
+        let size = if spec.height >= 180 { 15 } else { 14 };
+        let mut detail = spec.marker.detail.as_str();
+        while let Some((shorter, _)) = detail.rsplit_once("   /   ") {
+            let (width, _) = super::face::measure(dc, detail, size, FW_SEMIBOLD, 16384)?;
+            if width <= spec.width - 22 {
+                break;
+            }
+            detail = shorter;
+        }
         draw_text(
             dc,
-            &spec.marker.detail,
+            detail,
             rect(11, y + 3, spec.width - 11, spec.height - 1),
-            if spec.height >= 180 { 15 } else { 14 },
+            size,
             FW_SEMIBOLD,
             ink(TEXT),
         )?;

@@ -1,4 +1,4 @@
-//! Hearthstone reads log.config at startup. Only edit it on an explicit user action.
+//! Hearthstone reads log.config at startup. The installer and Match tab share this writer.
 use std::{
     env, fs,
     io::{self, Write},
@@ -114,6 +114,10 @@ fn enable(path: &Path) -> io::Result<bool> {
     result.map(|_| true)
 }
 
+pub(crate) fn enable_power_log() -> io::Result<bool> {
+    enable(&path()?)
+}
+
 pub(crate) enum Status {
     Ready,
     Missing,
@@ -134,7 +138,7 @@ impl Status {
     }
 
     pub(crate) fn enable(&mut self, game: Option<SystemTime>) {
-        *self = match path().and_then(|p| enable(&p)) {
+        *self = match enable_power_log() {
             Ok(true) => game.map_or(Self::Ready, Self::Restart),
             Ok(false) => Self::Ready,
             Err(e) => Self::Error(e.to_string()),

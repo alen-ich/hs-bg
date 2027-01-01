@@ -19,7 +19,7 @@ static MATCH_IDS: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct HeroPick {
     pub(crate) build: Option<u32>,
     pub(crate) offers: BTreeMap<u32, String>,
-    solo: bool,
+    game_type: Option<String>,
     pub(crate) confirmed: bool,
     choice_id: Option<u32>,
     collecting: bool,
@@ -28,8 +28,16 @@ pub(crate) struct HeroPick {
 }
 
 impl HeroPick {
+    pub(crate) fn solo(&self) -> bool {
+        self.game_type.as_deref() == Some("GT_BATTLEGROUNDS")
+    }
+
+    pub(crate) fn unsupported_mode(&self) -> bool {
+        self.game_type.is_some() && !self.solo()
+    }
+
     pub(crate) fn visible(&self) -> bool {
-        self.solo && self.choice_id.is_some() && !self.collecting && !self.offers.is_empty()
+        self.solo() && self.choice_id.is_some() && !self.collecting && !self.offers.is_empty()
     }
 
     fn event(&mut self, method: &str, event: &str) {
@@ -47,7 +55,7 @@ impl HeroPick {
                 self.offers.clear();
                 let mulligan = token(event, "ChoiceType=") == Some("MULLIGAN")
                     && token(event, "CountMax=") == Some("1");
-                self.choice_id = if self.solo && mulligan {
+                self.choice_id = if self.solo() && mulligan {
                     number(event, "id=")
                 } else {
                     None
@@ -69,7 +77,7 @@ impl HeroPick {
         self.collecting = false;
         if method == "GameState.DebugPrintGame()" {
             if let Some(kind) = event.strip_prefix("GameType=") {
-                self.solo = kind == "GT_BATTLEGROUNDS";
+                self.game_type = Some(kind.to_owned());
             } else if let Some(build) = event.strip_prefix("BuildNumber=") {
                 self.build = build.parse().ok();
             }
@@ -129,7 +137,7 @@ pub(crate) struct MatchLog {
 
 impl MatchLog {
     pub(crate) fn hero_id(&self) -> Option<&str> {
-        if self.pick.solo && !self.pick.visible() && !self.capped {
+        if self.pick.solo() && !self.pick.visible() && !self.capped {
             self.recruit
                 .local_hero_id()
                 .or(self.pick.selected.as_deref())
@@ -155,7 +163,10 @@ impl MatchLog {
                 .pick
                 .build
                 .filter(|_| {
-                    self.pick.solo && self.pick.confirmed && !self.capped && !self.recruit.complete
+                    self.pick.solo()
+                        && self.pick.confirmed
+                        && !self.capped
+                        && !self.recruit.complete
                 })
                 .map(|build| {
                     Box::new(Interrupted {
@@ -183,7 +194,7 @@ impl MatchLog {
         }
         if method.starts_with("PowerTaskList.") {
             // Playback events may occur between two authoritative hero/option rows.
-            if method == "PowerTaskList.DebugPrintPower()" && self.pick.solo {
+            if method == "PowerTaskList.DebugPrintPower()" && self.pick.solo() {
                 self.recruit.task_power(event);
             }
             return;
@@ -202,14 +213,14 @@ impl MatchLog {
                 if self.pick.collecting && event.starts_with("Entities[") {
                     self.recruit.choice_entity(event);
                 }
-                if self.pick.solo {
+                if self.pick.solo() {
                     self.recruit.entity_choices(event);
                 }
             }
-            "GameState.DebugPrintEntitiesChosen()" if self.pick.solo => {
+            "GameState.DebugPrintEntitiesChosen()" if self.pick.solo() => {
                 self.recruit.entities_chosen(event)
             }
-            "GameState.DebugPrintOptions()" if self.pick.solo => {
+            "GameState.DebugPrintOptions()" if self.pick.solo() => {
                 self.recruit.options(event);
                 if event.starts_with("id=")
                     && self.pick.build.is_some()
@@ -235,14 +246,14 @@ impl MatchLog {
     pub(crate) fn result(
         &self,
     ) -> Option<(&'static str, Option<&crate::recruit::RecruitSnapshot>)> {
-        if self.capped || !self.pick.solo {
+        if self.capped || !self.pick.solo() {
             return None;
         }
         self.recruit.result()
     }
 
     pub(crate) fn hud_view(&self) -> Option<RecruitView<'_>> {
-        if self.capped || !self.pick.solo || self.pick.visible() {
+        if self.capped || !self.pick.solo() || self.pick.visible() {
             return None;
         }
         self.recruit.playback_view().or_else(|| self.recruit_view())
@@ -258,7 +269,7 @@ impl MatchLog {
     }
 
     pub(crate) fn recruit_view(&self) -> Option<RecruitView<'_>> {
-        if self.capped || !self.pick.solo || self.pick.visible() {
+        if self.capped || !self.pick.solo() || self.pick.visible() {
             return None;
         }
         self.recruit.view(self.pick.confirmed)
@@ -275,13 +286,14 @@ pub(crate) struct LogReader {
     pub(crate) offset: u64,
     pending: Vec<u8>,
     caught_up: bool,
+    pub(crate) read_failed: bool,
     last_read: Option<Instant>,
     last_discovery: Option<Instant>,
 }
 
 impl LogReader {
     pub(crate) fn catching_up(&self) -> bool {
-        self.file.is_some() && !self.caught_up
+        self.file.is_some() && !self.caught_up && !self.read_failed
     }
 
     pub(crate) fn poll(&mut self, directory: &Path, started: SystemTime, archive: Option<&Path>) {
@@ -314,8 +326,10 @@ impl LogReader {
             .is_none_or(|last| now.duration_since(last) >= READ_INTERVAL)
         {
             self.last_read = Some(now);
+            self.read_failed = false;
             if let Err(error) = self.read_chunk() {
                 self.reset_tail();
+                self.read_failed = true;
                 eprintln!("Could not read Hearthstone Power.log: {error}");
             }
         }
@@ -328,6 +342,7 @@ impl LogReader {
         self.offset = 0;
         self.pending.clear();
         self.caught_up = false;
+        self.read_failed = false;
         self.game = MatchLog::default();
     }
 
@@ -447,6 +462,57 @@ mod tests {
     }
 
     use super::{LogReader, MatchLog};
+
+    #[test]
+    fn waiting_for_a_fresh_log_recovers_after_a_read_error_and_detects_solo() -> std::io::Result<()>
+    {
+        use std::{fs, io::Write, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!("rollbert-connect-{}", std::process::id()));
+        let session = root.join("Hearthstone_2027_01_01_12_00_00");
+        fs::create_dir_all(&session)?;
+        let file = session.join("Power.log");
+        let mut reader = LogReader::default();
+        let started = SystemTime::UNIX_EPOCH;
+        reader.poll(&root, started, None);
+        assert!(reader.source().is_none());
+
+        fs::write(&file, "")?;
+        reader.last_discovery = None;
+        reader.last_read = None;
+        reader.poll(&root, started, None);
+        assert_eq!(reader.source(), Some(file.as_path()));
+        assert_eq!(reader.offset, 0);
+        assert!(!reader.catching_up() && !reader.read_failed);
+
+        fs::remove_file(&file)?;
+        reader.last_discovery = Some(std::time::Instant::now());
+        reader.last_read = None;
+        reader.poll(&root, started, None);
+        assert!(reader.read_failed && !reader.catching_up());
+
+        fs::write(
+            &file,
+            "D 00 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS_DUO\n",
+        )?;
+        reader.last_read = None;
+        reader.poll(&root, started, None);
+        assert!(!reader.read_failed);
+        assert!(reader.game.pick.unsupported_mode() && !reader.game.pick.visible());
+        fs::OpenOptions::new().append(true).open(&file)?.write_all(concat!(
+            "D 00 GameState.DebugPrintPower() - CREATE_GAME\n",
+            "D 00 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS\n",
+            "D 00 GameState.DebugPrintEntityChoices() - id=1 ChoiceType=MULLIGAN CountMax=1\n",
+            "D 00 GameState.DebugPrintEntityChoices() - Entities[0]=[entityName=Hero id=80 zone=HAND zonePos=1 cardId=HERO player=2]\n",
+            "D 00 GameState.DebugPrintPower() - BLOCK_END\n",
+        ).as_bytes())?;
+        reader.last_read = None;
+        reader.poll(&root, started, None);
+        assert!(reader.game.pick.visible() && !reader.game.pick.unsupported_mode());
+        fs::remove_file(file)?;
+        fs::remove_dir(session)?;
+        fs::remove_dir(root)
+    }
 
     #[test]
     fn only_shows_a_solo_offer_between_its_options_and_confirmation() {

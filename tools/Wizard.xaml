@@ -58,6 +58,7 @@
         <TextBlock Name="Hint" Foreground="#6E6476" FontSize="13" Margin="0,7,0,5"/>
         <CheckBox Name="Desktop" IsChecked="True"/>
         <CheckBox Name="Menu" IsChecked="True"/>
+        <CheckBox Name="PowerLog" IsChecked="True"/>
       </StackPanel>
       <StackPanel Name="Review" Visibility="Collapsed">
         <Border CornerRadius="8" Background="#F3EFF6" Padding="16,13">
@@ -67,6 +68,7 @@
       </StackPanel>
       <StackPanel Name="Complete" Visibility="Collapsed">
         <TextBlock Name="Result" LineHeight="23" Margin="0,0,0,12"/>
+        <TextBlock Name="LoggingResult" Foreground="#605669" LineHeight="21"/>
         <CheckBox Name="Launch" IsChecked="True"/>
       </StackPanel>
       <StackPanel Name="Removal" Visibility="Collapsed">
