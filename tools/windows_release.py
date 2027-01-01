@@ -149,14 +149,14 @@ def publish(tag, commit, digest, previews=""):
                             "Панель сохраняет выбранный масштаб на небольших экранах. Текст стал крупнее и контрастнее. "
                             "Закреплённая сборка видна до начала матча и при наведении на карты магазина. "
                             "Компактные проценты прошлого боя остаются во время покупок. Это можно отключить в настройках.\n\n"
-                            "Мастер установки по умолчанию включает Power.log и сохраняет копию существующего log.config перед изменением. "
+                            "Мастер установки по умолчанию включает Power.log и снимает лимит размера журнала для длинных матчей. Перед изменением log.config и client.config мастер сохраняет их копии. Чтобы применить настройку после автообновления, запустите rollbert-setup.exe вручную. "
                             "Если игра была открыта, перезапустите Hearthstone после матча.\n\n"
                             "Rollbert will download updates automatically and ask you to restart. Choose Later to restart from Settings. "
                             "Upgrading from an older version requires the wizard once more.\n\n"
                             "The panel keeps your chosen scale on smaller screens. Text is larger and clearer. "
                             "Pinned builds stay visible before a match and while hovering over shop cards. "
                             "A compact strip shows the previous fight’s odds during recruitment. You can turn it off in Settings.\n\n"
-                            "Setup enables Power.log by default and backs up an existing log.config before changing it. "
+                            "Setup now enables Power.log and removes the log size limit by default for long matches. It backs up log.config and client.config before changing them. After an automatic update, run rollbert-setup.exe manually to apply this setting. "
                             "If Hearthstone was open, restart it after your match.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)

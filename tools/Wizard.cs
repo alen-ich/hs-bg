@@ -77,16 +77,16 @@ sealed class Wizard {
         Hint();
         Item<CheckBox>("Desktop").Content = Text("Создать ярлык на рабочем столе", "Create a desktop shortcut");
         Item<CheckBox>("Menu").Content = Text("Добавить Rollbert в меню «Пуск»", "Add Rollbert to the Start menu");
-        Item<CheckBox>("PowerLog").Content = Text("Включить Power.log в Hearthstone для подсказок в матче",
-            "Enable Hearthstone Power.log for in-game tips");
+        Item<CheckBox>("PowerLog").Content = Text("Включить Power.log в Hearthstone и снять лимит размера",
+            "Enable Hearthstone Power.log and remove the size limit");
         string links = Checked("Desktop") ? Text("рабочий стол", "desktop") : "";
         if (Checked("Menu")) links += (links.Length > 0 ? ", " : "") + Text("меню «Пуск»", "Start menu");
         Label("Summary", Folder.Text + "\n" + (links.Length == 0 ?
             Text("Без новых ярлыков", "No new shortcuts") : Text("Ярлыки — ", "Shortcuts — ") + links));
         Label("Note", Text("Установка только для вашей учётной записи. Настройки и история матчей сохранятся.",
             "Rollbert will be installed for your account. Your settings and match history will be kept.") +
-            (Checked("PowerLog") ? Text("\nRollbert включит запись Power.log и сохранит копию log.config перед изменением.",
-            "\nRollbert will enable Power.log and back up any existing log.config before changing it.") : "") +
+            (Checked("PowerLog") ? Text("\nRollbert включит Power.log без ограничения размера и сохранит копии log.config и client.config перед изменением. Windows может запросить права администратора.",
+            "\nRollbert will enable Power.log without a size limit and back up log.config and client.config before changing them. Windows may ask for administrator permission.") : "") +
             (install.Direct ? Text("\nДля обновления в этой папке используйте rollbert-setup.exe.",
             "\nUse rollbert-setup.exe to update Rollbert in this folder.") : ""));
         Label("Result", Text("Папка приложения\n", "Installation folder\n") + Folder.Text);
@@ -131,7 +131,7 @@ sealed class Wizard {
                     Exception failure = null;
                     try {
                         install.Apply(folder, desktop, menu, russian);
-                        if (enableLog) logging = Setup.ConfigurePowerLog(folder);
+                        if (enableLog) logging = Setup.ConfigurePowerLog();
                     }
                     catch (Exception ex) { failure = ex; }
                     View.Dispatcher.BeginInvoke(new Action(delegate {
@@ -158,6 +158,7 @@ sealed class Wizard {
 
     [STAThread]
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == HearthstoneLogging.LimitCommand) return HearthstoneLogging.ElevatedMain();
         try {
             bool restart = args.Length == 3 && args[0] == "--restart-update";
             if (restart || (args.Length == 2 && args[0] == "--update")) {

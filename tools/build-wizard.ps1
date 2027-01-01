@@ -38,7 +38,7 @@ $uninstall = Join-Path $work 'rollbert-uninstall.exe'
 & $compiler @options /target:winexe /main:Uninstall "/out:$uninstall" @shared "$PSScriptRoot\Uninstall.cs" "/resource:$PSScriptRoot\Wizard.xaml,Wizard.xaml" "/resource:$root\branding\rollbert\rollbert.png,rollbert.png"
 if ($LASTEXITCODE) { throw 'Uninstaller compilation failed.' }
 $resources += "/resource:$uninstall,rollbert-uninstall.exe"
-$sources = $shared + @("$PSScriptRoot\RollbertShortcut.cs","$PSScriptRoot\Setup.cs","$PSScriptRoot\GitHubUpdate.cs","$PSScriptRoot\Wizard.cs","$PSScriptRoot\WizardInstall.cs")
+$sources = $shared + @("$PSScriptRoot\RollbertShortcut.cs","$PSScriptRoot\Setup.cs","$PSScriptRoot\HearthstoneLogging.cs","$PSScriptRoot\GitHubUpdate.cs","$PSScriptRoot\Wizard.cs","$PSScriptRoot\WizardInstall.cs")
 $exe = Join-Path $work 'rollbert-setup.exe'
 $tests = Join-Path $work 'WizardTests.exe'
 & $compiler @options /target:winexe /main:Wizard "/out:$exe" @resources @sources

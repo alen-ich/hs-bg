@@ -6,7 +6,7 @@ $options = @(
     "/win32icon:$PSScriptRoot\..\branding\rollbert\rollbert.ico",
     '/reference:System.Net.Http.dll,System.IO.Compression.dll,System.Web.Extensions.dll'
 )
-$sources = @("$PSScriptRoot\RollbertShortcut.cs", "$PSScriptRoot\Setup.cs", "$PSScriptRoot\GitHubUpdate.cs")
+$sources = @("$PSScriptRoot\RollbertShortcut.cs", "$PSScriptRoot\Setup.cs","$PSScriptRoot\HearthstoneLogging.cs", "$PSScriptRoot\GitHubUpdate.cs")
 $tests = Join-Path $PSScriptRoot '..\target\SetupTests.exe'
 New-Item -ItemType Directory -Force -Path (Split-Path $tests -Parent) | Out-Null
 $version = (Select-String -LiteralPath "$PSScriptRoot\..\Cargo.toml" -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
