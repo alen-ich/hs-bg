@@ -809,6 +809,10 @@ impl Overlay {
             .hero_context()
             .filter(|_| self.stats.live_patch() == self.builds.snapshot().map(|s| &s.patch));
         let mut view = crate::meta_ui::View {
+            shop: match self.log.game.hud_view() {
+                Some(RecruitView::Tavern(s)) if self.usable() => Some((s, &self.log.game.recruit)),
+                _ => None,
+            },
             feed: &self.builds,
             hero,
             art: &self.art,
@@ -1684,7 +1688,10 @@ impl Overlay {
         brief: bool,
     ) {
         if !brief {
-            hud::small(ui, tr!("Цена · доля силы стола", "Sale price · board share"));
+            hud::small(
+                ui,
+                tr!("Цена · доля силы стола", "Sale price · board share"),
+            );
         }
         if let PurchaseHint::SellForPower {
             sell,
@@ -2775,7 +2782,7 @@ impl Overlay {
                     PurchaseHint::Buy { card, .. } | PurchaseHint::BuySpell { card, .. }
                         if self.settings.show_purchase =>
                     {
-                        Some(card.entity_id)
+                        Some((card.entity_id, card.slot))
                     }
                     _ => None,
                 };
@@ -2783,7 +2790,7 @@ impl Overlay {
                     let build = self.highlighted_build();
                     for (card, rect) in s.shop.iter().zip(rects) {
                         let fit = offer_fit(card, s, hero.as_ref(), &self.plan.focus);
-                        let selected = chosen == Some(card.entity_id);
+                        let selected = chosen == Some((card.entity_id, card.slot));
                         let pin = self.library.marked(card, &self.art, recruit.lobby_races())
                             || card
                                 .card_id
@@ -2814,7 +2821,7 @@ impl Overlay {
                             } if selected && reserve.entity_id == card.entity_id => Some(Marker {
                                 title: tr!("В ЗАПАС", "HOLD").into(),
                                 detail: String::new(),
-                                accent: Accent::Bundle,
+                                accent: Accent::Buy,
                             }),
                             PurchaseHint::SellFor { target, .. }
                                 if self.settings.show_purchase

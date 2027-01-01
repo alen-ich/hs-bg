@@ -6,6 +6,7 @@ use crate::{
     hud::{
         self, BACKGROUND, BORDER, GOLD, MUTED, RAISED, SURFACE, TEXT, semibold, tier_color, tint,
     },
+    planner::{Fit, build_fit},
 };
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
@@ -14,12 +15,17 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct Browser {
+    scope: Scope,
     query: String,
     tier: Option<String>,
     expanded: Option<String>,
     reveal_expanded: bool,
 }
 pub(crate) struct View<'a> {
+    pub shop: Option<(
+        &'a crate::recruit::RecruitSnapshot,
+        &'a crate::recruit::RecruitLog,
+    )>,
     pub feed: &'a BuildsFeed,
     pub hero: Option<HeroContext<'a>>,
     pub lobby: Option<&'a BTreeMap<String, bool>>,
@@ -27,12 +33,72 @@ pub(crate) struct View<'a> {
     pub pin: Option<&'a str>,
     pub grid: bool,
 }
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Lobby,
+    Mine,
+    All,
+}
+
+// Limit correction to a single edit in a card name. Never rewrite a user's query silently.
+fn near_word(query: &str, word: &str) -> bool {
+    let mut a = query.chars();
+    let mut b = word.chars();
+    let order = a.clone().count().cmp(&b.clone().count());
+    loop {
+        let (x, y) = (a.next(), b.next());
+        if x != y {
+            return match order {
+                std::cmp::Ordering::Equal => a.eq(b),
+                std::cmp::Ordering::Less => x.into_iter().chain(a).eq(b),
+                std::cmp::Ordering::Greater => a.eq(y.into_iter().chain(b)),
+            };
+        }
+        if x.is_none() {
+            return false;
+        }
+    }
+}
+
+fn correction(rows: &[&Build], art: &Art, q: &str) -> Option<String> {
+    if !(4..=32).contains(&q.chars().count()) || q.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut best = None;
+    for b in rows {
+        for key in b.core.iter().chain(&b.synergy).chain(&b.commit) {
+            let ru = b.id(key).and_then(|id| art.catalogue.as_ref()?.ru.get(id));
+            for name in std::iter::once(key.as_str()).chain(ru.map(|f| f.name.as_str())) {
+                for word in name.split_whitespace() {
+                    let lower = word.to_lowercase();
+                    if lower == q {
+                        return None;
+                    }
+                    if near_word(q, &lower) && (best.is_none() || lower.starts_with(q)) {
+                        best = Some(word.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
 fn matches(b: &Build, q: &str, tier: Option<&str>) -> bool {
     if tier.is_some() && tier != b.tier.as_deref() {
         return false;
     }
+    let alias = match q {
+        "мехи" | "мех" => Some("MECHANICAL"),
+        "мурлы" => Some("MURLOC"),
+        "элемы" => Some("ELEMENTAL"),
+        "драки" => Some("DRAGON"),
+        _ => None,
+    };
     let contains = |s: &str| s.to_lowercase().contains(q);
     q.is_empty()
+        || alias.is_some_and(|race| b.race == Some(race))
         || contains(&b.title)
         || contains(&crate::i18n::build_ru(&b.title))
         || b.race.is_some_and(|k| {
@@ -421,7 +487,43 @@ impl Browser {
             return pin;
         };
         let hero = v.hero.as_ref();
-        let mut rows = ranked_builds(&data.rows, v.lobby, hero);
+        if self.scope == Scope::Mine && v.shop.is_none() {
+            self.scope = Scope::Lobby;
+        }
+        let previous_scope = self.scope;
+        if v.shop.is_some() || v.lobby.is_some_and(|l| !l.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                if v.shop.is_some() {
+                    ui.selectable_value(
+                        &mut self.scope,
+                        Scope::Mine,
+                        tr!("Подходят мне", "Fits my board"),
+                    );
+                }
+                ui.selectable_value(
+                    &mut self.scope,
+                    Scope::Lobby,
+                    tr!("Доступны в лобби", "In lobby"),
+                );
+                ui.selectable_value(&mut self.scope, Scope::All, tr!("Все сборки", "All builds"));
+            });
+        }
+        let lobby = if self.scope == Scope::All {
+            None
+        } else {
+            v.lobby
+        };
+        let mut rows = ranked_builds(&data.rows, lobby, hero);
+        let mut fits = BTreeMap::new();
+        if let Some((shop, log)) = v.shop {
+            for b in &rows {
+                fits.insert(b.title.as_str(), build_fit(shop, b, |c| log.card_name(c)));
+            }
+            if self.scope == Scope::Mine {
+                rows.retain(|b| fits[b.title.as_str()] != Fit::default());
+                rows.sort_by_key(|b| std::cmp::Reverse(fits[b.title.as_str()]));
+            }
+        }
         let count = rows.len();
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!("Мета сборок", "Builds")).font(semibold(27.)));
@@ -554,7 +656,15 @@ impl Browser {
                 }
             });
         });
-        let q = self.query.trim().to_lowercase();
+        let mut q = self.query.trim().to_lowercase();
+        if let Some(word) = correction(&rows, v.art, &q)
+            && ui
+                .small_button(tf!("Искать «{word}»?", "Search for “{word}”?"))
+                .clicked()
+        {
+            q = word.to_lowercase();
+            self.query = word;
+        }
         ui.horizontal_wrapped(|ui| {
             for t in [
                 None,
@@ -610,7 +720,7 @@ impl Browser {
                 ui,
                 tf!("Сборки   {} / {count}", "Builds   {} / {count}", rows.len()),
             );
-            if count != data.rows.len() {
+            if lobby.is_some_and(|l| data.rows.iter().any(|b| !b.allowed(l))) {
                 hud::small(ui, tr!("С учётом рас лобби", "Filtered by lobby types"));
             }
             if hero.is_some() {
@@ -621,7 +731,8 @@ impl Browser {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("build-rows")
             .auto_shrink([false, false]);
-        if before != (self.query.clone(), self.tier.clone(), v.grid) {
+        if previous_scope != self.scope || before != (self.query.clone(), self.tier.clone(), v.grid)
+        {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         // Measure on the frame after the click. An old panel above the
@@ -635,6 +746,7 @@ impl Browser {
                     .clicked()
                 {
                     self.tier = None;
+                    self.scope = Scope::All;
                     self.query.clear();
                 }
                 return;
@@ -664,7 +776,7 @@ impl Browser {
                         vec2(tile_w, line.height()),
                     );
                     if ui.is_rect_visible(r) {
-                        self.tile(ui, v, b, r, &mut pin);
+                        self.tile(ui, v, b, r, &mut pin, fits.get(b.title.as_str()));
                     }
                 }
                 if let Some(b) = group
@@ -736,7 +848,15 @@ impl Browser {
         });
         pin
     }
-    fn tile(&mut self, ui: &mut Ui, v: &View<'_>, b: &Build, r: Rect, pin: &mut Option<String>) {
+    fn tile(
+        &mut self,
+        ui: &mut Ui,
+        v: &View<'_>,
+        b: &Build,
+        r: Rect,
+        pin: &mut Option<String>,
+        fit: Option<&Fit>,
+    ) {
         let id = ui.id().with(&b.title);
         let favorite = v.pin == Some(&b.title);
         let open = self.expanded.as_deref() == Some(&b.title);
@@ -857,7 +977,25 @@ impl Browser {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("  ·  ");
-        clipped(ui, label_rect(y + 13.), &sub, 13., MUTED);
+        if let Some(fit) = fit.filter(|_| !b.core.is_empty()) {
+            let (n, total, buy) = (fit.owned, b.core.len(), fit.affordable);
+            let status = tf!(
+                "Ядро {n}/{total} · Доступно {buy}",
+                "Core {n}/{total} · Can buy {buy}"
+            );
+            clipped(
+                ui,
+                label_rect(y + 13.),
+                &status,
+                13.,
+                if n > 0 { hud::GREEN } else { MUTED },
+            );
+            if ui.rect_contains_pointer(label_rect(y + 13.)) {
+                hit.clone().on_hover_text(&sub);
+            }
+        } else {
+            clipped(ui, label_rect(y + 13.), &sub, 13., MUTED);
+        }
         let mut hover = None;
         for (i, name) in b.core.iter().take(n).enumerate() {
             let rect = Rect::from_min_size(
@@ -955,9 +1093,26 @@ mod tests {
         }
     }
     #[test]
+    fn correction_accepts_only_one_edit() {
+        assert!(near_word("бран", "бранн"));
+        assert!(near_word("браннн", "бранн"));
+        assert!(near_word("бронн", "бранн"));
+        assert!(!near_word("бранн", "бранн"));
+        assert!(!near_word("бран", "бронн"));
+    }
+
+    #[test]
     fn finds_cards_and_russian_tribes_inside_the_selected_tier() {
         let b = sample_build();
-        for q in ["magnetic", "third", "механизм", "upgrade", "deflect", ""] {
+        for q in [
+            "magnetic",
+            "third",
+            "мехи",
+            "механизм",
+            "upgrade",
+            "deflect",
+            "",
+        ] {
             assert!(matches(&b, q, Some("A")));
             assert!(!matches(&b, q, Some("S")));
         }
@@ -1088,6 +1243,7 @@ mod tests {
                 let mut v = View {
                     feed: &feed,
                     hero: None,
+                    shop: None,
                     lobby: None,
                     art: &art,
                     pin: Some("Magnetic engine with a very long build title that should truncate"),
@@ -1156,6 +1312,7 @@ mod tests {
                             &mut View {
                                 feed: &feed,
                                 hero: None,
+                                shop: None,
                                 lobby: None,
                                 art: &art,
                                 pin: Some("Test"),
@@ -1214,6 +1371,7 @@ mod tests {
             let mut view = View {
                 feed: &feed,
                 hero: None,
+                shop: None,
                 lobby: None,
                 art: &art,
                 pin: None,
@@ -1291,6 +1449,7 @@ mod tests {
         let mut view = View {
             feed: &feed,
             hero: None,
+            shop: None,
             lobby: None,
             art: &art,
             pin: None,

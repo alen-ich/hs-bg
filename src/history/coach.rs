@@ -360,37 +360,49 @@ pub(crate) fn highlight(ui: &mut Ui, turns: &[Turn], compact: bool) {
             )
         },
     );
-    if !compact
-        && t.rules == VERSION
-        && let Some(e) = &t.evidence
-    {
-        hud::small(
-            ui,
-            tf!(
-                "После действия осталось бы {} зол. · по данным конца хода",
-                "{} gold would remain · based on end-of-turn data",
-                gold - o.cost
-            ),
-        );
-        for (i, on) in flags(t).into_iter().enumerate() {
-            if on {
-                hud::small(ui, topics()[i].1);
-            }
-        }
-        if e.power
-            && let Some(p) = e.power_cost
-        {
-            hud::small(
-                ui,
-                tf!(
-                    "Цена доступной силы героя — {p} зол.",
-                    "Available Hero Power costs {p} gold"
-                ),
-            );
-        }
-    }
-    if !compact && !t.actions.is_empty() {
-        hud::small(ui, super::action_list(t));
+    if !compact {
+        egui::CollapsingHeader::new(tf!("Разобрать ход {}", "Review turn {}", t.turn))
+            .id_salt(("review-focus", t.turn))
+            .show(ui, |ui| {
+                if let Some(tier) = t.tier {
+                    ui.label(tf!(
+                        "Таверна {tier} · Стол {}/7",
+                        "Tier {tier} · Board {}/7",
+                        t.slots
+                    ));
+                }
+                if t.rules == VERSION
+                    && let Some(e) = &t.evidence
+                {
+                    hud::small(
+                        ui,
+                        tf!(
+                            "После действия осталось бы {} зол. · по данным конца хода",
+                            "{} gold would remain · based on end-of-turn data",
+                            gold - o.cost
+                        ),
+                    );
+                    for (i, on) in flags(t).into_iter().enumerate() {
+                        if on {
+                            hud::small(ui, topics()[i].1);
+                        }
+                    }
+                    if e.power
+                        && let Some(p) = e.power_cost
+                    {
+                        hud::small(
+                            ui,
+                            tf!(
+                                "Цена доступной силы героя — {p} зол.",
+                                "Available Hero Power costs {p} gold"
+                            ),
+                        );
+                    }
+                }
+                if !t.actions.is_empty() {
+                    hud::small(ui, super::action_list(t));
+                }
+            });
     }
 }
 pub(super) fn review(ui: &mut Ui, r: &Record) {
