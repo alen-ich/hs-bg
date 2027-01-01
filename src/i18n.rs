@@ -62,6 +62,8 @@ struct Index {
 
 thread_local! {
     static INDEX: RefCell<Index> = RefCell::default();
+    static GUIDES: RefCell<Weak<crate::compositions::Builds>> = const { RefCell::new(Weak::new()) };
+
 }
 
 // Older matches contain only the printed card name for some actions.
@@ -151,6 +153,30 @@ pub fn tribe(tribe: &str) -> String {
         .join(" / ")
 }
 
+pub(crate) fn guides(builds: Option<&Arc<crate::compositions::Builds>>) {
+    GUIDES.with_borrow_mut(|slot| {
+        if builds.is_none_or(|b| slot.as_ptr() != Arc::as_ptr(b)) {
+            *slot = builds.map(Arc::downgrade).unwrap_or_default();
+        }
+    });
+}
+
+fn localized_title(key: &str, english: bool) -> Option<String> {
+    if !key.starts_with("TC ") {
+        return None;
+    }
+    GUIDES.with_borrow(|slot| {
+        let source = slot.upgrade()?;
+        let row = source.rows.iter().find(|b| b.title == key)?;
+        row.guide
+            .as_ref()?
+            .prose
+            .as_ref()?
+            .title(english)
+            .map(str::to_owned)
+    })
+}
+
 pub fn build_key(title: &str) -> &str {
     match title {
         "No direction" => "Без направления",
@@ -167,6 +193,9 @@ pub fn build(title: &str) -> String {
     if !english() {
         return build_ru(key);
     }
+    if let Some(name) = localized_title(key, true) {
+        return name;
+    }
     match key {
         "Несколько сборок" => "Multiple builds",
         "Без направления" => "No direction",
@@ -179,6 +208,17 @@ pub fn build(title: &str) -> String {
     .to_owned()
 }
 pub fn build_ru(title: &str) -> String {
+    if let Some(name) = localized_title(title, false) {
+        return name;
+    }
+    if title.starts_with("TC ")
+        && let Some((id, card)) = title.split_once(" · ")
+    {
+        return format!("{id} · {}", name(card));
+    }
+    if let Some(name) = crate::tavern_compass::guides::russian(title) {
+        return name.into();
+    }
     let title = build_key(title);
     if title == "Eclectic Lightfang" {
         return "Солянка · Клыки Света".into();

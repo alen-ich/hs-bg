@@ -205,6 +205,8 @@ pub(crate) struct Focus {
     pub title: Option<String>,
     race: Option<String>,
     roles: std::collections::BTreeMap<String, Role>,
+    pub(crate) warp: Vec<String>,
+    other_races: Vec<&'static str>,
     pub established: bool,
     pub menagerie: bool,
     pub direction_title: Option<String>,
@@ -336,7 +338,7 @@ impl Focus {
     }
 
     pub fn matches_race(&self, race: &str) -> bool {
-        self.race.as_deref() == Some(race)
+        self.race.as_deref() == Some(race) || self.other_races.contains(&race)
     }
 
     fn on_board<'a>(
@@ -395,6 +397,21 @@ impl Focus {
         Self {
             title: Some(b.title.clone()),
             race: b.race.map(str::to_owned),
+            other_races: b
+                .guide
+                .as_ref()
+                .map(|g| g.races.iter().skip(1).copied().collect())
+                .unwrap_or_default(),
+            warp: b
+                .guide
+                .as_ref()
+                .map(|g| {
+                    g.warp
+                        .iter()
+                        .filter_map(|name| b.id(name).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
             roles,
             pinned: Default::default(),
             protected: Default::default(),
@@ -653,7 +670,12 @@ pub(crate) fn evaluate_for_hero<'a>(
                 inferred = Some(b);
                 strongest = evidence;
                 tied = false;
-            } else if evidence == strongest {
+            } else if evidence == strongest
+                && inferred.is_none_or(|other| {
+                    other.core.len() != b.core.len()
+                        || !b.core.iter().all(|n| other.core.contains(n))
+                })
+            {
                 tied = true;
             }
         }
@@ -709,7 +731,7 @@ pub(crate) fn evaluate_for_hero<'a>(
     if pin.is_none() && build.is_none() {
         plan.pivot = alternatives
             .iter()
-            .filter(|ev| power_tribe.is_none() || ev.build.race == power_tribe)
+            .filter(|ev| power_tribe.is_none_or(|r| ev.build.has_race(r)))
             .min_by_key(|ev| std::cmp::Reverse(ev.rank()))
             .map(Evidence::suggestion);
         return plan;
@@ -1285,6 +1307,7 @@ mod tests {
     use super::*;
     fn build(title: &str, keys: &[&str]) -> Build {
         Build {
+            guide: None,
             description: None,
             title: title.into(),
             core: keys.iter().map(|k| k.to_string()).collect(),

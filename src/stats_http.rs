@@ -32,11 +32,6 @@ impl LivePatch {
         }
         Ok(start)
     }
-
-    pub(crate) fn includes(&self, at: OffsetDateTime, now: OffsetDateTime) -> bool {
-        self.start(now)
-            .is_ok_and(|start| at >= start && at <= now + CLOCK_TOLERANCE)
-    }
 }
 
 pub(crate) fn get_json<T: DeserializeOwned>(agent: &Agent, url: &str) -> Result<T, Failure> {
@@ -48,30 +43,6 @@ pub(crate) fn get_json<T: DeserializeOwned>(agent: &Agent, url: &str) -> Result<
         .with_config()
         .limit(8 * 1024 * 1024)
         .read_json()?)
-}
-
-pub(crate) struct Refresh<T> {
-    pub(crate) patch: Option<LivePatch>,
-    pub(crate) data: Result<T, Failure>,
-}
-
-pub(crate) fn refresh_for_patch<T>(
-    agent: &Agent,
-    load: impl FnOnce(&LivePatch) -> Result<T, Failure>,
-) -> Refresh<T> {
-    match LivePatch::fetch(agent) {
-        Ok(patch) => {
-            let data = load(&patch);
-            Refresh {
-                patch: Some(patch),
-                data,
-            }
-        }
-        Err(error) => Refresh {
-            patch: None,
-            data: Err(error),
-        },
-    }
 }
 
 pub(crate) fn agent() -> Agent {

@@ -7,7 +7,6 @@ pub(super) struct Placement {
     pub(super) avg: Option<f64>,
     pub(super) top4: Option<f64>,
     pub(super) first: Option<f64>,
-    pub(super) community: bool,
 }
 
 pub(super) fn hovered_slot(game: Rect, slots: &[u32], cursor: Pos2) -> Option<u32> {
@@ -79,7 +78,12 @@ fn recommendations<'a>(rows: &'a [Build], hero: &HeroContext<'_>) -> Vec<OptionR
     let mut builds = ranked_builds(rows, Some(hero.lobby), Some(hero));
     // Unknown types are fine for browsing the catalogue, but not for a lobby recommendation.
     builds.retain(|b| match b.race {
-        Some(race) => hero.lobby.get(race) == Some(&true),
+        Some(race) => {
+            hero.lobby.get(race) == Some(&true)
+                && b.guide
+                    .as_ref()
+                    .is_none_or(|g| g.races.iter().all(|&r| hero.lobby.get(r) == Some(&true)))
+        }
         None => hero.power_fit(b).is_some() && hero.lobby.values().filter(|&&v| v).count() == 5,
     });
     // Never fill the second slot with a generic build for a dedicated hero.
@@ -104,46 +108,32 @@ fn recommendations<'a>(rows: &'a [Build], hero: &HeroContext<'_>) -> Vec<OptionR
 
 impl Overlay {
     pub(super) fn placement(&self, hero: &HeroStats) -> Placement {
-        let stale = self.stats.snapshot().is_some_and(|s| s.stale());
-        if stale
-            && let Some(r) = self
-                .compass
-                .current
-                .as_ref()
-                .and_then(|c| c.heroes.get(&hero.hero_id))
-        {
-            return Placement {
-                badge: format!("TC n={}", r.games),
-                avg: Some(r.avg()),
-                top4: Some(r.top4()),
-                first: Some(r.first()),
-                community: true,
-            };
-        }
-        let tier = hero.tier.as_deref().unwrap_or("—");
+        let r = self
+            .compass
+            .current
+            .as_ref()
+            .and_then(|c| c.heroes.get(&hero.hero_id));
         Placement {
-            badge: if stale {
-                format!("{tier} · {}", tr!("устар.", "stale"))
-            } else {
-                tier.to_owned()
-            },
-            avg: hero.avg_placement,
-            top4: hero.top4_rate,
-            first: hero.top1_rate,
-            community: false,
+            badge: r.map_or_else(
+                || "—".into(),
+                |r| format!("{} n={}", r.tier().unwrap_or("TC"), r.games),
+            ),
+            avg: r.map(|r| r.avg()),
+            top4: r.map(|r| r.top4()),
+            first: r.map(|r| r.first()),
         }
     }
-
     pub(super) fn hero_source(&self, ui: &mut egui::Ui) {
-        if self.stats.snapshot().is_some_and(|s| s.stale()) {
-            if let Some(report) = &self.compass.current {
-                hud::small(ui, format!("TC · TavernCompass · {}", report.through));
-            } else {
-                hud::small(
-                    ui,
-                    tr!("Manacost · данные устарели", "Manacost · stale data"),
-                );
-            }
+        if let Some(r) = &self.compass.current {
+            hud::small(ui, format!("TavernCompass · {}", r.through));
+        } else if self.compass.error.is_some() {
+            hud::small(
+                ui,
+                tr!(
+                    "Нет свежих партий TavernCompass",
+                    "No recent TavernCompass games"
+                ),
+            );
         }
     }
 
@@ -151,9 +141,10 @@ impl Overlay {
         HeroContext {
             stats,
             detail: self
-                .offer_advice
-                .get(&stats.hero_id)
-                .and_then(|feed| feed.current(&stats.hero_id, self.stats.live_patch())),
+                .compass
+                .current
+                .as_ref()
+                .and_then(|r| r.details.get(&stats.hero_id)),
             power_id: stats.hero_power.as_ref().map(|p| p.id.as_str()),
             lobby: self.log.game.recruit.lobby_races(),
         }
@@ -285,6 +276,7 @@ mod tests {
         }))
         .unwrap();
         let row = |race, tier: &str, key: &str| Build {
+            guide: None,
             description: None,
             card_ids: Default::default(),
             title: format!("{race} {key}"),
@@ -331,6 +323,7 @@ mod tests {
     #[test]
     fn builds_follow_the_offer_and_confirmed_lobby_even_after_a_reroll() {
         let row = |race, tier: &str| Build {
+            guide: None,
             description: None,
             card_ids: Default::default(),
             title: format!("{race} build"),

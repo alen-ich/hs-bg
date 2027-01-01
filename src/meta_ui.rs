@@ -98,9 +98,21 @@ fn matches(b: &Build, q: &str, tier: Option<&str>) -> bool {
     };
     let contains = |s: &str| s.to_lowercase().contains(q);
     q.is_empty()
-        || alias.is_some_and(|race| b.race == Some(race))
+        || alias.is_some_and(|race| b.has_race(race))
         || contains(&b.title)
         || contains(&crate::i18n::build_ru(&b.title))
+        || b.guide.as_ref().is_some_and(|g| {
+            g.prose
+                .as_ref()
+                .and_then(|p| p.title(true))
+                .is_some_and(contains)
+                || g.races.iter().any(|k| {
+                    contains(hud::tribe_ru(k)) || crate::tribes::name(k).is_some_and(contains)
+                })
+                || g.warp
+                    .iter()
+                    .any(|n| contains(n) || contains(&crate::i18n::name(n)))
+        })
         || b.race.is_some_and(|k| {
             contains(hud::tribe_ru(k)) || crate::tribes::name(k).is_some_and(contains)
         })
@@ -158,6 +170,14 @@ pub(crate) fn guide(b: &Build, patch: &str) -> (String, Option<&'static str>) {
     }
 }
 pub(crate) fn strategy<'a>(b: &'a Build, patch: &str) -> Option<&'a str> {
+    if let Some(prose) = b.guide.as_ref().and_then(|g| g.prose.as_ref()) {
+        return prose.advice(crate::i18n::english());
+    }
+    if !crate::i18n::english()
+        && let Some(info) = &b.guide
+    {
+        return Some(&info.tip);
+    }
     let Some(text) = b.description.as_deref().map(str::trim) else {
         return guide(b, patch).1;
     };
@@ -335,7 +355,7 @@ fn expanded_cards(ui: &mut Ui, art: &Art, build: &Build, items: &[String]) {
         ui.columns(columns, |cells| {
             for (cell, name) in cells.iter_mut().zip(row) {
                 let id = build.id(name);
-                let label = art.display(id).map_or(name.as_str(), |f| f.name.as_str());
+                let label = crate::i18n::card(id.unwrap_or_default(), name);
                 let hit = cell
                     .horizontal(|ui| {
                         let (rect, _) =
@@ -344,7 +364,14 @@ fn expanded_cards(ui: &mut Ui, art: &Art, build: &Build, items: &[String]) {
                         ui.add(egui::Label::new(label).wrap());
                     })
                     .response;
-                card_preview(&hit, hit.rect, art, id, name, None);
+                card_preview(
+                    &hit,
+                    hit.rect,
+                    art,
+                    id,
+                    &crate::i18n::card(id.unwrap_or_default(), name),
+                    None,
+                );
             }
         });
     }
@@ -480,12 +507,19 @@ impl Browser {
                     }
                     ui.label(v.feed.status());
                 });
-                if let Some(error) = v.feed.failure() {
-                    hud::small(ui, error);
-                }
             });
             return pin;
         };
+        if data.rows.is_empty() {
+            hud::small(
+                ui,
+                tr!(
+                    "Для этого патча пока нет совместимых гайдов TavernCompass",
+                    "No compatible TavernCompass guides for this patch yet"
+                ),
+            );
+            return pin;
+        }
         let hero = v.hero.as_ref();
         if self.scope == Scope::Mine && v.shop.is_none() {
             self.scope = Scope::Lobby;
@@ -557,6 +591,9 @@ impl Browser {
             ui.colored_label(GOLD, v.feed.status());
         }
         ui.add_space(4.);
+        if self.tier.is_some() && !data.rows.iter().any(|b| b.tier == self.tier) {
+            self.tier = None;
+        }
         let before = (self.query.clone(), self.tier.clone(), v.grid);
         let wide = ui.available_width() > 640.;
         ui.horizontal(|ui| {
@@ -668,6 +705,11 @@ impl Browser {
         ui.horizontal_wrapped(|ui| {
             for t in [
                 None,
+                Some("T0"),
+                Some("T1"),
+                Some("T2"),
+                Some("T3"),
+                Some("T4"),
                 Some("S"),
                 Some("A"),
                 Some("B"),
@@ -818,16 +860,70 @@ impl Browser {
                         if let Some(reason) = hero.and_then(|h| h.build_reason(b)) {
                             ui.colored_label(GOLD, reason);
                         }
+                        if let Some(info) = &b.guide {
+                            let source = if info.sample >= 50 {
+                                tf!(
+                                    "Рейтинг по партиям · n={}",
+                                    "Match rating · n={}",
+                                    info.sample
+                                )
+                            } else if b.tier.is_some() {
+                                tr!("Оценка автора", "Author rating").into()
+                            } else {
+                                tf!("До рейтинга · {}/50", "Rating sample · {}/50", info.sample)
+                            };
+                            ui.small(format!("{} · {}", info.credit, source));
+                            if info
+                                .prose
+                                .as_ref()
+                                .is_some_and(|p| p.machine(crate::i18n::english()))
+                            {
+                                ui.small(tr!(
+                                    "Машинный перевод · MyMemory",
+                                    "Machine translation · MyMemory"
+                                ));
+                            }
+                            if info.races.len() > 1 {
+                                ui.small(
+                                    info.races
+                                        .iter()
+                                        .map(|r| hud::tribe(r))
+                                        .collect::<Vec<_>>()
+                                        .join(" + "),
+                                );
+                            }
+                        }
                         let cards_top = ui.next_widget_position().y;
+                        if let Some(info) = &b.guide
+                            && !info.lineup.is_empty()
+                        {
+                            hud::small(ui, tr!("Пример стола", "Example board"));
+                            ui.horizontal_wrapped(|ui| {
+                                for key in &info.lineup {
+                                    let id = b.id(key);
+                                    let name = crate::i18n::card(id.unwrap_or_default(), key);
+                                    let (rect, hit) =
+                                        ui.allocate_exact_size(vec2(42., 42.), Sense::hover());
+                                    build_portrait(ui, v.art, id, &name, rect);
+                                    card_preview(&hit, rect, v.art, id, &name, None);
+                                }
+                            });
+                        }
                         for (title, items) in [
                             (tr!("Основа", "Core"), &b.core),
                             (tr!("Дополнительно", "Additional cards"), &b.synergy),
-                            (tr!("Условия перехода", "When to commit"), &b.commit),
+                            (tr!("В начале игры", "Early game"), &b.commit),
                         ] {
                             if !items.is_empty() {
                                 hud::small(ui, title);
                                 expanded_cards(ui, v.art, b, items);
                             }
+                        }
+                        if let Some(info) = &b.guide
+                            && !info.warp.is_empty()
+                        {
+                            hud::small(ui, tr!("Рекомендации Timewarp", "Timewarp picks"));
+                            expanded_cards(ui, v.art, b, &info.warp);
                         }
                         let mut cards = ui.min_rect();
                         cards.min.y = cards_top;
@@ -1081,6 +1177,7 @@ mod tests {
     use super::*;
     fn sample_build() -> Build {
         Build {
+            guide: None,
             description: None,
             title: "Magnetic engine".into(),
             tier: Some("A".into()),

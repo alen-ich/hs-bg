@@ -1,26 +1,11 @@
-use std::{
-    collections::BTreeMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    thread,
-    time::{Duration, Instant},
-};
-
-use serde::Deserialize;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-
 use crate::{
     compositions::Build,
     hero_stats::HeroStats,
     recruit::{RecruitCard, RecruitSnapshot},
-    stats_http::{Failure, LivePatch, Refresh, agent, get_json, refresh_for_patch},
-    tribes::TRIBES,
 };
-
-const MIN_GAMES: u32 = 100;
-
-#[derive(Clone, Deserialize)]
+use std::collections::BTreeMap;
+#[derive(Clone)]
 pub(crate) struct RaceResult {
-    pub(crate) name: String,
     pub(crate) num_games: u32,
     pub(crate) avg_placement: f64,
 }
@@ -32,7 +17,7 @@ impl RaceResult {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct CurvePoint {
     pub(crate) turn: u32,
     pub(crate) recommended_tavern_tier: i32,
@@ -40,262 +25,44 @@ pub(crate) struct CurvePoint {
     pub(crate) num_games: u32,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct PowerPoint {
-    turn: u32,
-    tavern_tier: i32,
+    pub(crate) turn: u32,
+    pub(crate) tavern_tier: i32,
     pub(crate) invoked_rate: f64,
     pub(crate) total_data_points: u32,
 }
 
-#[derive(Deserialize)]
-struct Identity {
-    id: String,
-    #[serde(rename = "dbfId")]
-    dbf_id: u32,
-}
-
-#[derive(Deserialize)]
-struct Filters {
-    mmr_percentile: String,
-    time_range: String,
-}
-
-#[derive(Deserialize)]
-struct RawDetail {
-    hero: Identity,
-    mode: String,
-    filters: Filters,
-    as_of: BTreeMap<String, Option<String>>,
-    compositions: Option<Vec<RaceResult>>,
-    tavern_up_by_turn: Option<Vec<CurvePoint>>,
-    hero_power: Option<Vec<PowerPoint>>,
-}
-
+#[derive(Default)]
 pub(crate) struct HeroAdvice {
-    hero_id: String,
-    pub(crate) patch: LivePatch,
-    races: BTreeMap<&'static str, RaceResult>,
-    curves: Vec<CurvePoint>,
-    powers: Vec<PowerPoint>,
+    pub(crate) keys: Vec<crate::hero_stats::KeyMinion>,
+    pub(crate) races: BTreeMap<&'static str, RaceResult>,
+    pub(crate) curves: Vec<CurvePoint>,
+    pub(crate) powers: Vec<PowerPoint>,
 }
-
 impl HeroAdvice {
     pub(crate) fn race(&self, race: &str) -> Option<&RaceResult> {
         self.races.get(race)
     }
 
     pub(crate) fn curve(&self, turn: u32) -> Option<&CurvePoint> {
+        self.observed_curve(turn)
+            .filter(|c| c.num_games >= crate::tavern_compass::SAMPLE)
+    }
+    pub(crate) fn observed_curve(&self, turn: u32) -> Option<&CurvePoint> {
         self.curves.iter().find(|point| point.turn == turn)
     }
 
     pub(crate) fn power(&self, turn: u32, tier: i32) -> Option<&PowerPoint> {
+        self.observed_power(turn, tier)
+            .filter(|p| p.total_data_points >= crate::tavern_compass::SAMPLE)
+    }
+    pub(crate) fn observed_power(&self, turn: u32, tier: i32) -> Option<&PowerPoint> {
         self.powers
             .iter()
             .find(|point| point.turn == turn && point.tavern_tier == tier)
     }
-
-    fn validated(
-        raw: RawDetail,
-        hero_id: &str,
-        dbf_id: u32,
-        patch: &LivePatch,
-        now: OffsetDateTime,
-    ) -> Result<Self, Failure> {
-        if raw.hero.id != hero_id
-            || raw.hero.dbf_id != dbf_id
-            || raw.mode != "solo"
-            || raw.filters.mmr_percentile != "TOP_50_PERCENT"
-            || raw.filters.time_range != "CURRENT_BATTLEGROUNDS_PATCH"
-        {
-            return Err("Hero detail identity or statistics slice mismatch".into());
-        }
-        let current = |key: &str| {
-            raw.as_of
-                .get(key)
-                .and_then(Option::as_deref)
-                .and_then(|date| OffsetDateTime::parse(date, &Rfc3339).ok())
-                .is_some_and(|date| patch.includes(date, now))
-        };
-        let mut races = BTreeMap::<_, RaceResult>::new();
-        if current("composition_stats") {
-            for result in raw.compositions.unwrap_or_default() {
-                if let Some(race) = composition_race(&result.name)
-                    && result.num_games >= MIN_GAMES
-                    && (1.0..=8.0).contains(&result.avg_placement)
-                    && races
-                        .get(race)
-                        .is_none_or(|previous| previous.num_games < result.num_games)
-                {
-                    races.insert(race, result);
-                }
-            }
-        }
-        let curves = if current("tavern_up") {
-            raw.tavern_up_by_turn
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|point| {
-                    point.turn > 0
-                        && (1..=7).contains(&point.recommended_tavern_tier)
-                        && (0.0..=100.0).contains(&point.pct_at_tier)
-                        && point.num_games >= MIN_GAMES
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let powers = if current("hero_power") {
-            raw.hero_power
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|point| {
-                    point.turn > 0
-                        && (1..=7).contains(&point.tavern_tier)
-                        && (0.0..=100.0).contains(&point.invoked_rate)
-                        && point.total_data_points >= MIN_GAMES
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if races.is_empty() && curves.is_empty() && powers.is_empty() {
-            return Err("No sufficiently sampled hero details for the current patch".into());
-        }
-        Ok(Self {
-            hero_id: hero_id.to_owned(),
-            patch: patch.clone(),
-            races,
-            curves,
-            powers,
-        })
-    }
 }
-
-// Detail composition IDs are NOT the strategy dataset IDs. Only exact race labels
-// in the observed hero-details catalogue are joined, never a named sub-archetype.
-fn composition_race(name: &str) -> Option<&'static str> {
-    let name = name.trim();
-    TRIBES
-        .iter()
-        .find_map(|&(key, label)| {
-            (name.eq_ignore_ascii_case(label) || name.eq_ignore_ascii_case(key)).then_some(key)
-        })
-        .or(match name {
-            "Мурлоки" => Some("MURLOC"),
-            "Механизмы" => Some("MECHANICAL"),
-            "Звери" => Some("BEAST"),
-            "Пираты" => Some("PIRATE"),
-            "Элементали" => Some("ELEMENTAL"),
-            "Свинобраз" | "Свинобразы" => Some("QUILBOAR"),
-            "Драконы" => Some("DRAGON"),
-            "Демоны" => Some("DEMON"),
-            "Нежить" => Some("UNDEAD"),
-            "Наги" => Some("NAGA"),
-            "Аберрации" => Some("ABERRATION"),
-            _ => None,
-        })
-}
-
-#[derive(Default)]
-pub(crate) struct HeroAdviceFeed {
-    requested: Option<(String, u32, Instant)>,
-    pending: Option<Receiver<Refresh<HeroAdvice>>>,
-    snapshot: Option<HeroAdvice>,
-    failed: bool,
-}
-
-impl HeroAdviceFeed {
-    pub(crate) fn poll(&mut self, hero: Option<&HeroStats>) {
-        let Some((hero_id, dbf_id)) =
-            hero.and_then(|hero| Some((hero.hero_id.as_str(), hero.dbf_id?)))
-        else {
-            *self = Self::default();
-            return;
-        };
-        if self
-            .requested
-            .as_ref()
-            .is_some_and(|(id, dbf, _)| id != hero_id || *dbf != dbf_id)
-        {
-            *self = Self::default();
-        }
-        if let Some(pending) = &self.pending {
-            match pending.try_recv() {
-                Ok(refresh) => {
-                    if refresh.patch.as_ref().is_some_and(|patch| {
-                        self.snapshot
-                            .as_ref()
-                            .is_some_and(|snapshot| &snapshot.patch != patch)
-                    }) {
-                        self.snapshot = None;
-                    }
-                    match refresh.data {
-                        Ok(snapshot) => {
-                            self.snapshot = Some(snapshot);
-                            self.failed = false;
-                        }
-                        Err(error) => {
-                            self.failed = true;
-                            log_error!("Hero advice: {error}");
-                        }
-                    }
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.failed = true,
-            }
-            self.pending = None;
-        }
-        if self
-            .requested
-            .as_ref()
-            .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(600))
-        {
-            return;
-        }
-        let id = hero_id.to_owned();
-        self.requested = Some((id.clone(), dbf_id, Instant::now()));
-        let (tx, rx) = mpsc::channel();
-        match thread::Builder::new()
-            .name("hero-advice".into())
-            .spawn(move || {
-                let http = agent();
-                let url = format!("https://api.kolodahearthstone.com/api/bg/heroes/{dbf_id}");
-                let _ = tx.send(refresh_for_patch(&http, |patch| {
-                    HeroAdvice::validated(
-                        get_json(&http, &url)?,
-                        &id,
-                        dbf_id,
-                        patch,
-                        OffsetDateTime::now_utc(),
-                    )
-                }));
-            }) {
-            Ok(_) => self.pending = Some(rx),
-            Err(_) => self.failed = true,
-        }
-    }
-
-    pub(crate) fn current(&self, hero_id: &str, patch: Option<&LivePatch>) -> Option<&HeroAdvice> {
-        self.snapshot.as_ref().filter(|snapshot| {
-            snapshot.hero_id == hero_id && patch.is_none_or(|patch| patch == &snapshot.patch)
-        })
-    }
-
-    pub(crate) fn status(&self) -> &'static str {
-        if self.pending.is_some() {
-            tr!("Загружаем статистику героя", "Loading hero stats")
-        } else if self.failed {
-            tr!(
-                "Детали героя недоступны, используются общие данные",
-                "Hero details unavailable. Using general data."
-            )
-        } else {
-            tr!("Ожидаем данные героя", "Waiting for hero data")
-        }
-    }
-}
-
 pub(crate) struct HeroContext<'a> {
     pub(crate) stats: &'a HeroStats,
     pub(crate) detail: Option<&'a HeroAdvice>,
@@ -348,7 +115,7 @@ impl HeroContext<'_> {
     // actual core cards, never the hero's name or a translated build label.
     pub(crate) fn power_fit(&self, build: &Build) -> Option<&'static str> {
         if let Some(race) = self.power_tribe() {
-            return (self.allowed(race) && build.race == Some(race)).then(|| {
+            return (self.allowed(race) && build.has_race(race)).then(|| {
                 if self.power_id == Some("BG26_HERO_101p") {
                     tr!(
                         "За покупку пирата возвращается 1 золотой",
@@ -375,15 +142,21 @@ impl HeroContext<'_> {
             {
                 Some(tr!("Синергия с боевыми кличами", "Battlecry synergy"))
             }
-            "TB_BaconShop_HP_010" if strategy == "Play spells to buff Divine Shields" => Some(tr!(
-                "Сила героя даёт божественный щит",
-                "Hero Power grants Divine Shield"
-            )),
+            "TB_BaconShop_HP_010"
+                if core("BG37_178") || strategy == "Play spells to buff Divine Shields" =>
+            {
+                Some(tr!(
+                    "Сила героя даёт божественный щит",
+                    "Hero Power grants Divine Shield"
+                ))
+            }
             "TB_BaconShop_HP_037a"
-                if matches!(
-                    strategy,
-                    "Scale all tribes end of turn" | "Cast targetted spells to scale all tribes"
-                ) =>
+                if core("BG37_318")
+                    || matches!(
+                        strategy,
+                        "Scale all tribes end of turn"
+                            | "Cast targetted spells to scale all tribes"
+                    ) =>
             {
                 Some(tr!(
                     "Усиление существ разных рас",
@@ -397,15 +170,21 @@ impl HeroContext<'_> {
             | "BG34_HERO_001p"
             | "BG31_HERO_003p"
             | "TB_BaconShop_HP_039t"
-                if matches!(
-                    strategy,
-                    "Cast spells to consume buffed shop"
-                        | "Cast tavern 3 spells to scale Murlocs"
-                        | "Cast targetted spells to scale all tribes"
-                        | "Target spells to scale beasts"
-                        | "Cast spells to scale dragons"
-                        | "Play spells to buff Divine Shields"
-                ) =>
+                if [
+                    "BG37_178", "BG36_762", "BG32_822", "BG34_692", "BG28_707", "BG36_640",
+                    "BG37_323",
+                ]
+                .into_iter()
+                .any(core)
+                    || matches!(
+                        strategy,
+                        "Cast spells to consume buffed shop"
+                            | "Cast tavern 3 spells to scale Murlocs"
+                            | "Cast targetted spells to scale all tribes"
+                            | "Target spells to scale beasts"
+                            | "Cast spells to scale dragons"
+                            | "Play spells to buff Divine Shields"
+                    ) =>
             {
                 Some(tr!(
                     "Синергия с заклинаниями таверны",
@@ -416,6 +195,13 @@ impl HeroContext<'_> {
         }
     }
 
+    fn keys(&self) -> impl Iterator<Item = &crate::hero_stats::KeyMinion> {
+        self.stats
+            .key_minions
+            .iter()
+            .chain(self.detail.into_iter().flat_map(|d| &d.keys))
+    }
+
     fn key_card(&self, id: &str) -> bool {
         if !self.key_minions_reliable() {
             return false;
@@ -423,10 +209,7 @@ impl HeroContext<'_> {
         fn normal_id(id: &str) -> &str {
             id.strip_suffix("_G").unwrap_or(id)
         }
-        self.stats
-            .key_minions
-            .iter()
-            .any(|card| normal_id(&card.id) == normal_id(id))
+        self.keys().any(|card| normal_id(&card.id) == normal_id(id))
     }
 
     fn key_minions_reliable(&self) -> bool {
@@ -460,6 +243,16 @@ impl HeroContext<'_> {
     }
 
     fn best_race(&self, race: &str) -> bool {
+        if let Some(detail) = self.detail
+            && self.stats.best_composition.is_none()
+        {
+            return detail
+                .races
+                .iter()
+                .filter(|(_, r)| r.avg_placement < 4.5)
+                .max_by(|a, b| a.1.score().total_cmp(&b.1.score()))
+                .is_some_and(|(id, _)| *id == race);
+        }
         self.stats.best_composition.as_ref().is_some_and(|best| {
             best.tribes.len() == 1 && best.tribes.iter().any(|value| value == race)
         })
@@ -472,7 +265,7 @@ impl HeroContext<'_> {
 
     pub(crate) fn build_bonus(&self, build: &Build) -> f64 {
         if let Some(race) = self.power_tribe()
-            && (build.race != Some(race) || !self.allowed(race))
+            && (!build.has_race(race) || !self.allowed(race))
         {
             return 0.;
         }
@@ -488,9 +281,7 @@ impl HeroContext<'_> {
         let key_hits = if !self.key_minions_reliable() {
             0
         } else {
-            self.stats
-                .key_minions
-                .iter()
+            self.keys()
                 .filter(|key| {
                     key.name_en.as_ref().is_some_and(|name| {
                         build
@@ -601,44 +392,55 @@ mod tests {
     };
     use serde_json::json;
 
-    fn date(s: &str) -> OffsetDateTime {
-        OffsetDateTime::parse(s, &Rfc3339).unwrap()
-    }
-
-    fn patch() -> LivePatch {
-        LivePatch {
-            period_start: date("2026-12-10T19:20:00Z").unix_timestamp() * 1000,
-            patch_version: "37.2.2".into(),
+    fn detail() -> HeroAdvice {
+        HeroAdvice {
+            keys: vec![],
+            races: BTreeMap::from([
+                (
+                    "PIRATE",
+                    RaceResult {
+                        num_games: 3423,
+                        avg_placement: 4.181,
+                    },
+                ),
+                (
+                    "ABERRATION",
+                    RaceResult {
+                        num_games: 900,
+                        avg_placement: 3.8,
+                    },
+                ),
+            ]),
+            curves: vec![
+                CurvePoint {
+                    turn: 2,
+                    recommended_tavern_tier: 1,
+                    pct_at_tier: 96.45,
+                    num_games: 3466,
+                },
+                CurvePoint {
+                    turn: 3,
+                    recommended_tavern_tier: 2,
+                    pct_at_tier: 81.55,
+                    num_games: 3466,
+                },
+            ],
+            powers: vec![
+                PowerPoint {
+                    turn: 2,
+                    tavern_tier: 1,
+                    invoked_rate: 99.61,
+                    total_data_points: 3342,
+                },
+                PowerPoint {
+                    turn: 2,
+                    tavern_tier: 2,
+                    invoked_rate: 0.,
+                    total_data_points: 123,
+                },
+            ],
         }
     }
-
-    fn detail_payload(id: &str) -> serde_json::Value {
-        json!({
-            "hero": {"id": id, "dbfId": 116920},
-            "mode": "solo",
-            "filters": {"mmr_percentile": "TOP_50_PERCENT", "time_range": "CURRENT_BATTLEGROUNDS_PATCH"},
-            "as_of": {"composition_stats":"2026-12-21T01:39:45Z","tavern_up":"2026-12-21T01:39:55Z","hero_power":"2026-12-21T01:39:53Z"},
-            "compositions": [
-                {"name":"Мурлоки","num_games":63,"avg_placement":2.809},
-                {"name":"Пираты","num_games":3423,"avg_placement":4.181},
-                {"name":"Aberrations","num_games":900,"avg_placement":3.8},
-                {"name":"Mixed mechs/pirates","num_games":700,"avg_placement":2.1}
-            ],
-            "tavern_up_by_turn":[{"turn":2,"recommended_tavern_tier":1,"pct_at_tier":96.45,"num_games":3466},{"turn":3,"recommended_tavern_tier":2,"pct_at_tier":81.55,"num_games":3466}],
-            "hero_power":[{"turn":2,"tavern_tier":1,"invoked_rate":99.61,"total_data_points":3342},{"turn":2,"tavern_tier":2,"invoked_rate":0.0,"total_data_points":123}]
-        })
-    }
-
-    fn parse(raw: serde_json::Value, id: &str) -> Result<HeroAdvice, Failure> {
-        HeroAdvice::validated(
-            serde_json::from_value(raw)?,
-            id,
-            116920,
-            &patch(),
-            date("2026-12-28T12:00:00Z"),
-        )
-    }
-
     fn hero(id: &str, power: &str) -> HeroStats {
         serde_json::from_value(json!({
             "hero_id":id, "dbf_id":116920, "name_en":"Test hero",
@@ -649,30 +451,9 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn validates_observed_hero_detail_sections_independently() {
-        let original = detail_payload("HERO");
-        let detail = parse(original.clone(), "HERO").unwrap();
-        assert!(detail.race("MURLOC").is_none());
-        assert_eq!(detail.race("PIRATE").unwrap().num_games, 3423);
-        assert!(detail.race("ABERRATION").is_some());
-        assert!(detail.race("MECHANICAL").is_none());
-        assert_eq!(detail.curve(2).unwrap().recommended_tavern_tier, 1);
-        assert_eq!(detail.power(2, 1).unwrap().invoked_rate, 99.61);
-        assert_eq!(detail.power(2, 2).unwrap().invoked_rate, 0.0);
-        assert!(parse(original.clone(), "OTHER").is_err());
-        let mut old = original;
-        old["as_of"]["hero_power"] = "2026-12-09T00:00:00Z".into();
-        let partial = parse(old.clone(), "HERO").unwrap();
-        assert!(partial.power(2, 1).is_none());
-        assert!(partial.curve(2).is_some());
-        old["as_of"]["composition_stats"] = "2026-12-09T00:00:00Z".into();
-        old["as_of"]["tavern_up"] = "2026-12-09T00:00:00Z".into();
-        assert!(parse(old, "HERO").is_err());
-    }
-
     fn build(title: &str, race: &'static str, tier: &str, core: &str) -> Build {
         Build {
+            guide: None,
             description: None,
             card_ids: Default::default(),
             title: title.into(),
@@ -744,7 +525,7 @@ mod tests {
     #[test]
     fn hero_ranking_retains_global_tier_and_filters_the_lobby() {
         let stats = hero("HERO", "TB_BaconShop_HP_072");
-        let detail = parse(detail_payload("HERO"), "HERO").unwrap();
+        let detail = detail();
         let lobby = BTreeMap::new();
         let rows = [
             build("General S", "MURLOC", "S", "Other"),
@@ -808,7 +589,7 @@ mod tests {
     #[test]
     fn cenarius_curve_and_power_respect_current_options_and_budget() {
         let stats = hero("HERO", "BG32_HERO_001p");
-        let detail = parse(detail_payload("HERO"), "HERO").unwrap();
+        let detail = detail();
         let lobby = BTreeMap::new();
         let mut context = HeroContext {
             stats: &stats,
@@ -859,7 +640,7 @@ mod tests {
     fn power_usage_is_only_used_for_the_matching_hero_and_tier() {
         use crate::purchase::{Advice, TurnPlan};
         let stats = hero("HERO", "POWER");
-        let detail = parse(detail_payload("HERO"), "HERO").unwrap();
+        let detail = detail();
         let lobby = BTreeMap::new();
         let context = HeroContext {
             stats: &stats,
@@ -969,7 +750,7 @@ mod tests {
     #[test]
     fn hero_key_minion_bonus_matches_golden_id_and_preserves_triples() {
         let stats = hero("HERO", "TB_BaconShop_HP_072");
-        let detail = parse(detail_payload("HERO"), "HERO").unwrap();
+        let detail = detail();
         let lobby = BTreeMap::new();
         let context = HeroContext {
             stats: &stats,

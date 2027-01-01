@@ -1,17 +1,16 @@
 use crate::{
     compositions::{BuildsFeed, ranked_builds},
-    hero_advice::{HeroAdviceFeed, HeroContext},
+    hero_advice::HeroContext,
     hero_log::LogReader,
     hero_stats::StatsFeed,
     hud::{self, BLUE, GOLD, GREEN, MUTED, TEXT, WARN},
-    minion_meta::MinionMetaFeed,
     native_markers::{MarkerSpec, NativeMarkers},
     ocr::{CaptureRequest, LobbyOcr},
     purchase::{Advice, PurchaseHint, TurnPlan, offer_fit},
     recruit::{RecruitCard, RecruitSnapshot, RecruitView, TimewarpShop},
     settings::Settings,
     spatial::{Accent, Marker, RowLayout, pixel_region},
-    timewarp::{TimewarpFeed, best_bundle, candidates},
+    timewarp::{best_bundle, candidates},
     tribes::TRIBES,
     windows::{ForegroundGame, OverlayWindow, hud_digits, screen_cursor},
 };
@@ -206,11 +205,7 @@ struct Overlay {
     history: crate::history::History,
     stats: StatsFeed,
     compass: crate::tavern_compass::Feed,
-    hero_advice: HeroAdviceFeed,
-    offer_advice: std::collections::BTreeMap<String, HeroAdviceFeed>,
     hovered_hero: Option<u32>,
-    minion_meta: MinionMetaFeed,
-    timewarp_meta: TimewarpFeed,
     builds: BuildsFeed,
     ocr: LobbyOcr,
     settings: Settings,
@@ -328,11 +323,7 @@ impl Overlay {
             history: crate::history::History::load(path.as_deref()),
             stats: Default::default(),
             compass: Default::default(),
-            hero_advice: Default::default(),
-            offer_advice: Default::default(),
             hovered_hero: None,
-            minion_meta: Default::default(),
-            timewarp_meta: Default::default(),
             builds: Default::default(),
             ocr: Default::default(),
             saved: settings.clone(),
@@ -480,8 +471,10 @@ impl Overlay {
         Some(HeroContext {
             stats,
             detail: self
-                .hero_advice
-                .current(&stats.hero_id, self.stats.live_patch()),
+                .compass
+                .current
+                .as_ref()
+                .and_then(|r| r.details.get(&stats.hero_id)),
             power_id: action_power.or_else(|| game.recruit.local_hero_power_id()),
             lobby: game.recruit.lobby_races(),
         })
@@ -610,15 +603,8 @@ impl Overlay {
             return None;
         }
         let mut best = None;
-        let mut community = None;
         for (&slot, id) in &p.offers {
             let rating = self.placement(self.stats.verified_hero(p.build, id)?);
-            if community
-                .replace(rating.community)
-                .is_some_and(|previous| previous != rating.community)
-            {
-                return None;
-            }
             let avg = rating.avg.filter(|v| (1.0..=8.).contains(v))?;
             if best.is_none_or(|(_, v)| avg < v) {
                 best = Some((slot, avg));
@@ -681,22 +667,14 @@ impl Overlay {
                 tr!("Патч пока не подтверждён", "Patch not yet verified"),
             );
         }
-        if !compact {
-            if self.stats.loading() {
-                ui.small(tr!("Загружаем статистику…", "Loading stats…"));
-            }
-            if self.stats.offline {
-                ui.small(tr!("Сохранённая статистика", "Saved stats"));
-            }
-            if let Some(at) = self.stats.snapshot().and_then(|s| s.fetched_at()) {
-                ui.small(format!("Manacost · {at}"));
-            }
+        if !compact && (self.stats.loading() || self.compass.loading()) {
+            ui.small(tr!("Загружаем статистику…", "Loading stats…"));
         }
         hud::small(
             ui,
             tr!(
-                "Среднее место и топ-4 по всем лобби",
-                "Avg. placement and top 4 across all lobbies"
+                "Среднее место и топ-4 в Solo · от 20 игр",
+                "Solo average and top 4 · at least 20 games"
             ),
         );
         for (&slot, id) in &pick.offers {
@@ -770,7 +748,10 @@ impl Overlay {
                 ui.strong(name);
             });
             if h.detail.is_none() {
-                ui.small(self.hero_advice.status());
+                ui.small(tr!(
+                    "Пока мало партий за этого героя",
+                    "Too few games for this hero"
+                ));
             }
             if h.power_id.is_some_and(|id| !h.original_power(id)) {
                 ui.small(tr!("Сила героя изменилась", "Hero Power changed"));
@@ -1091,10 +1072,15 @@ impl Overlay {
         let catalogue = self.stats.catalogue(self.log.game.pick.build);
         let allowed = |id: &str| {
             catalogue.as_ref().is_none_or(|a| {
-                a.pool
-                    .iter()
-                    .find(|item| item.id == id)
-                    .is_some_and(|item| crate::tavern::available(item, Some(recruit.lobby_races())))
+                a.faces
+                    .get(id)
+                    .is_some_and(|face| face.tribe == "Tavern Spell")
+                    || a.pool
+                        .iter()
+                        .find(|item| item.id == id)
+                        .is_some_and(|item| {
+                            crate::tavern::available(item, Some(recruit.lobby_races()))
+                        })
             })
         };
         let mut plan = crate::planner::evaluate_for_hero(
@@ -1320,7 +1306,7 @@ impl Overlay {
     fn advice<'a>(&'a self, hero: Option<&'a HeroContext<'a>>) -> Advice<'a> {
         Advice {
             focus: &self.plan.focus,
-            meta: self.minion_meta.current(),
+            meta: self.compass.current.as_ref().map(|r| &r.minions),
             hero,
         }
     }
@@ -1607,17 +1593,43 @@ impl Overlay {
             );
             hud::small(ui, format!("{} · {}", counter.threat, counter.answer));
         }
-        if let Some(curve) = hero.as_ref().and_then(|h| h.curve(s.turn)) {
-            hud::small(
-                ui,
-                tf!(
-                    "Ход {}  ·  таверна {} у героя в {:.0}% игр",
-                    "Turn {}  ·  hero at Tier {} in {:.0}% of games",
-                    s.turn,
-                    curve.recommended_tavern_tier,
-                    curve.pct_at_tier
-                ),
-            );
+        if let Some(h) = &hero
+            && let Some(detail) = h.detail
+            && h.power_id.is_none_or(|p| h.original_power(p))
+        {
+            let sample = |n: u32| {
+                if n < crate::tavern_compass::SAMPLE {
+                    tf!("мало игр · n={n}", "small sample · n={n}")
+                } else {
+                    format!("n={n}")
+                }
+            };
+            if let Some(c) = detail.observed_curve(s.turn) {
+                hud::small(
+                    ui,
+                    tf!(
+                        "Ход {} · таверна {} в {:.0}% игр · {}",
+                        "Turn {} · Tier {} in {:.0}% of games · {}",
+                        s.turn,
+                        c.recommended_tavern_tier,
+                        c.pct_at_tier,
+                        sample(c.num_games)
+                    ),
+                );
+            }
+            if h.power_id.is_some()
+                && let Some(p) = s.tier.and_then(|tier| detail.observed_power(s.turn, tier))
+            {
+                hud::small(
+                    ui,
+                    tf!(
+                        "Сила героя на этом ходу и уровне · {:.0}% · {}",
+                        "Hero Power on this turn and tier · {:.0}% · {}",
+                        p.invoked_rate,
+                        sample(p.total_data_points)
+                    ),
+                );
+            }
         }
         {
             if let Some(line) =
@@ -1677,7 +1689,10 @@ impl Overlay {
         if let Some(meta) = advice.meta {
             ui.small(meta.source_label());
         } else {
-            ui.small(self.minion_meta.unavailable_message());
+            ui.small(tr!(
+                "Нет статистики существ TavernCompass",
+                "No TavernCompass minion data"
+            ));
         }
         self.cards(ui, tr!("Стол", "Board"), &s.board);
     }
@@ -2277,7 +2292,7 @@ impl Overlay {
             number(shop.chronum)
         ));
         let hero = self.hero_context();
-        let meta = self.timewarp_meta.current(self.stats.live_patch());
+        let meta = self.compass.current.as_ref().map(|r| &r.timewarp);
         let ranked = candidates(shop, meta, hero.as_ref(), &self.plan.focus);
         let bundle = if self.settings.show_purchase {
             best_bundle(&ranked, shop.chronum)
@@ -2615,7 +2630,13 @@ impl Overlay {
                 {
                     ui.colored_label(m.accent.color(), m.title);
                 }
-                if let Some(m) = self.minion_meta.current().and_then(|m| m.signal(c)) {
+                if let Some(m) = self
+                    .compass
+                    .current
+                    .as_ref()
+                    .map(|r| &r.minions)
+                    .and_then(|m| m.signal(c))
+                {
                     hud::small(ui, m.label());
                 }
             }
@@ -2647,7 +2668,13 @@ impl Overlay {
                     if let Some(cost) = c.price_label() {
                         facts.push(cost);
                     }
-                    if let Some(m) = self.minion_meta.current().and_then(|m| m.signal(c)) {
+                    if let Some(m) = self
+                        .compass
+                        .current
+                        .as_ref()
+                        .map(|r| &r.minions)
+                        .and_then(|m| m.signal(c))
+                    {
                         facts.push(m.label());
                     }
                     if self.core_card(self.highlighted_build(), c) {
@@ -2734,7 +2761,7 @@ impl Overlay {
             offers,
             snapshot,
             &self.plan.focus,
-            self.minion_meta.current(),
+            self.compass.current.as_ref().map(|r| &r.minions),
             self.hero_context().as_ref(),
         )
     }
@@ -2942,7 +2969,7 @@ impl Overlay {
             Some(RecruitView::Timewarp(s)) if self.settings.timewarp_markers || self.editing => {
                 let ranked = candidates(
                     s,
-                    self.timewarp_meta.current(self.stats.live_patch()),
+                    self.compass.current.as_ref().map(|r| &r.timewarp),
                     hero.as_ref(),
                     &self.plan.focus,
                 );
@@ -3293,6 +3320,14 @@ impl Overlay {
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::Russian, "Русский");
                 ui.selectable_value(&mut cfg.language, crate::i18n::Language::English, "English");
             });
+            ui.checkbox(
+                &mut cfg.auto_translate_guides,
+                tr!("Автоперевод новых гайдов", "Auto-translate new guides"),
+            )
+            .on_hover_text(tr!(
+                "В MyMemory отправляются только названия и советы из опубликованных гайдов TavernCompass. При отключении сохранённые переводы остаются доступны.",
+                "Only public TavernCompass guide titles and advice go to MyMemory. Turning this off keeps saved translations available."
+            ));
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("При закрытии окна", "When closing the window"));
                 ui.selectable_value(&mut cfg.close_to_tray, true, tr!("Свернуть в трей", "Minimize to tray"));
@@ -3492,9 +3527,9 @@ impl Overlay {
                                     && let Some(report) = &self.compass.current
                                 {
                                     hud::small(ui, tf!(
-                                        "TavernCompass · {} · Героев — {} · Существ — {} · Timewarp — {}",
-                                        "TavernCompass · {} · {} heroes · {} minions · {} Timewarp cards",
-                                        report.through, report.heroes.len(), report.minions.len(), report.timewarp.len()
+                                        "TavernCompass · {} · Героев — {} · Существ — {} · Timewarp — {} · Гайдов — {}",
+                                        "TavernCompass · {} · {} heroes · {} minions · {} Timewarp cards · {} guides",
+                                        report.through, report.heroes.len(), report.minions.by_card.len(), report.timewarp.len(), report.builds.rows.len()
                                     ));
                                 }
                                 if self.waiting_for_match() {
@@ -3597,16 +3632,6 @@ impl eframe::App for Overlay {
             {
                 self.stats.poll(build);
             }
-            if self.usable()
-                && (self.log.game.pick.visible()
-                    || matches!(self.log.game.hud_view(), Some(RecruitView::Tavern(_))))
-            {
-                self.minion_meta.poll();
-            }
-            if self.usable() && (self.log.game.pick.visible() || self.log.game.hud_view().is_some())
-            {
-                self.timewarp_meta.poll();
-            }
         } else if self.log.source().is_some() {
             self.log = Default::default();
         }
@@ -3633,53 +3658,23 @@ impl eframe::App for Overlay {
         }
         self.art.catalogue = self.stats.catalogue(build);
         let patch = self.stats.live_patch();
-        let stale = self.stats.snapshot().is_some_and(|s| s.stale())
-            || self.minion_meta.current().is_some_and(|m| m.stale)
-            || self.timewarp_meta.current(patch).is_some_and(|m| m.stale);
         self.compass.poll(
-            stale && !self.stats.patch_unverified() && (build.is_some() || self.main_open),
+            !self.stats.patch_unverified() && (build.is_some() || self.main_open),
             build.or_else(|| self.art.catalogue.as_ref()?.catalogue_build),
             patch,
             self.art.catalogue.as_ref(),
+            self.settings.auto_translate_guides,
         );
-        self.minion_meta.set_backup(self.compass.current.as_ref());
-        self.timewarp_meta.set_backup(self.compass.current.as_ref());
+        self.builds.snapshot = self.compass.builds.clone();
+        crate::i18n::guides(self.builds.snapshot.as_ref());
+        self.builds.failure.clone_from(&self.compass.error);
+        if self.stats.patch_unverified() && !self.stats.loading() {
+            self.builds.failure =
+                Some(tr!("Патч пока не подтверждён", "Patch not yet verified").into());
+        }
         self.art.russian = !crate::i18n::english();
         crate::i18n::catalogue(self.art.catalogue.as_ref());
-        let selected = if self.usable() && self.log.game.hud_view().is_some() {
-            self.log
-                .game
-                .hero_id()
-                .and_then(|id| self.stats.hero(self.log.game.pick.build, id))
-        } else {
-            None
-        };
         let pick = self.log.game.pick.visible();
-        if let Some(hero) = selected {
-            if let Some(feed) = self.offer_advice.remove(&hero.hero_id) {
-                self.hero_advice = feed;
-            }
-            self.offer_advice.clear();
-        } else if pick && self.usable() && !self.stats.patch_unverified() {
-            let offers: Vec<_> = self
-                .log
-                .game
-                .pick
-                .offers
-                .values()
-                .take(4)
-                .filter_map(|id| self.stats.verified_hero(build, id))
-                .collect();
-            self.offer_advice
-                .retain(|id, _| offers.iter().any(|s| &s.hero_id == id));
-            for hero in offers {
-                self.offer_advice
-                    .entry(hero.hero_id.clone())
-                    .or_default()
-                    .poll(Some(hero));
-            }
-        }
-        self.hero_advice.poll(selected);
         let match_active = self.log.game.hud_view().is_some();
         if !self.settings.enabled || pick || match_active || self.log.game.hud_result().is_some() {
             self.hud.show_waiting = false;
@@ -3710,11 +3705,6 @@ impl eframe::App for Overlay {
             capture,
             &mut self.log.game.recruit,
         );
-        if (self.main_open && matches!(self.main_tab, MainTab::Builds | MainTab::History))
-            || (visible.is_some() && (self.hud.tab == Tab::Meta || pick || match_active))
-        {
-            self.builds.poll();
-        }
         if self.match_id != self.log.game.id {
             if !self.pins_for_next_game {
                 self.pinned.clear();
