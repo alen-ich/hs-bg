@@ -1239,7 +1239,8 @@ mod tests {
     #[test]
     fn failed_refresh_keeps_the_label_for_available_builds() {
         let mut feed = BuildsFeed::sample(vec![sample_build()]);
-        let label = feed.status().to_owned();
+        let label = feed.status();
+        assert_eq!(label, "Всего сборок 1");
         feed.failure = Some("offline".into());
         assert_eq!(feed.status(), label);
         feed.snapshot = None;

@@ -717,8 +717,8 @@ fn advanced(ui: &mut Ui, s: &mut Settings, status: Status) {
         &mut s.auto_translate_guides,
         tr!("Автоперевод новых гайдов", "Auto-translate new guides"),
         tr!(
-            "В MyMemory отправляются только названия и советы из опубликованных гайдов TavernCompass. Сохранённые переводы остаются доступны.",
-            "Only public TavernCompass guide titles and advice go to MyMemory. Saved translations remain available."
+            "В MyMemory отправляются только названия и советы из опубликованных гайдов. Сохранённые переводы остаются доступны.",
+            "Only public guide titles and advice go to MyMemory. Saved translations remain available."
         ),
     );
     ui.separator();

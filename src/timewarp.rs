@@ -46,11 +46,13 @@ impl TimewarpStats {
             _ => 0.,
         }
     }
-    pub(crate) fn label(&self) -> &'static str {
-        if self.tc.is_none() && self.external.is_none() {
-            return "";
-        }
-        crate::i18n::relative_result(self.signal() - 1.)
+    pub(crate) fn label(&self) -> String {
+        let avg = match (self.tc, self.external) {
+            (Some(a), Some(b)) => (a.avg + b.avg) / 2.,
+            (Some(s), None) | (None, Some(s)) => s.avg,
+            (None, None) => return String::new(),
+        };
+        crate::i18n::average_place(avg)
     }
     #[cfg(test)]
     pub(crate) fn sample_sizes(&self) -> (Option<u32>, Option<u32>) {
@@ -279,11 +281,24 @@ mod tests {
     fn independent_timewarp_scores_balance_without_pooling_games() {
         let mut s = TimewarpStats::community(4., 500);
         assert_eq!(s.signal(), 1.25);
-        assert_eq!(s.label(), "Результаты выше среднего");
+        assert_eq!(s.label(), "Среднее место 4,00");
         s.add_external(4.5, 500, 4.);
         assert_eq!(s.signal(), 1.);
         assert_eq!(s.sample_sizes(), (Some(500), Some(500)));
-        assert_eq!(s.label(), "Средние результаты");
+        assert_eq!(s.label(), "Среднее место 4,25");
+    }
+
+    #[test]
+    fn timewarp_labels_show_placement_without_source_or_score_adjustments() {
+        let mut s = TimewarpStats::default();
+        assert!(s.label().is_empty());
+        s.add_external(3.71, 10_000, 4.1);
+        assert_eq!(s.label(), "Среднее место 3,71");
+        s.tc = TimewarpStats::community(4.45, 20).tc;
+        assert_eq!(s.label(), "Среднее место 4,08");
+        crate::i18n::set(crate::i18n::Language::English);
+        assert_eq!(s.label(), "Average place 4.08");
+        crate::i18n::set(crate::i18n::Language::Russian);
     }
 
     #[test]

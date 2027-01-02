@@ -3,14 +3,16 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Delta {
+    pub(crate) avg: f64,
     pub(crate) impact: f64,
     pub(crate) games: u32,
     comparison_games: u32,
 }
 
 impl Delta {
-    pub(crate) fn new(impact: f64, games: u32, comparison_games: u32) -> Self {
+    pub(crate) fn new(avg: f64, impact: f64, games: u32, comparison_games: u32) -> Self {
         Self {
+            avg,
             impact,
             games,
             comparison_games,
@@ -32,8 +34,12 @@ pub(crate) enum MinionSignal {
 }
 
 impl MinionSignal {
-    pub(crate) fn label(self) -> &'static str {
-        crate::i18n::relative_result(self.weight())
+    pub(crate) fn label(self) -> String {
+        let avg = match self {
+            Self::Community(d) | Self::External(d) => d.avg,
+            Self::Both(a, b) => (a.avg + b.avg) / 2.,
+        };
+        crate::i18n::average_place(avg)
     }
     pub(crate) fn weight(self) -> f64 {
         match self {
@@ -82,7 +88,7 @@ mod tests {
     #[test]
     fn meta_breaks_a_local_tie_without_overriding_gold_or_a_triple() {
         let meta = MinionMeta {
-            by_card: HashMap::from([("META".into(), (2, Delta::new(1., 500, 500)))]),
+            by_card: HashMap::from([("META".into(), (2, Delta::new(3.5, 1., 500, 500)))]),
             ..Default::default()
         };
         let offer = |id: &str, slot| RecruitCard {

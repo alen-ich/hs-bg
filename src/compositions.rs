@@ -131,22 +131,13 @@ impl BuildsFeed {
         self.failure.as_deref()
     }
 
-    pub(crate) fn status(&self) -> &str {
-        if self.manacost.is_some() {
-            if self.compass.as_ref().is_some_and(|c| !c.rows.is_empty()) {
-                "TavernCompass + Manacost"
-            } else {
-                "Manacost"
-            }
-        } else if self.snapshot.is_some() {
-            tr!("Сборки от TavernCompass", "Builds from TavernCompass")
+    pub(crate) fn status(&self) -> String {
+        if let Some(data) = self.snapshot() {
+            tf!("Всего сборок {}", "Total builds {}", data.rows.len())
         } else if self.failure.is_some() {
-            tr!(
-                "Сборки недоступны. Не удалось проверить источник или патч.",
-                "Builds unavailable. Could not verify the source or patch."
-            )
+            tr!("Сборки недоступны", "Builds unavailable").into()
         } else {
-            tr!("Нет данных о сборках", "No build data")
+            tr!("Нет данных о сборках", "No build data").into()
         }
     }
 }
