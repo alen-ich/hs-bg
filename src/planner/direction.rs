@@ -512,6 +512,9 @@ pub(super) fn suggest<'a>(
                 if locked.is_some_and(|fixed| fixed.title != b.title) {
                     continue;
                 }
+                if locked.is_none() && !focus.board.fits(b, &s.board, name) {
+                    continue;
+                }
                 let Some(key) = b
                     .commit
                     .iter()
@@ -528,6 +531,9 @@ pub(super) fn suggest<'a>(
                     .collect::<std::collections::BTreeSet<_>>()
                     .len();
                 // A shared utility card alone does not select a specific composition.
+                if locked.is_none() && focus.board.invested && count == 0 {
+                    continue;
+                }
                 if count == 0
                     && locked.is_none()
                     && b.race.is_some()
@@ -542,6 +548,17 @@ pub(super) fn suggest<'a>(
                 }
             }
             if meta.is_none() && (engine.is_none() || locked.is_some()) {
+                continue;
+            }
+            if locked.is_none()
+                && focus.board.invested
+                && meta.is_none()
+                && !anchor
+                    .race
+                    .as_deref()
+                    .is_some_and(|r| focus.matches_race(r))
+                && allies == 0
+            {
                 continue;
             }
             let same_race = anchor

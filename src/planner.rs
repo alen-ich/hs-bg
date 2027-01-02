@@ -1,4 +1,5 @@
 //! Match-local hints. A suggested pivot never changes the player's pin.
+mod board;
 pub(crate) mod counter;
 mod direction;
 mod menagerie;
@@ -230,6 +231,7 @@ pub(crate) enum Role {
 
 #[derive(Default, Debug)]
 pub(crate) struct Focus {
+    board: board::Board,
     pub outlook: Option<Outlook>,
     pub title: Option<String>,
     race: Option<String>,
@@ -370,32 +372,37 @@ impl Focus {
         self.race.as_deref() == Some(race) || self.other_races.contains(&race)
     }
 
+    pub(crate) fn development(&self) -> Option<String> {
+        if !self.board.invested && !self.menagerie {
+            return None;
+        }
+        if self.board.race.is_none() && !self.menagerie {
+            return Some(tr!("Продолжай усиливать стол", "Keep scaling your board").into());
+        }
+        let title = crate::i18n::build(self.title.as_ref()?);
+        Some(if self.board.scaling {
+            tf!("{title} · продолжай разгон", "{title} · keep scaling")
+        } else {
+            tf!("{title} · усиливай стол", "{title} · strengthen your board")
+        })
+    }
+
     fn on_board<'a>(
         board: &'a [RecruitCard],
+        read: board::Board,
         offers: &'a [RecruitCard],
         hand: &'a [RecruitCard],
         build: Option<&Build>,
         ambiguous: bool,
         name: impl Fn(&'a RecruitCard) -> &'a str,
     ) -> Self {
-        let mut counts = std::collections::BTreeMap::new();
-        for card in board.iter().filter(|c| !c.spell) {
-            if let Some(race) = card
-                .race
-                .as_deref()
-                .filter(|r| crate::tribes::TRIBES.iter().any(|(k, _)| k == r))
-            {
-                *counts.entry(race).or_insert(0usize) += 1;
-            }
-        }
-        let dominant = counts.iter().find_map(|(&race, &n)| {
-            (n >= 3 && counts.iter().all(|(&other, &m)| other == race || m < n)).then_some(race)
-        });
+        let dominant = read.race;
         let Some(b) = build else {
             let title = dominant
                 .map(|race| crate::hud::tribe(race).to_string())
                 .or_else(|| ambiguous.then(|| tr!("Несколько сборок", "Multiple builds").into()));
             return Self {
+                board: read,
                 established: dominant.is_some(),
                 title,
                 race: dominant.map(str::to_owned),
@@ -424,6 +431,7 @@ impl Focus {
             roles.insert(id.clone(), role);
         }
         Self {
+            board: read,
             title: Some(b.title.clone()),
             race: b.race.map(str::to_owned),
             other_races: b
@@ -470,6 +478,7 @@ pub(crate) struct Plan {
 struct Evidence<'a> {
     build: &'a Build,
     have: usize,
+    developing: usize,
     first_board: Option<&'a str>,
     hand: Vec<&'a str>,
     offers: Vec<(i32, u32, &'a str)>,
@@ -516,9 +525,14 @@ impl Evidence<'_> {
             reason: cues.join("   /   "),
         }
     }
-    fn strength(&self) -> usize {
-        // A confirmed core card outweighs a shop offer and a transition cue.
-        self.have * 4 + usize::from(self.offer().is_some()) * 2 + usize::from(self.commit.is_some())
+    fn strength(&self) -> (usize, usize, bool, bool) {
+        // When both cores fit, prefer the one already developing on the board.
+        (
+            self.have,
+            self.developing,
+            self.offer().is_some(),
+            self.commit.is_some(),
+        )
     }
     fn qualifies(&self) -> bool {
         self.have >= 2 || (self.have == 1 && (self.offer().is_some() || self.commit.is_some()))
@@ -574,6 +588,7 @@ fn core_evidence<'a, 'b>(
     let mut ev = Evidence {
         build: b,
         have: 0,
+        developing: 0,
         first_board: None,
         hand: Vec::new(),
         offers: Vec::new(),
@@ -602,6 +617,12 @@ fn core_evidence<'a, 'b>(
             });
         let state = if have(key) {
             ev.have += 1;
+            if s.board.iter().any(|c| {
+                is_card(key, c)
+                    && (direction::is_engine(c) || s.actions.growing.contains(&c.entity_id))
+            }) {
+                ev.developing += 1;
+            }
             ev.first_board.get_or_insert(key);
             State::Board
         } else if held.is_some() {
@@ -674,6 +695,7 @@ fn core_evidence<'a, 'b>(
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Fit {
+    aligned: bool,
     pub owned: usize,
     pub affordable: usize,
 }
@@ -685,6 +707,13 @@ pub(crate) fn build_fit<'a>(
 ) -> Fit {
     let (ev, _) = core_evidence(s, b, BuildUse::Browse, &name);
     Fit {
+        aligned: ev.have > 0
+            && if menagerie::detected(&s.board) {
+                menagerie::named(&b.title)
+            } else {
+                let read = board::Board::read(s);
+                read.invested && read.race.is_some() && read.fits(b, &s.board, &name)
+            },
         owned: ev.have + ev.hand.len(),
         affordable: ev.offers.len(),
     }
@@ -704,8 +733,9 @@ pub(crate) fn evaluate_for_hero<'a>(
         ..Default::default()
     };
     let mixed = pin.map_or_else(|| menagerie::detected(&s.board), menagerie::named);
+    let read = board::Board::read(s);
     let mut inferred = None;
-    let mut strongest = (0, false);
+    let mut strongest = (0, 0, false);
     let mut tied = false;
     let mut active = None;
     let mut alternatives = Vec::new();
@@ -715,13 +745,16 @@ pub(crate) fn evaluate_for_hero<'a>(
         if mixed && !menagerie::named(&b.title) && !selected {
             continue;
         }
+        if pin.is_none() && !mixed && !read.fits(b, &s.board, &name) {
+            continue;
+        }
         let usage = if selected {
             BuildUse::Pinned
         } else {
             BuildUse::Candidate
         };
         let (ev, pieces) = core_evidence(s, b, usage, &name);
-        let evidence = (ev.have, ev.commit.is_some());
+        let evidence = (ev.have, ev.developing, ev.commit.is_some());
         if ev.have >= 2 || (ev.have == 1 && ev.commit.is_some()) {
             if evidence > strongest {
                 inferred = Some(b);
@@ -754,6 +787,7 @@ pub(crate) fn evaluate_for_hero<'a>(
         .or(inferred.filter(|_| !tied));
     plan.focus = Focus::on_board(
         &s.board,
+        read,
         special_offers.unwrap_or(&s.shop),
         &s.actions.playable,
         build,
@@ -786,6 +820,9 @@ pub(crate) fn evaluate_for_hero<'a>(
     // A single core card can suggest a build without committing the action
     // planner to it. Preserve hero-aware feed order for equally good fits.
     if pin.is_none() && build.is_none() {
+        if read.invested && !mixed {
+            return plan;
+        }
         plan.pivot = alternatives
             .iter()
             .filter(|ev| power_tribe.is_none_or(|r| ev.build.has_race(r)))
@@ -837,7 +874,7 @@ pub(crate) fn evaluate_for_hero<'a>(
                 (total > 0.0 && exposed > 0.0).then_some(exposed / total)
             })
             .flatten();
-        let risk = match at_risk {
+        let mut risk = match at_risk {
             Some(share) => tf!(
                 "\nВ них ≈{:.0}% силы стола",
                 "\nThey hold ≈{:.0}% of your board’s power",
@@ -848,7 +885,21 @@ pub(crate) fn evaluate_for_hero<'a>(
             }
             _ => String::new(),
         };
-        let preserve = lost > 0 && s.board.len() >= 6 && at_risk.is_none_or(|share| share >= 0.35);
+        let loses_scaling = lost > 0
+            && s.board.iter().any(|c| {
+                current.build.has_core(c.card_id.as_deref(), name(c))
+                    && !other.build.has_core(c.card_id.as_deref(), name(c))
+                    && (direction::is_engine(c)
+                        || crate::strength::lost_growth(&s.board, c, None) > 0)
+            });
+        if loses_scaling {
+            risk.push_str(tr!(
+                "\nПереход затронет источник усилений",
+                "\nSwitching puts a scaling effect at risk"
+            ));
+        }
+        let preserve = loses_scaling
+            || (lost > 0 && s.board.len() >= 6 && at_risk.is_none_or(|share| share >= 0.35));
         let stronger = !preserve
             && current.have < current.build.core.len()
             && other.strength() > current.strength()
@@ -1413,6 +1464,7 @@ mod tests {
         assert_eq!(
             build_fit(&s, &b, |_| ""),
             Fit {
+                aligned: false,
                 owned: 2,
                 affordable: 1
             }
@@ -1439,6 +1491,7 @@ mod tests {
         assert_eq!(
             build_fit(&s, &b, |_| ""),
             Fit {
+                aligned: false,
                 owned: 1,
                 affordable: 1
             }
@@ -1449,6 +1502,7 @@ mod tests {
         assert_eq!(
             build_fit(&s, &b, |_| ""),
             Fit {
+                aligned: false,
                 owned: 2,
                 affordable: 0
             }
@@ -2060,6 +2114,149 @@ mod tests {
             Some("B")
         );
     }
+    #[test]
+    fn rogers_does_not_redirect_a_scaled_pirate_board_to_undead() {
+        let mut s = snapshot();
+        s.turn = 14;
+        s.board = [
+            ("BG33_823", 6, 33, 39),
+            ("BG26_817", 4, 744, 766),
+            ("BG37_033_G", 5, 424, 449),
+            ("BG26_810", 4, 349, 358),
+            ("BG25_032", 3, 302, 317),
+            ("BG36_344", 6, 192, 200),
+            ("BG32_236_G", 1, 309, 329),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, tier, a, h))| RecruitCard {
+            entity_id: i as u32 + 1,
+            race: Some("PIRATE".into()),
+            attack: Some(a),
+            health: Some(h),
+            tavern_tier: Some(tier),
+            ..card(i as u32 + 1, id)
+        })
+        .collect();
+        let mut undead = build("Undead", &["BG33_823", "BG33_825", "BG34_692"]);
+        undead.race = Some("UNDEAD");
+        undead.guide = Some(crate::tavern_compass::guides::Info {
+            races: vec!["UNDEAD", "PIRATE"],
+            ..Default::default()
+        });
+        let mut pirates = build("Bounties", &["BG33_823", "BG33_825", "BG33_826"]);
+        pirates.race = Some("PIRATE");
+        s.shop = vec![card(1, "BG34_692")];
+        let rows = [&undead, &pirates];
+        assert!(build_fit(&s, &pirates, |_| "") > build_fit(&s, &undead, |_| ""));
+        let p = evaluate(&s, &rows, None, |_| "");
+        assert!(p.pivot.is_none());
+        assert_eq!(
+            p.focus.development().as_deref(),
+            Some("Пираты · продолжай разгон")
+        );
+        assert_eq!(p.focus.role(&s.shop[0]), Role::Other);
+        assert!(p.direction.unwrap().reason.contains("Пираты"));
+        // A second shared pirate still gives no evidence for the Undead half.
+        s.board[6].card_id = Some("BG33_825".into());
+        let p = evaluate(&s, &rows, None, |_| "");
+        assert_eq!(p.pivot.unwrap().title, "Bounties");
+        assert_eq!(p.focus.role(&s.shop[0]), Role::Other);
+        let pinned = evaluate(&s, &rows, Some("Undead"), |_| "");
+        assert_eq!(pinned.focus.role(&s.shop[0]), Role::MissingCore);
+        s.board[5].race = Some("UNDEAD".into());
+        s.board[5].card_id = Some("BG34_692".into());
+        assert_eq!(
+            evaluate(&s, &rows, None, |_| "").focus.title.as_deref(),
+            Some("Undead")
+        );
+    }
+
+    #[test]
+    fn recent_scaling_protects_each_tribe_but_does_not_lock_future_boards() {
+        for &(race, _) in crate::tribes::TRIBES {
+            let mut s = snapshot();
+            s.board = ["AA", "X", "Y"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| RecruitCard {
+                    entity_id: i as u32 + 1,
+                    race: Some(race.into()),
+                    health: Some(5),
+                    ..card(i as u32 + 1, id)
+                })
+                .collect();
+            let mut same = build("Same", &["AA", "CC"]);
+            same.race = Some(race);
+            let mut foreign = build("Foreign", &["AA", "BB"]);
+            foreign.race = Some(if race == "BEAST" { "DEMON" } else { "BEAST" });
+            let rows = [&foreign, &same];
+            assert_eq!(
+                evaluate(&s, &rows, None, |_| "").pivot.unwrap().title,
+                "Same"
+            );
+            s.actions.growing = vec![1, 3];
+            let mut p = evaluate(&s, &rows, None, |_| "");
+            assert!(p.pivot.is_none(), "{race}");
+            assert!(
+                p.focus
+                    .development()
+                    .unwrap()
+                    .contains(crate::hud::tribe(race))
+            );
+            p.strategize(&s, &rows, &Default::default(), |_| "");
+            assert!(p.focus.outlook.unwrap().headline.contains("Развивай"));
+            s.board[1].card_id = Some("CC_G".into());
+            assert_eq!(
+                evaluate(&s, &rows, None, |_| "").pivot.unwrap().title,
+                "Same"
+            );
+            s.board.truncate(1);
+            s.board.push(card(2, "BB"));
+            assert_eq!(
+                evaluate(&s, &rows, None, |_| "").focus.title.as_deref(),
+                Some("Foreign")
+            );
+        }
+    }
+
+    #[test]
+    fn growing_core_beats_an_equal_core_with_a_shop_offer() {
+        let mut s = snapshot();
+        s.board = ["AA", "DD", "EE", "XX", "ZZ"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| RecruitCard {
+                entity_id: i as u32 + 1,
+                race: Some("DRAGON".into()),
+                ..card(i as u32 + 1, id)
+            })
+            .collect();
+        let mut first = build("Shop", &["AA", "EE", "BB"]);
+        let mut second = build("Scaling", &["AA", "DD", "CC"]);
+        first.race = Some("DRAGON");
+        second.race = Some("DRAGON");
+        s.actions.growing = vec![1, 2];
+        for rows in [[&first, &second], [&second, &first]] {
+            let p = evaluate(&s, &rows, None, |_| "");
+            assert_eq!(p.focus.title.as_deref(), Some("Scaling"));
+            assert_eq!(p.pivot.unwrap().title, "Scaling");
+            assert_eq!(p.focus.role(&s.shop[0]), Role::Other);
+        }
+    }
+
+    #[test]
+    fn a_small_engine_still_matters_in_a_pivot() {
+        let mut s = snapshot();
+        let old = build("Current", &["BGS_041", "DD"]);
+        let next = build("Next", &["CC", "BB"]);
+        s.board = vec![card(1, "BGS_041_G"), card(2, "CC")];
+        s.board[0].tavern_tier = Some(6);
+        let p = evaluate(&s, &[&old, &next], Some("Current"), |_| "");
+        assert!(p.pivot.is_none());
+        assert!(p.comparison.unwrap().reason.contains("источник усилений"));
+    }
+
     #[test]
     fn tribe_fallback_requires_a_clear_lead_and_resets_on_transition() {
         let mut s = snapshot();

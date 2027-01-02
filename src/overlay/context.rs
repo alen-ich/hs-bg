@@ -132,6 +132,15 @@ impl Overlay {
             }
             if let Some(card) = s.shop.iter().find(|c| Some(c.entity_id) == self.hovered) {
                 detail = format!("№{} · {}", card.slot, self.name(card));
+            } else if self.log.game.recruit.spatial_shop_ready()
+                && let Some((card, cost)) = s.activations().next()
+            {
+                let slot = card.slot;
+                detail = tf!(
+                    "Активация №{slot} · {cost} зол. · {}",
+                    "Activate #{slot} · {cost} gold · {}",
+                    self.name(card)
+                );
             }
         }
         Marker {

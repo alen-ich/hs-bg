@@ -2,6 +2,17 @@
 use super::*;
 use crate::purchase::{self, PurchaseHint::*};
 
+// The live game can grant Activate to a card whose printed text still says
+// Battlecry. Only describe the matching ability, using the live price above it.
+fn activation_effect(text: &str) -> Option<&str> {
+    let (_, effect) = text
+        .split_once("Activate (")
+        .or_else(|| text.split_once("Активация ("))?;
+    let (_, effect) = effect.split_once("):")?;
+    let effect = effect.trim();
+    (!effect.is_empty()).then_some(effect)
+}
+
 fn roll_card(
     cost: i32,
     left: i32,
@@ -74,6 +85,39 @@ fn follow_up(previous: &PurchaseHint<'_>, next: &PurchaseHint<'_>) -> Option<Str
 }
 
 impl Overlay {
+    pub(super) fn show_activations(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, compact: bool) {
+        let mut ready = s.activations().peekable();
+        if ready.peek().is_none() {
+            return;
+        }
+        ui.colored_label(GREEN, tr!("Доступна активация", "Ready to activate"));
+        for (card, cost) in ready {
+            let price = if cost == 0 {
+                tr!("бесплатно", "free").to_owned()
+            } else {
+                tf!("{cost} зол.", "{cost} gold")
+            };
+            let slot = card.slot;
+            let label = tf!(
+                "№{slot} · {price} · {}",
+                "#{slot} · {price} · {}",
+                self.name(card)
+            );
+            let row = ui.horizontal(|ui| {
+                if !compact {
+                    self.card_icon(ui, card);
+                }
+                ui.add(egui::Label::new(egui::RichText::new(label).color(GOLD)).truncate());
+            });
+            if (!compact || (self.settings.hover_details && self.build_ui.over(row.response.rect)))
+                && let Some(face) = self.art.display(card.card_id.as_deref())
+                && let Some(effect) = activation_effect(&face.text)
+            {
+                hud::small(ui, effect);
+            }
+        }
+    }
+
     pub(super) fn brief_action(&self, s: &RecruitSnapshot, hint: &PurchaseHint<'_>) -> hud::Action {
         if let Roll {
             cost,
@@ -279,6 +323,19 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_details_skip_unrelated_text_and_printed_price() {
+        assert_eq!(
+            activation_effect("Divine Shield Activate (1): Gain 2 Gold."),
+            Some("Gain 2 Gold.")
+        );
+        assert_eq!(
+            activation_effect("Активация (0): вы сбрасываете карту."),
+            Some("вы сбрасываете карту.")
+        );
+        assert_eq!(activation_effect("Battlecry: Play 2 Blood Gems."), None);
+    }
 
     #[test]
     fn plan_only_shortens_play_for_the_same_purchase() {

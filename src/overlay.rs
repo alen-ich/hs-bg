@@ -1312,6 +1312,7 @@ impl Overlay {
         self.settings.help == crate::settings::Help::Minimal
     }
     fn draw_action(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, compact: bool) {
+        self.show_activations(ui, s, compact);
         let hero = self.hero_context();
         let advice = self.advice(hero.as_ref());
         let hint = self.turn.first(s, advice);

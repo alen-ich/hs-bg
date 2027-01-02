@@ -29,6 +29,28 @@ pub(crate) fn total(board: &[RecruitCard]) -> Option<f64> {
     board.iter().map(power).sum()
 }
 
+pub(crate) fn growing(
+    board: &[RecruitCard],
+    turn: u32,
+    starts: &[(u32, Vec<RecruitCard>)],
+) -> Vec<u32> {
+    board
+        .iter()
+        .filter_map(|c| {
+            let (a, h) = stats(c)?;
+            let id = c.card_id.as_deref()?;
+            let gained = starts
+                .iter()
+                .filter(|(t, _)| matches!(turn.checked_sub(*t), Some(0 | 1)))
+                .flat_map(|(_, cards)| cards)
+                .filter(|old| old.entity_id == c.entity_id && old.card_id.as_deref() == Some(id))
+                .filter_map(stats)
+                .any(|(atk, hp)| a >= atk && h >= hp && (a > atk || h > hp));
+            (c.entity_id != 0 && gained).then_some(c.entity_id)
+        })
+        .collect()
+}
+
 // Extrapolate only the stat growth of a recognisable, recently seen board.
 // Changes in board size and new mechanics are deliberately excluded.
 pub(crate) fn rival_growth(history: &[OpponentBoard], turn: u32) -> Option<u8> {
@@ -250,6 +272,28 @@ mod tests {
             health: Some(4),
             ..Default::default()
         }
+    }
+    #[test]
+    fn recent_growth_follows_the_same_minion_across_positions_and_turns() {
+        let mut original = c("A");
+        original.entity_id = 12;
+        let starts = [(8, vec![original.clone()])];
+        let mut next = original.clone();
+        next.slot = 4;
+        next.health = Some(10);
+        let seen = |card: &RecruitCard, turn| growing(std::slice::from_ref(card), turn, &starts);
+        assert_eq!(seen(&next, 8), [12]);
+        assert_eq!(seen(&next, 9), [12]);
+        assert!(seen(&next, 10).is_empty());
+        assert!(seen(&original, 9).is_empty());
+        next.entity_id = 15;
+        assert!(seen(&next, 9).is_empty());
+        next.entity_id = 12;
+        next.card_id = Some("B".into());
+        assert!(seen(&next, 9).is_empty());
+        next.card_id = Some("A".into());
+        next.attack = None;
+        assert!(seen(&next, 9).is_empty());
     }
     #[test]
     fn avoid_stale_or_unknown_matchups() {
