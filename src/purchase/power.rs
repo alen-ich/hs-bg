@@ -5,8 +5,32 @@ use super::{
 use crate::{recruit::PowerTargets, strength};
 
 pub(super) const EMBRACE_YOUR_RAGE: &str = "TB_BaconShop_HP_103";
+pub(super) const BLOODBOUND: &str = "BG20_HERO_103p";
 #[cfg(test)]
 use super::sale::SELLEMENTAL;
+
+pub(super) fn hand_fits(id: &str, hand_size: usize) -> bool {
+    let slots = if id == BLOODBOUND { 2 } else { 1 };
+    hand_size <= 10 - slots
+}
+
+// Spend spare gold on a known pair of Gems even without hero usage statistics.
+pub(super) fn bloodbound(s: &RecruitSnapshot) -> Option<PurchaseHint<'_>> {
+    let p = s.hero_power.as_ref()?;
+    if p.card_id != BLOODBOUND || s.gold? >= super::minion_price(s) || s.actions.power_uses >= 2 {
+        return None;
+    }
+    let cost = super::power_cost(s, None)?;
+    if cost != 1 {
+        return None;
+    }
+    Some(PurchaseHint::HeroPower {
+        name: &p.name,
+        cost,
+        gold_left: s.gold? - cost,
+        reason: tr!("Получи 2 самоцвета крови", "Get 2 Blood Gems").into(),
+    })
+}
 
 pub(super) fn activation<'a>(
     s: &'a RecruitSnapshot,
@@ -72,7 +96,7 @@ fn funding<'a>(
         || power.card_id.is_empty()
         || gold < 0
         || cost <= gold
-        || s.actions.hand_size >= 10
+        || !hand_fits(&power.card_id, s.actions.hand_size)
         || s.roll_cost == Some(0)
         || Wallet::from_hand(s).payment(cost - gold).is_some()
     {
@@ -103,7 +127,7 @@ fn funding<'a>(
             let remaining = s.board.len() - count;
             let drops = usize::from(first.droplet) + usize::from(second.is_some_and(|b| b.droplet));
             let droplet = drops > 0;
-            if s.actions.hand_size + drops >= 10
+            if !hand_fits(&power.card_id, s.actions.hand_size + drops)
                 || remaining + drops + usize::from(summon) > BOARD_CAPACITY
             {
                 continue;

@@ -9,15 +9,97 @@ pub(super) struct Placement {
     pub(super) first: Option<f64>,
 }
 
+impl Placement {
+    fn average(&self) -> Option<f64> {
+        self.avg.filter(|v| (1.0..=8.).contains(v))
+    }
+}
+
+fn best_rated_slot(ratings: &[(u32, Option<Placement>)]) -> Option<u32> {
+    if ratings.len() < 2 {
+        return None;
+    }
+    let mut best = None;
+    for (slot, rating) in ratings {
+        let avg = rating.as_ref()?.average()?;
+        if best.is_none_or(|(_, v)| avg < v) {
+            best = Some((*slot, avg));
+        }
+    }
+    best.map(|(slot, _)| slot)
+}
+
+fn rating_markers(game: Rect, ratings: &[(u32, Option<Placement>)]) -> Vec<(Rect, Marker)> {
+    let slots: Vec<_> = ratings.iter().map(|(slot, _)| *slot).collect();
+    let Some(rects) = hud::hero_rects(game, &slots) else {
+        return vec![];
+    };
+    let best = best_rated_slot(ratings);
+    ratings
+        .iter()
+        .zip(rects)
+        .map(|((slot, rating), rect)| {
+            let strong = best == Some(*slot);
+            let marker = if let Some(rating) = rating
+                && let Some(avg) = rating.average()
+            {
+                let suffix = if strong {
+                    tr!("  ЛУЧШИЙ", "  BEST")
+                } else {
+                    ""
+                };
+                Marker {
+                    title: format!("{}  ·  {avg:.2}{suffix}", rating.badge),
+                    detail: tf!("Топ-4  {}", "Top 4  {}", hud::rate(rating.top4)),
+                    accent: if strong { Accent::Buy } else { Accent::Neutral },
+                }
+            } else {
+                Marker {
+                    title: if rating.is_some() {
+                        tr!("Мало данных", "Too few games")
+                    } else {
+                        tr!("Нет рейтинга", "Unrated")
+                    }
+                    .into(),
+                    detail: tf!("От {} игр", "Min. {} games", crate::tavern_compass::SAMPLE),
+                    accent: Accent::Neutral,
+                }
+            };
+            (rect, marker)
+        })
+        .collect()
+}
+
+fn portrait_rect(game: Rect, plate: Rect) -> Rect {
+    let h = crate::spatial::field_height(game);
+    Rect::from_center_size(
+        Pos2::new(plate.center().x, game.center().y - h * 0.02),
+        Vec2::new(h * 0.24, h * 0.34),
+    )
+}
+
+// Measure the outer offer in client pixels before converting to egui points.
+pub(super) fn panel_rail(
+    game: Rect,
+    plates: &[(Rect, Marker)],
+    right: bool,
+    scale: f32,
+) -> Option<Rect> {
+    let &(plate, _) = if right { plates.last() } else { plates.first() }?;
+    let offer = plate.union(portrait_rect(game, plate)).expand(5.);
+    let mut rail = game.shrink(5.);
+    if right {
+        rail.min.x = offer.right().ceil();
+    } else {
+        rail.max.x = offer.left().floor();
+    }
+    Some(Rect::from_min_max(rail.min / scale, rail.max / scale))
+}
+
 pub(super) fn hovered_slot(game: Rect, slots: &[u32], cursor: Pos2) -> Option<u32> {
     let plates = hud::hero_rects(game, slots)?;
-    let h = crate::spatial::field_height(game);
     slots.iter().zip(plates).find_map(|(&slot, plate)| {
-        let portrait = Rect::from_center_size(
-            Pos2::new(plate.center().x, game.center().y - h * 0.02),
-            Vec2::new(h * 0.24, h * 0.34),
-        );
-        (plate.contains(cursor) || portrait.contains(cursor)).then_some(slot)
+        (plate.contains(cursor) || portrait_rect(game, plate).contains(cursor)).then_some(slot)
     })
 }
 
@@ -107,6 +189,31 @@ fn recommendations<'a>(rows: &'a [Build], hero: &HeroContext<'_>) -> Vec<OptionR
 }
 
 impl Overlay {
+    fn offer_ratings(&self) -> Vec<(u32, Option<Placement>)> {
+        let pick = &self.log.game.pick;
+        pick.offers
+            .iter()
+            .map(|(&slot, id)| {
+                let hero = self.stats.verified_hero(pick.build, id);
+                (slot, hero.map(|hero| self.placement(hero)))
+            })
+            .collect()
+    }
+
+    pub(super) fn best_slot(&self) -> Option<u32> {
+        best_rated_slot(&self.offer_ratings())
+    }
+
+    pub(super) fn hero_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
+        if !self.settings.hero_labels
+            || self.stats.patch_unverified()
+            || self.compass.current.is_none()
+        {
+            return vec![];
+        }
+        rating_markers(game, &self.offer_ratings())
+    }
+
     pub(super) fn placement(&self, hero: &HeroStats) -> Placement {
         let r = self
             .compass
@@ -246,6 +353,71 @@ impl Overlay {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    fn placement(avg: Option<f64>) -> Option<Placement> {
+        Some(Placement {
+            badge: "TC".into(),
+            avg,
+            top4: avg.map(|_| 50.),
+            first: None,
+        })
+    }
+
+    #[test]
+    fn one_unrated_offer_keeps_its_slot_and_the_other_ratings() {
+        let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600., 900.));
+        let mut ratings = [
+            (1, placement(Some(4.5))),
+            (2, placement(Some(4.56))),
+            (3, placement(None)),
+            (4, placement(Some(4.69))),
+        ];
+        let plates = rating_markers(game, &ratings);
+        assert_eq!(plates.len(), 4);
+        assert!(plates[0].1.title.contains("4.50"));
+        assert!(plates[1].1.title.contains("4.56"));
+        assert_eq!(plates[2].1.title, "Мало данных");
+        assert!(plates[3].1.title.contains("4.69"));
+        assert!(plates.iter().all(|(_, m)| m.accent == Accent::Neutral));
+        ratings[2].1 = None;
+        assert_eq!(rating_markers(game, &ratings)[2].1.title, "Нет рейтинга");
+        assert_eq!(best_rated_slot(&ratings), None);
+        ratings[2].1 = placement(Some(4.1));
+        assert_eq!(best_rated_slot(&ratings), Some(3));
+        assert_eq!(rating_markers(game, &ratings)[2].1.accent, Accent::Buy);
+        assert!(rating_markers(game, &ratings[1..3]).is_empty());
+    }
+
+    #[test]
+    fn match_panel_stays_outside_hero_plates_and_portraits() {
+        for [w, h] in [[1280, 720], [1600, 900], [1920, 1080], [2560, 1080]] {
+            let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
+            for n in [2, 4] {
+                let ratings: Vec<_> = (1..=n).map(|i| (i, placement(Some(4.)))).collect();
+                let plates = rating_markers(game, &ratings);
+                for right in [false, true] {
+                    for dpi in [1., 1.25, 1.5] {
+                        let rail = panel_rail(game, &plates, right, dpi).unwrap();
+                        let scale = panel_scale(100, rail.width());
+                        if w >= 1600 && dpi == 1. {
+                            assert!(scale >= 0.65);
+                        }
+                        if scale >= 0.65 {
+                            assert!(WIDTH * scale + 22. <= rail.width() + 0.01);
+                        }
+                        for (plate, _) in &plates {
+                            let offer = plate.union(portrait_rect(game, *plate));
+                            if right {
+                                assert!(rail.left() * dpi > offer.right());
+                            } else {
+                                assert!(rail.right() * dpi < offer.left());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn hovering_a_portrait_or_its_rating_selects_the_same_offer() {

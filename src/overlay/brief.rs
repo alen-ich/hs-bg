@@ -189,6 +189,10 @@ impl Overlay {
                 }
                 None
             }
+            HeroPower { cost, .. } if self.turn.repeats_power() => Some(tf!(
+                "Нажми дважды по {cost} зол.",
+                "Use twice for {cost} gold each"
+            )),
             Buy { .. } | HeroPower { .. } | Play(_) | Coins { .. } => None,
             _ => card.reasons.first().cloned(),
         };

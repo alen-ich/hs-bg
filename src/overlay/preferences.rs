@@ -599,7 +599,7 @@ fn tavern(ui: &mut Ui, cfg: &mut Settings) {
             toggle(
                 ui,
                 &mut cfg.hero_labels,
-                tr!("Статистика при выборе героя", "Hero selection stats"),
+                tr!("Статистика над героями", "Stats above heroes"),
                 "",
             );
             ui.separator();

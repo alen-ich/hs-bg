@@ -15,6 +15,20 @@ fn advance(
 ) -> Option<()> {
     let gold = s.gold?;
     let (item, left) = match *action {
+        // Bloodbound's first use gives two Gems and refreshes the button.
+        // Only project a repeat that fits without playing any generated cards.
+        HeroPower {
+            cost: 1, gold_left, ..
+        } if s.hero_power.as_ref()?.card_id == super::power::BLOODBOUND
+            && s.actions.power_uses == 0
+            && gold_left >= 1
+            && super::power::hand_fits(super::power::BLOODBOUND, s.actions.hand_size + 2) =>
+        {
+            s.actions.hand_size += 2;
+            s.actions.power_uses += 1;
+            s.actions.power_funded_by_sale = false;
+            (None, gold_left)
+        }
         Income {
             card,
             source,
@@ -463,7 +477,7 @@ struct State {
     offers: Vec<(u32, Option<i32>, Option<i32>)>,
     board: Vec<u32>,
     playable: Vec<u32>,
-    power: (bool, bool),
+    power: (bool, bool, u32),
     gold: Option<i32>,
     tier: Option<i32>,
     hand: usize,
@@ -489,7 +503,11 @@ impl Search<'_> {
                 .collect(),
             board: s.board.iter().map(|c| c.entity_id).collect(),
             playable: s.actions.playable.iter().map(|c| c.entity_id).collect(),
-            power: (s.hero_power.is_some(), s.actions.short_power.is_some()),
+            power: (
+                s.hero_power.is_some(),
+                s.actions.short_power.is_some(),
+                s.actions.power_uses,
+            ),
             gold: s.gold,
             tier: s.tier,
             hand: s.actions.hand_size,
@@ -838,6 +856,10 @@ impl TurnPlan {
             _ => return None,
         };
         Some(reason.into())
+    }
+
+    pub fn repeats_power(&self) -> bool {
+        self.main.picks.starts_with(&[Pick::Power, Pick::Power])
     }
 
     pub fn changed(&self) -> bool {
@@ -1361,6 +1383,53 @@ mod tests {
             plan.alternative(&s, a, &first),
             Some(Upgrade { .. })
         ));
+    }
+
+    #[test]
+    fn bloodbound_spends_spare_gold_before_a_speculative_refresh() {
+        let mut s = four_options();
+        s.turn = 3;
+        s.board.truncate(2);
+        s.shop = vec![
+            short_card(1, 3, 3),
+            short_card(2, 3, 1),
+            short_card(3, 3, 1),
+        ];
+        s.hero_power = Some(crate::recruit::HeroPowerAction {
+            card_id: "BG20_HERO_103p".into(),
+            name: "Bloodbound".into(),
+            cost: Some(1),
+        });
+        let f = Focus::default();
+        let a = advice(&f);
+        for (gold, used, hand, presses) in [
+            (2, 0, 0, 2),
+            (2, 0, 6, 2),
+            (2, 0, 7, 1),
+            (2, 0, 9, 0),
+            (2, 1, 2, 1),
+            (1, 1, 2, 1),
+            (1, 0, 0, 1),
+            (0, 0, 0, 0),
+        ] {
+            s.gold = Some(gold);
+            s.actions.power_uses = used;
+            s.actions.hand_size = hand;
+            let plan = TurnPlan::build(&s, a);
+            let first = plan.first(&s, a);
+            let rest = plan.rest(&s, a, &first, false);
+            assert_eq!(plan.repeats_power(), presses == 2);
+            assert_eq!(matches!(a.usual(&s), HeroPower { .. }), presses > 0);
+            assert_eq!(matches!(first, HeroPower { .. }), presses > 0);
+            if presses > 0 {
+                assert_eq!(rest.len(), presses - 1);
+                assert!(rest.iter().all(|h| matches!(h, HeroPower { cost: 1, .. })));
+                assert_eq!(balance(&first, &rest), Some(gold - presses as i32));
+            }
+        }
+        s.gold = Some(2);
+        s.hero_power = None;
+        assert!(matches!(TurnPlan::build(&s, a).first(&s, a), Roll { .. }));
     }
 
     #[test]

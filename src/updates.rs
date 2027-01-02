@@ -18,6 +18,7 @@ const REPO: &str = "alen-ich/rollbert";
 const ASSET: &str = "rollbert-setup.exe";
 const MAX: u64 = 96 * 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Deserialize)]
 struct Release {
@@ -206,27 +207,32 @@ pub(crate) struct Updates {
     deferred: bool,
     pub(crate) restart: bool,
 }
-impl Default for Updates {
-    fn default() -> Self {
+
+fn spawn(
+    job: impl FnOnce() -> Result<State, Failure> + Send + 'static,
+) -> Receiver<Result<State, Failure>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(job());
+    });
+    rx
+}
+
+impl Updates {
+    pub(crate) fn start() -> Self {
+        Self::start_with(check)
+    }
+
+    fn start_with(job: impl FnOnce() -> Result<State, Failure> + Send + 'static) -> Self {
         Self {
-            state: State::Current,
-            worker: None,
-            next: Instant::now(),
+            state: State::Checking,
+            worker: Some(spawn(job)),
+            next: Instant::now() + CHECK_INTERVAL,
             deferred: false,
             restart: false,
         }
     }
-}
-impl Updates {
-    fn run(&mut self, state: State, job: impl FnOnce() -> Result<State, Failure> + Send + 'static) {
-        let (tx, rx) = mpsc::channel();
-        self.state = state;
-        self.worker = Some(rx);
-        self.next = Instant::now() + Duration::from_secs(6 * 3600);
-        std::thread::spawn(move || {
-            let _ = tx.send(job());
-        });
-    }
+
     pub(crate) fn poll(&mut self) {
         self.poll_with(download);
     }
@@ -243,8 +249,8 @@ impl Updates {
             };
             self.state = match rx.try_recv() {
                 Ok(Ok(State::Available(pkg))) => {
-                    self.deferred = false;
-                    self.run(State::Downloading, move || prepare(pkg));
+                    self.state = State::Downloading;
+                    self.worker = Some(spawn(move || prepare(pkg)));
                     return;
                 }
                 Ok(Ok(state)) => state,
@@ -258,7 +264,7 @@ impl Updates {
             self.worker = None;
         }
         if self.next <= Instant::now() && !matches!(self.state, State::Ready(_)) {
-            self.run(State::Checking, check);
+            *self = Self::start();
         }
     }
 
@@ -267,7 +273,7 @@ impl Updates {
             && (self.deferred
                 || !matches!(
                     self.state,
-                    State::Downloading | State::Ready(_) | State::DownloadFailed
+                    State::Checking | State::Downloading | State::Ready(_) | State::DownloadFailed
                 ))
         {
             return;
@@ -280,7 +286,7 @@ impl Updates {
             match &self.state {
                 State::Checking => {
                     ui.spinner();
-                    ui.label(tr!("Проверка GitHub…", "Checking GitHub…"));
+                    ui.label(tr!("Проверяем обновления…", "Checking for updates…"));
                 }
                 State::Downloading | State::Available(_) => {
                     ui.spinner();
@@ -322,7 +328,7 @@ impl Updates {
                         ui.label(tr!("Новых версий нет", "Up to date"));
                     }
                     if ui.button(tr!("Проверить", "Check now")).clicked() {
-                        self.run(State::Checking, check);
+                        *self = Self::start();
                     }
                 }
             }
@@ -403,20 +409,46 @@ mod tests {
         }
     }
 
+    fn finish_check(
+        updates: &mut Updates,
+        prepare: impl FnOnce(Package) -> Result<State, Failure> + Clone + Send + 'static,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while matches!(updates.state, State::Checking) {
+            assert!(Instant::now() < deadline, "update check timed out");
+            updates.poll_with(prepare.clone());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn startup_checks_before_first_poll_and_schedules_the_next_check() {
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let mut updates = Updates::start_with(move || {
+            tx.send(std::thread::current().id()).unwrap();
+            Ok(State::Current)
+        });
+        assert!(matches!(updates.state, State::Checking));
+        let worker = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_ne!(worker, std::thread::current().id());
+        assert!(updates.next >= started + Duration::from_secs(6 * 3600));
+        finish_check(&mut updates, |_| panic!("unexpected download"));
+        updates.poll();
+        assert!(matches!(updates.state, State::Current));
+        assert!(updates.worker.is_none());
+    }
+
     #[test]
     fn new_release_downloads_without_a_click_and_waits_for_restart() {
         let path = std::env::temp_dir().join(format!("rollbert-stage-{}.exe", std::process::id()));
         let pkg = select(release(), "0.4.9").unwrap().unwrap();
         fs::write(&path, b"MZbad!").unwrap();
-        let (tx, rx) = mpsc::channel();
-        tx.send(Ok(State::Available(pkg))).unwrap();
-        let mut updates = Updates {
-            state: State::Checking,
-            worker: Some(rx),
-            ..Default::default()
-        };
+        let mut updates = Updates::start_with(move || Ok(State::Available(pkg)));
         let destination = path.clone();
-        updates.poll_with(move |pkg| stage(&pkg, destination, |_| Ok(b"MZtest".to_vec())));
+        finish_check(&mut updates, move |pkg| {
+            stage(&pkg, destination, |_| Ok(b"MZtest".to_vec()))
+        });
         assert!(matches!(updates.state, State::Downloading));
         let result = updates
             .worker
