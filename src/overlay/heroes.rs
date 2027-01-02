@@ -7,7 +7,7 @@ mod draft;
 
 #[derive(Default)]
 pub(super) struct Placement {
-    pub(super) badge: String,
+    pub(super) tier: &'static str,
     pub(super) avg: Option<f64>,
     pub(super) top4: Option<f64>,
     pub(super) first: Option<f64>,
@@ -35,7 +35,7 @@ impl Sources {
     fn placement(self, tc: Option<Results>, mc: Option<Results>, baseline: f64) -> Placement {
         let tc = tc.filter(|_| self.tc > 0. || self.mc == 0.);
         let mc = mc.filter(|_| self.mc > 0. || self.tc == 0.);
-        let (badge, avg, top4, first) = match (tc, mc) {
+        let (tier, avg, top4, first) = match (tc, mc) {
             (Some(a), Some(b)) if self.tc > 0. && self.mc > 0. => {
                 let mix = |x: f64, y: f64| (self.tc * x + self.mc * y) / (self.tc + self.mc);
                 let tier = if a.games.max(b.games) >= 50 {
@@ -44,7 +44,7 @@ impl Sources {
                     "—"
                 };
                 (
-                    format!("{tier} TC+MC"),
+                    tier,
                     mix(a.avg(), b.avg()),
                     mix(a.top4(), b.top4()),
                     mix(a.first(), b.first()),
@@ -56,17 +56,12 @@ impl Sources {
                 } else {
                     "—"
                 };
-                (format!("{tier} MC"), b.avg(), b.top4(), b.first())
+                (tier, b.avg(), b.top4(), b.first())
             }
-            (Some(a), None) => (
-                format!("{} TC", a.tier().unwrap_or("—")),
-                a.avg(),
-                a.top4(),
-                a.first(),
-            ),
+            (Some(a), None) => (a.tier().unwrap_or("—"), a.avg(), a.top4(), a.first()),
             _ => {
                 return Placement {
-                    badge: "—".into(),
+                    tier: "—",
                     avg: None,
                     top4: None,
                     first: None,
@@ -74,7 +69,7 @@ impl Sources {
             }
         };
         Placement {
-            badge,
+            tier,
             avg: Some(avg),
             top4: Some(top4),
             first: Some(first),
@@ -214,10 +209,7 @@ impl Overlay {
                 .as_ref()
                 .and_then(|c| c.heroes.get(id))
                 .copied(),
-            self.manacost
-                .heroes()
-                .and_then(|(_, h)| h.rows.get(id))
-                .copied(),
+            self.manacost.heroes().and_then(|h| h.rows.get(id)).copied(),
         )
     }
     fn sources(&self) -> Sources {
@@ -230,43 +222,15 @@ impl Overlay {
     }
     pub(super) fn placement(&self, hero: &HeroStats) -> Placement {
         let (tc, mc) = self.observations(&hero.hero_id);
-        self.sources().placement(
-            tc,
-            mc,
-            self.manacost.heroes().map_or(4.5, |(_, h)| h.baseline),
-        )
+        self.sources()
+            .placement(tc, mc, self.manacost.heroes().map_or(4.5, |h| h.baseline))
     }
-    pub(super) fn samples(&self, ui: &mut egui::Ui, hero: &HeroStats) {
-        let (tc, mc) = self.observations(&hero.hero_id);
-        for (name, row) in [("TavernCompass", tc), ("Manacost", mc)] {
-            if let Some(r) = row {
-                let avg = draft::place(r.avg());
-                hud::small(
-                    ui,
-                    tf!(
-                        "{name} · место {avg} · игр {}",
-                        "{name} · avg. {avg} · {} games",
-                        r.games
-                    ),
-                );
-            }
-        }
-    }
-    pub(super) fn hero_source(&self, ui: &mut egui::Ui) {
-        let tc = self
-            .compass
-            .current
-            .as_ref()
-            .map(|r| format!("TavernCompass · {}", r.through));
-        let mc = self
-            .manacost
-            .heroes()
-            .map(|(day, _)| format!("Manacost · {day}"));
-        let labels = tc.into_iter().chain(mc).collect::<Vec<_>>();
-        if !labels.is_empty() {
-            hud::small(ui, labels.join(" / "));
-        } else if self.compass.error.is_some() {
-            hud::small(ui, tr!("Нет свежих данных о героях", "No recent hero data"));
+    pub(super) fn hero_data_warning(&self, ui: &mut egui::Ui) {
+        if self.compass.current.is_none()
+            && self.manacost.heroes().is_none()
+            && self.compass.error.is_some()
+        {
+            hud::small(ui, tr!("Нет данных о героях", "No hero data"));
         }
     }
 
@@ -305,12 +269,15 @@ mod tests {
         let b = Results::from_places([20, 20, 20, 20, 0, 0, 0, 0]);
         let mix = Sources::for_offers([(a, b), (b, a)].into_iter());
         let p = mix.placement(a, b, 4.);
+        assert_eq!(p.tier, "S");
         assert!((p.avg.unwrap() - 3.5).abs() < 1e-10);
         assert!((p.top4.unwrap() - 75.).abs() < 1e-10);
         assert!((p.first.unwrap() - 18.75).abs() < 1e-10);
         let only_fs = Sources::for_offers([(a, b), (None, a)].into_iter());
+        assert_eq!(only_fs.placement(a, b, 4.).tier, "S");
         assert_eq!(only_fs.placement(a, b, 4.).avg, Some(2.5));
         let only_tc = Sources::for_offers([(a, b), (b, None)].into_iter());
+        assert_eq!(only_tc.placement(a, b, 4.).tier, "B");
         assert_eq!(only_tc.placement(a, b, 4.).avg, Some(4.5));
         let partial = Sources::for_offers([(a, None), (None, b)].into_iter());
         assert_eq!((partial.tc, partial.mc), (0., 0.));

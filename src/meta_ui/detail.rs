@@ -372,48 +372,25 @@ pub(super) fn show(
         }
     }
     if let Some(info) = info {
-        if let Some(tier) = info.provisional_tier {
-            ui.small(tf!(
-                "TavernCompass · {} · предварительная оценка · n={}",
-                "TavernCompass · {} · provisional rating · n={}",
-                tier,
-                info.sample
-            ));
-        } else if let Some(tier) = info.compass_tier {
-            if info.sample >= crate::tavern_compass::guides::RATING_SAMPLE {
-                ui.small(format!("TavernCompass · {tier} · n={}", info.sample));
-            } else {
-                ui.small(tf!(
-                    "TavernCompass · {} · оценка автора",
-                    "TavernCompass · {} · author rating",
-                    tier
-                ));
-            }
-        } else if info.manacost.is_none() {
-            ui.small(tr!(
-                "TavernCompass · пока нет наблюдений",
-                "TavernCompass · no observations yet"
-            ));
+        if info.provisional_tier.is_some() {
+            ui.small(tr!("Предварительная оценка", "Provisional rating"));
+        } else if info.compass_tier.is_some()
+            && info.sample < crate::tavern_compass::guides::RATING_SAMPLE
+            && info.manacost.as_ref().and_then(|m| m.tier).is_none()
+        {
+            ui.small(tr!("Оценка автора", "Author rating"));
         }
         if let Some(mc) = &info.manacost {
-            let label = if mc.anchors.is_some() {
+            let place = crate::i18n::place(mc.average);
+            ui.small(if mc.anchors.is_some() {
                 tf!(
-                    "Manacost · расчёт по местам · {}",
-                    "Manacost · placement estimate · {}",
+                    "{} · ср. место {place}",
+                    "{} · avg. place {place}",
                     crate::i18n::build(&mc.title)
                 )
             } else {
-                "Manacost".into()
-            };
-            ui.small(tf!(
-                "{} · {} · ср. {:.2} · n={} · {}",
-                "{} · {} · avg. {:.2} · n={} · {}",
-                label,
-                mc.tier.unwrap_or("—"),
-                mc.average,
-                mc.games,
-                mc.day
-            ));
+                tf!("Ср. место {place}", "Avg. place {place}")
+            });
         }
         if info
             .prose

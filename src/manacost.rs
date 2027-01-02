@@ -90,15 +90,6 @@ pub(crate) enum CardSource {
     Manacost,
     Direct,
 }
-impl CardSource {
-    pub(crate) fn label(self, short: bool) -> &'static str {
-        match self {
-            Self::Manacost if short => "MC",
-            Self::Manacost => "Manacost",
-            Self::Direct => tr!("Напрямую", "Direct"),
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Page<T> {
@@ -535,66 +526,51 @@ impl Feed {
     pub(crate) fn builds(&self) -> Option<Arc<Builds>> {
         self.builds.as_ref().map(|(_, a)| a.clone())
     }
-    pub(crate) fn heroes(&self) -> Option<(time::Date, &HeroTable)> {
-        self.heroes
-            .as_ref()
-            .map(|(stamp, h)| (stamp.updated.date(), h))
+    pub(crate) fn heroes(&self) -> Option<&HeroTable> {
+        self.heroes.as_ref().map(|(_, h)| h)
     }
     pub(crate) fn loading(&self) -> bool {
         self.pending.is_some() && self.heroes.is_none()
     }
 
     pub(crate) fn status(&self) -> Option<String> {
-        if self.heroes.is_none()
-            && self.cards.is_none()
-            && self.warp.is_none()
-            && self.builds.is_none()
-        {
-            return self
-                .request
-                .as_ref()
-                .filter(|_| self.pending.is_none())
-                .map(|_| tr!("Manacost · нет свежих данных", "Manacost · no fresh data").into());
+        let mut sources = Vec::new();
+        if self.community.is_some() {
+            sources.push("TavernCompass");
         }
-        let count = |v: Option<(Stamp, usize)>| {
-            v.map_or_else(
-                || "—".into(),
-                |(s, n)| match s.source {
-                    CardSource::Manacost => format!("{n} ({})", s.updated.date()),
-                    CardSource::Direct => {
-                        format!("{n} ({} · {})", s.source.label(false), s.updated.date())
-                    }
-                },
-            )
-        };
-        let heroes = count(self.heroes.as_ref().map(|(s, h)| (*s, h.rows.len())));
-        let minions = count(self.cards.as_ref().map(|(s, m)| (*s, m.len())));
-        let warp = count(self.warp.as_ref().map(|(s, w)| (*s, w.rows.len())));
-        let builds = count(self.builds.as_ref().map(|(s, b)| (*s, b.rows.len())));
-        Some(tf!(
-            "Manacost · Героев — {heroes} · Существ — {minions} · Timewarp — {warp} · Сборок — {builds}",
-            "Manacost · {heroes} heroes · {minions} minions · {warp} Timewarp cards · {builds} builds"
-        ))
+        let cards = [
+            self.cards.as_ref().map(|(s, _)| s.source),
+            self.warp.as_ref().map(|(s, _)| s.source),
+        ];
+        if self.heroes.is_some()
+            || self.builds.is_some()
+            || cards.contains(&Some(CardSource::Manacost))
+        {
+            sources.push("Manacost");
+        }
+        if cards.contains(&Some(CardSource::Direct)) {
+            sources.push(tr!("Напрямую", "Direct"));
+        }
+        if sources.is_empty() {
+            return (self.request.is_some() && self.pending.is_none())
+                .then(|| tr!("Статистика недоступна", "Stats unavailable").into());
+        }
+        Some(tf!("Статистика · {}", "Stats · {}", sources.join(", ")))
     }
 
     fn merge(&mut self, tc: Option<&Report>) {
         self.community = tc.map(|r| r.builds.fetched_at);
         let mut minions = tc.map(|r| r.minions.clone()).unwrap_or_default();
-        minions.manacost = self
-            .cards
-            .as_ref()
-            .map(|(s, rows)| (s.updated.date(), s.source, rows.clone()));
+        minions.manacost = self.cards.as_ref().map(|(_, rows)| rows.clone());
         self.minions =
             (minions.manacost.is_some() || !minions.by_card.is_empty()).then_some(minions);
         let mut timewarp = tc.map(|r| r.timewarp.clone()).unwrap_or_default();
-        if let Some((stamp, w)) = &self.warp {
+        if let Some((_, w)) = &self.warp {
             for (id, &(avg, n)) in &w.rows {
-                timewarp.entry(id.clone()).or_default().add_external(
-                    stamp.source,
-                    avg,
-                    n,
-                    w.baseline,
-                );
+                timewarp
+                    .entry(id.clone())
+                    .or_default()
+                    .add_external(avg, n, w.baseline);
             }
         }
         self.timewarp = (!timewarp.is_empty()).then_some(timewarp);
@@ -803,6 +779,24 @@ mod tests {
     }
 
     #[test]
+    fn waiting_status_lists_sources_once_including_direct_fallback() {
+        let mut feed = Feed::default();
+        assert_eq!(feed.status(), None);
+        feed.community = Some(stamp().updated);
+        assert_eq!(feed.status().as_deref(), Some("Статистика · TavernCompass"));
+        feed.cards = Some((stamp(), Default::default()));
+        assert_eq!(
+            feed.status().as_deref(),
+            Some("Статистика · TavernCompass, Manacost")
+        );
+        feed.cards.as_mut().unwrap().0.source = CardSource::Direct;
+        assert_eq!(
+            feed.status().as_deref(),
+            Some("Статистика · TavernCompass, Напрямую")
+        );
+    }
+
+    #[test]
     fn shop_combines_only_the_matching_turn_and_keeps_samples_separate() {
         let aliases: Aliases = serde_json::from_value(json!({
             "skins":{}, "names":{}, "pool":[{"id":"M","races":[]}],
@@ -826,10 +820,15 @@ mod tests {
             ..Default::default()
         };
         assert!(meta.signal(&card, 3).unwrap().weight() < 0.);
+        assert_eq!(
+            meta.signal(&card, 3).unwrap().label(),
+            "Результаты ниже среднего"
+        );
         assert!(meta.signal(&card, 4).is_none());
         meta.by_card
             .insert("M".into(), (2, Delta::new(0.5, 500, 500)));
         assert_eq!(meta.signal(&card, 3).unwrap().weight(), 0.);
+        assert_eq!(meta.signal(&card, 3).unwrap().label(), "Средние результаты");
         assert!(meta.signal(&card, 4).unwrap().weight() > 0.);
         card.tavern_tier = Some(1);
         assert!(meta.signal(&card, 3).is_none());

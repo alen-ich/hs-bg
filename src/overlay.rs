@@ -300,9 +300,6 @@ fn main_id() -> egui::ViewportId {
 fn number(n: Option<i32>) -> String {
     n.map_or_else(|| "?".to_owned(), |n| n.to_string())
 }
-fn stat(n: Option<f64>) -> String {
-    n.map_or_else(|| "--".to_owned(), |n| format!("{n:.2}"))
-}
 
 fn layout_sliders(ui: &mut egui::Ui, layout: &mut RowLayout) {
     ui.add(
@@ -636,7 +633,7 @@ impl Overlay {
             return;
         }
         ui.heading(tr!("Выбор героя", "Hero selection"));
-        self.hero_source(ui);
+        self.hero_data_warning(ui);
         let pick = &self.log.game.pick;
         let best = self.best_slot();
         if self.stats.patch_unverified() {
@@ -648,13 +645,6 @@ impl Overlay {
         if self.stats.loading() || self.compass.loading() || self.manacost.loading() {
             ui.small(tr!("Загружаем статистику…", "Loading stats…"));
         }
-        hud::small(
-            ui,
-            tr!(
-                "Среднее место и топ-4 в Solo · от 20 игр",
-                "Solo average and top 4 · at least 20 games"
-            ),
-        );
         for (&slot, id) in &pick.offers {
             let Some(s) = self.stats.hero(pick.build, id) else {
                 ui.label(format!(
@@ -681,14 +671,13 @@ impl Overlay {
             });
             let rating = self.placement(s);
             ui.label(tf!(
-                "{}  ·  {}  ·  Топ-4 {}  ·  Топ-1 {}",
-                "{}  ·  {}  ·  Top 4 {}  ·  1st {}",
-                rating.badge,
-                stat(rating.avg),
+                "{}  ·  Ср. место {}  ·  Топ-4 {}  ·  Топ-1 {}",
+                "{}  ·  Avg. place {}  ·  Top 4 {}  ·  1st {}",
+                rating.tier,
+                rating.avg.map_or_else(|| "—".into(), crate::i18n::place),
                 hud::rate(rating.top4),
                 hud::rate(rating.first)
             ));
-            self.samples(ui, s);
             let context = self.offer_context(s);
             if !self.stats.patch_unverified() {
                 let hits: Vec<_> = TRIBES
@@ -827,20 +816,12 @@ impl Overlay {
             hud::line(
                 ui,
                 tf!(
-                    "Следующий · №{} · видели на ходу {}",
-                    "Next · #{} · seen on turn {}",
+                    "Следующий · №{} · ход {}",
+                    "Next · #{} · turn {}",
                     o.player,
                     o.turn
                 ),
                 GOLD,
-            );
-            hud::small(
-                ui,
-                tf!(
-                    "Прошло ходов — {} · новые покупки неизвестны",
-                    "Turns since — {} · new purchases unknown",
-                    s.turn.saturating_sub(o.turn)
-                ),
             );
             if let Some(pct) = crate::strength::rival_growth(log.encounters(o.player), s.turn) {
                 hud::small(
@@ -1576,17 +1557,17 @@ impl Overlay {
         {
             let sample = |n: u32| {
                 if n < crate::tavern_compass::SAMPLE {
-                    tf!("мало игр · n={n}", "small sample · n={n}")
+                    tr!(" · мало игр", " · small sample")
                 } else {
-                    format!("n={n}")
+                    ""
                 }
             };
             if let Some(c) = detail.observed_curve(s.turn) {
                 hud::small(
                     ui,
                     tf!(
-                        "Ход {} · таверна {} в {:.0}% игр · {}",
-                        "Turn {} · Tier {} in {:.0}% of games · {}",
+                        "Ход {} · таверна {} в {:.0}% игр{}",
+                        "Turn {} · Tier {} in {:.0}% of games{}",
                         s.turn,
                         c.recommended_tavern_tier,
                         c.pct_at_tier,
@@ -1600,8 +1581,8 @@ impl Overlay {
                 hud::small(
                     ui,
                     tf!(
-                        "Сила героя на этом ходу и уровне · {:.0}% · {}",
-                        "Hero Power on this turn and tier · {:.0}% · {}",
+                        "Сила героя на этом ходу и уровне · {:.0}%{}",
+                        "Hero Power on this turn and tier · {:.0}%{}",
                         p.invoked_rate,
                         sample(p.total_data_points)
                     ),
@@ -1663,9 +1644,7 @@ impl Overlay {
                 }
             }
         }
-        if let Some(meta) = advice.meta {
-            ui.small(meta.source_label());
-        } else {
+        if advice.meta.is_none() {
             ui.small(tr!("Нет статистики существ", "No minion data"));
         }
         self.cards(ui, tr!("Стол", "Board"), &s.board);
@@ -3127,33 +3106,31 @@ impl Overlay {
                         return;
                     }
                     egui::ScrollArea::vertical()
-                        .id_salt((self.main_tab as usize,(self.main_tab==MainTab::History).then(||self.history.scroll_key())))
+                        .id_salt((
+                            self.main_tab as usize,
+                            (self.main_tab == MainTab::History).then(|| self.history.scroll_key()),
+                        ))
                         .show(ui, |ui| match self.main_tab {
                             MainTab::Match => {
-                                if !self.log.game.pick.visible() && self.log.game.hud_view().is_none()
-                                    && let Some(report) = &self.compass.current
-                                {
-                                    hud::small(ui, tf!(
-                                        "TavernCompass · {} · Героев — {} · Существ — {} · Timewarp — {} · Гайдов — {}",
-                                        "TavernCompass · {} · {} heroes · {} minions · {} Timewarp cards · {} guides",
-                                        report.through, report.heroes.len(), report.minions.by_card.len(), report.timewarp.len(), report.builds.rows.len()
-                                    ));
-                                }
-                                if !self.log.game.pick.visible() && self.log.game.hud_view().is_none()
-                                    && let Some(status) = self.manacost.status()
-                                {
-                                    hud::small(ui, status);
-                                }
                                 if self.waiting_for_match() {
+                                    if let Some(status) = self.manacost.status() {
+                                        hud::small(ui, status);
+                                    }
                                     let message = self.waiting_message();
                                     let start = self.game.log_location().map(|(_, start)| start);
                                     companion::waiting(ui, message, &mut self.log_config, start);
                                     if let Some(title) = self.pinned_build.pending_title() {
-                                        let unpin = companion::surface().show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            self.waiting_build(ui, title);
-                                            ui.small_button(tr!("Открепить сборку", "Unpin build")).clicked()
-                                        }).inner;
+                                        let unpin = companion::surface()
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                self.waiting_build(ui, title);
+                                                ui.small_button(tr!(
+                                                    "Открепить сборку",
+                                                    "Unpin build"
+                                                ))
+                                                .clicked()
+                                            })
+                                            .inner;
                                         if unpin {
                                             self.pinned_build = Default::default();
                                         }
@@ -3177,8 +3154,11 @@ impl Overlay {
                                     self.draw_tribes(ui);
                                 });
                             }
-                            MainTab::History => self.history.show(ui, &self.art,
-                                self.builds.snapshot().map_or(&[], |b| b.rows.as_slice())),
+                            MainTab::History => self.history.show(
+                                ui,
+                                &self.art,
+                                self.builds.snapshot().map_or(&[], |b| b.rows.as_slice()),
+                            ),
                             MainTab::Builds | MainTab::Settings => unreachable!(),
                         });
                 });

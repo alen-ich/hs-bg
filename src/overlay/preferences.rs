@@ -673,8 +673,8 @@ fn opponents(ui: &mut Ui, s: &mut Settings) {
         &mut s.portrait_labels,
         tr!("Подписи у портретов", "Portrait labels"),
         tr!(
-            "Уровень таверны, раса и давность встречи.",
-            "Tavern tier, minion type and last sighting."
+            "Уровень таверны, раса и ход последней встречи.",
+            "Tavern tier, minion type and last encounter turn."
         ),
     );
     if s.portrait_labels {
@@ -684,7 +684,7 @@ fn opponents(ui: &mut Ui, s: &mut Settings) {
             &[
                 tr!("Ур. 4", "Tier 4"),
                 tr!("Мехи", "Mechs"),
-                tr!("2 хода", "2 turns"),
+                tr!("Ход 6", "Turn 6"),
             ],
             1,
         );
@@ -692,8 +692,8 @@ fn opponents(ui: &mut Ui, s: &mut Settings) {
     hud::small(
         ui,
         tr!(
-            "«!» означает, что стол за последние два хода был по оценке сильнее вашего более чем на 40%. «Архив» — прошло больше трёх ходов. «Новое» — карта появилась после предыдущей встречи.",
-            "! means the board seen up to two turns ago was estimated over 40% stronger than yours now. Old means more than three turns ago. New marks cards added since the previous meeting."
+            "«!» означает, что стол за последние два хода был по оценке сильнее вашего более чем на 40%. «Новое» — карта появилась после предыдущей встречи.",
+            "! means the board seen up to two turns ago was estimated over 40% stronger than yours now. New marks cards added since the previous meeting."
         ),
     );
 }

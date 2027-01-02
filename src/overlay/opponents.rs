@@ -134,11 +134,7 @@ impl<'a> Next<'a> {
                         }
                     });
                 });
-                ui.label(RichText::new(p.last_seen()).small().color(if p.stale() {
-                    GOLD
-                } else {
-                    BLUE
-                }));
+                ui.label(RichText::new(p.last_seen()).small().color(BLUE));
                 let Some(b) = p.board else { return };
                 if self.recent().is_none() || b.cards.is_empty() {
                     hud::small(ui, scout::composition(b));

@@ -4,8 +4,11 @@ use egui::{Context, Pos2, Rect};
 
 #[test]
 fn reset_one_section_in_the_active_profile_only() {
-    let mut s = Settings::default();
-    s.opacity = 56;
+    let mut s = Settings {
+        opacity: 56,
+        show_shop_odds: false,
+        ..Default::default()
+    };
     s.switch(1);
     s.opacity = 35;
     s.strategy = false;
@@ -23,7 +26,7 @@ fn reset_one_section_in_the_active_profile_only() {
     assert_eq!(s.opacity, 56);
     assert!(s.widgets.position_enabled());
     Section::Combat.reset(&mut s);
-    assert!(s.show_odds && !s.show_shop_odds);
+    assert!(s.show_odds && s.show_shop_odds);
     assert!(s.cleanup_power_logs && !s.record_combats);
     s.switch(1);
     assert!(s.show_odds && !s.detailed_combat);
@@ -150,7 +153,7 @@ fn changing_profiles_cancels_reset_and_hidden_options_keep_their_value() {
     click(reset);
     assert_eq!(click("Отмена"), (combat, 1, false, true, false));
     click(reset);
-    assert_eq!(click("Сбросить раздел"), (combat, 1, true, false, false));
+    assert_eq!(click("Сбросить раздел"), (combat, 1, true, true, false));
 }
 
 #[test]

@@ -477,9 +477,7 @@ impl Overlay {
             if pages > 1 && tavern.is_none() {
                 hud::line(ui, format!("{}/{}    [2] →", page + 1, pages), TEXT);
             }
-            if self.builds.failure().is_some() {
-                hud::small(ui, tr!("Сохранённые данные", "Saved data"));
-            } else if !self.usable()
+            if !self.usable()
                 || self
                     .log
                     .game

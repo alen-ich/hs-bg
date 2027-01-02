@@ -1,6 +1,5 @@
 use crate::{
     hero_advice::HeroContext,
-    manacost::CardSource,
     planner::{Focus, Role},
     recruit::{RecruitCard, TimewarpShop},
 };
@@ -16,19 +15,11 @@ impl Sample {
         let n = f64::from(self.games);
         1.0 + (self.baseline - self.avg).clamp(-2., 2.) * n / (n + 500.)
     }
-    fn label(&self, source: &str) -> String {
-        tf!(
-            "{source} · ср. {:.2} · n={}",
-            "{source} · avg. {:.2} · n={}",
-            self.avg,
-            self.games
-        )
-    }
 }
 #[derive(Clone, Default)]
 pub(crate) struct TimewarpStats {
     tc: Option<Sample>,
-    external: Option<(CardSource, Sample)>,
+    external: Option<Sample>,
 }
 impl TimewarpStats {
     pub(crate) fn community(avg: f64, games: u32) -> Self {
@@ -41,36 +32,29 @@ impl TimewarpStats {
             external: None,
         }
     }
-    pub(crate) fn add_external(&mut self, source: CardSource, avg: f64, games: u32, baseline: f64) {
-        self.external = Some((
-            source,
-            Sample {
-                avg,
-                games,
-                baseline,
-            },
-        ));
+    pub(crate) fn add_external(&mut self, avg: f64, games: u32, baseline: f64) {
+        self.external = Some(Sample {
+            avg,
+            games,
+            baseline,
+        });
     }
     fn signal(&self) -> f64 {
-        match (self.tc, self.external.map(|(_, sample)| sample)) {
+        match (self.tc, self.external) {
             (Some(tc), Some(mc)) => (tc.signal() + mc.signal()) / 2.,
             (Some(s), _) | (_, Some(s)) => s.signal(),
             _ => 0.,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn has_both_sources(&self) -> bool {
-        self.tc.is_some() && self.external.is_some()
-    }
-    pub(crate) fn label(&self) -> String {
-        match (self.tc, self.external) {
-            (Some(tc), Some((source, mc))) => {
-                format!("{} · {}", tc.label("TC"), mc.label(source.label(true)))
-            }
-            (Some(tc), _) => tc.label("TavernCompass"),
-            (_, Some((source, mc))) => mc.label(source.label(false)),
-            _ => String::new(),
+    pub(crate) fn label(&self) -> &'static str {
+        if self.tc.is_none() && self.external.is_none() {
+            return "";
         }
+        crate::i18n::relative_result(self.signal() - 1.)
+    }
+    #[cfg(test)]
+    pub(crate) fn sample_sizes(&self) -> (Option<u32>, Option<u32>) {
+        (self.tc.map(|s| s.games), self.external.map(|s| s.games))
     }
 }
 pub(crate) type TimewarpMeta = HashMap<String, TimewarpStats>;
@@ -295,12 +279,11 @@ mod tests {
     fn independent_timewarp_scores_balance_without_pooling_games() {
         let mut s = TimewarpStats::community(4., 500);
         assert_eq!(s.signal(), 1.25);
-        s.add_external(CardSource::Manacost, 4.5, 500, 4.);
+        assert_eq!(s.label(), "Результаты выше среднего");
+        s.add_external(4.5, 500, 4.);
         assert_eq!(s.signal(), 1.);
-        assert!(s.label().contains("TC") && s.label().contains("MC"));
-        s.add_external(CardSource::Direct, 4.5, 500, 4.);
-        assert_eq!(s.signal(), 1.);
-        assert!(s.label().contains(CardSource::Direct.label(true)) && !s.label().contains("MC"));
+        assert_eq!(s.sample_sizes(), (Some(500), Some(500)));
+        assert_eq!(s.label(), "Средние результаты");
     }
 
     #[test]
@@ -320,10 +303,7 @@ mod tests {
         let mut focus = Focus::default();
         focus.warp.push("S".into());
         let ranked = candidates(&shop, None, None, &focus);
-        assert_eq!(
-            ranked[0].reason[0],
-            tr!("Выбор для сборки", "Build recommendation")
-        );
+        assert_eq!(ranked[0].reason[0], "Выбор для сборки");
         assert_eq!(best_bundle(&ranked, Some(2)), [1]);
         assert!(best_bundle(&ranked, Some(1)).is_empty());
     }

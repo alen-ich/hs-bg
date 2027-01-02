@@ -1212,31 +1212,47 @@ fn column_width(width: i32, icons: &[Icon]) -> i32 {
     (width - 14) / icons.len().max(1) as i32
 }
 
+pub(crate) const MIN_SCOUT_COLUMN: i32 = 76;
+
+fn scout_portrait(col: i32) -> i32 {
+    (col - 10).min(88)
+}
+
 fn scout_row_height(item: &Icon) -> i32 {
     (scout_badges(item).count() as i32 * 19 + 6).max(52)
 }
 
-fn effect_height(column: i32, label: &str) -> i32 {
-    if column < 152 && label.contains(' ') {
+fn scout_effect(column: i32, label: &str) -> (&str, i32) {
+    if column < MIN_SCOUT_COLUMN {
+        return (label, 19);
+    }
+    let text = match label {
+        "Божественный щит" if column < 130 => "Щит",
+        "Предсмертный хрип" if column < 118 => "Хрип",
+        "Divine Shield" if column < 96 => "Shield",
+        _ => label,
+    };
+    let height = if column < 152 && text.contains(' ') {
         37
     } else {
         22
-    }
+    };
+    (text, height)
 }
 
 pub(crate) fn scout_height(width: i32, icons: &[Icon]) -> i32 {
     let col = column_width(width, icons);
     let content = if width < 320 {
         icons.iter().map(narrow_height).sum()
-    } else if col < 118 {
+    } else if col < MIN_SCOUT_COLUMN {
         icons.iter().map(scout_row_height).sum()
     } else {
         let badges = icons
             .iter()
-            .map(|i| scout_badges(i).map(|s| effect_height(col, s)).sum::<i32>())
+            .map(|i| scout_badges(i).map(|s| scout_effect(col, s).1).sum::<i32>())
             .max()
             .unwrap_or(0);
-        155 + badges
+        scout_portrait(col) + 67 + badges
     };
     scout_header(width) + content + 8
 }
@@ -1268,7 +1284,7 @@ fn scout_color(label: &str) -> eframe::egui::Color32 {
 fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
     use crate::hud::{BACKGROUND, BLUE, GOLD, GREEN, SURFACE, TEXT, tint};
     let col = column_width(spec.width, &spec.icons);
-    let compact = col < 118;
+    let compact = col < MIN_SCOUT_COLUMN;
     let bounds = |left, top, right, bottom| RECT {
         left,
         top,
@@ -1399,7 +1415,8 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
         let (x, y, side) = if compact {
             (l + 4, t + 3, 42)
         } else {
-            (mid - 44, t + 5, 88)
+            let side = scout_portrait(col);
+            (mid - side / 2, t + 5, side)
         };
         paint_icon(dc, item, x, y, side)?;
         let (name, stats, band) = if compact {
@@ -1420,8 +1437,8 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             )
         } else {
             (
-                bounds(l + 2, t + 94, r - 2, t + 132),
-                bounds(l, t + 132, r, t + 154),
+                bounds(l + 2, t + side + 6, r - 2, t + side + 44),
+                bounds(l, t + side + 44, r, t + side + 66),
                 bounds(x, y + side - 20, x + side, y + side),
             )
         };
@@ -1431,7 +1448,7 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
                 dc,
                 label,
                 band,
-                if compact { 11 } else { 14 },
+                if col < 118 { 11 } else { 14 },
                 FW_SEMIBOLD,
                 ink(BACKGROUND),
             )?;
@@ -1440,7 +1457,11 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             dc,
             &item.name,
             name,
-            if compact { 12 } else { 14 },
+            match col {
+                MIN_SCOUT_COLUMN..=95 => 11,
+                ..=117 => 12,
+                _ => 14,
+            },
             FW_SEMIBOLD,
             ink(TEXT),
             DT_WORDBREAK,
@@ -1449,18 +1470,14 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             dc,
             &item.status,
             stats,
-            if compact { 12 } else { 16 },
+            if col < 118 { 12 } else { 16 },
             FW_SEMIBOLD,
             ink(TEXT),
         )?;
-        let mut line = if compact { t + 2 } else { t + 155 };
+        let mut line = if compact { t + 2 } else { t + side + 67 };
         for label in scout_badges(item) {
             let accent = scout_color(label);
-            let height = if compact {
-                19
-            } else {
-                effect_height(col, label)
-            };
+            let (label, height) = scout_effect(col, label);
             let badge = bounds(
                 if compact { r - 150 } else { l + 3 },
                 line,
@@ -1468,14 +1485,23 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
                 line + height - 2,
             );
             rounded(dc, &badge, 5, ink(tint(base, accent, 13)))?;
+            let size = if col < 118 { 11 } else { 13 };
             if height > 24 {
-                draw_label(dc, label, badge, 13, FW_SEMIBOLD, ink(accent), DT_WORDBREAK)?;
+                draw_label(
+                    dc,
+                    label,
+                    badge,
+                    size,
+                    FW_SEMIBOLD,
+                    ink(accent),
+                    DT_WORDBREAK,
+                )?;
             } else {
                 draw_text(
                     dc,
                     label,
                     badge,
-                    if compact { 12 } else { 13 },
+                    if compact { 12 } else { size },
                     FW_SEMIBOLD,
                     ink(accent),
                 )?;

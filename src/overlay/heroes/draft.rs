@@ -13,22 +13,15 @@ struct Offer<'a> {
     stats: Placement,
 }
 
-pub(super) fn place(value: f64) -> String {
-    let value = format!("{value:.2}");
-    if crate::i18n::english() {
-        value
-    } else {
-        value.replace('.', ",")
-    }
-}
-
 impl Offer<'_> {
     fn missing(&self) -> Option<&'static str> {
         let h = self.hero.as_ref()?;
         h.power_tribe().filter(|t| h.lobby.get(*t) == Some(&false))
     }
     fn place(&self) -> String {
-        self.stats.avg.map_or_else(|| "—".into(), place)
+        self.stats
+            .avg
+            .map_or_else(|| "—".into(), crate::i18n::place)
     }
     fn title(&self) -> String {
         tf!("№{} · {}", "#{} · {}", self.slot, self.name)
@@ -197,7 +190,7 @@ impl Draft<'_> {
                     tr!("Нет рейтинга", "Unrated")
                 }
                 .into(),
-                detail: tf!("От {} игр", "Min. {} games", crate::tavern_compass::SAMPLE),
+                detail: String::new(),
                 accent: Accent::Neutral,
             };
         }
@@ -466,23 +459,14 @@ impl Overlay {
     pub(in crate::overlay) fn hero_overview(&self, ui: &mut Ui) {
         let draft = self.hero_draft();
         draft.overview(ui, &self.art);
-        self.hero_source(ui);
-        if let Some(row) = self
-            .hovered_hero
-            .or_else(|| draft.recommended())
-            .and_then(|s| draft.at(s))
-            && let Some(h) = &row.hero
-        {
-            ui.label(RichText::new(row.title()).color(BLUE));
-            self.samples(ui, h.stats);
-        }
+        self.hero_data_warning(ui);
         hud::small(ui, tr!("[1] К совету", "[1] Back to advice"));
     }
     pub(in crate::overlay) fn hero_draft(&self) -> Draft<'_> {
         let pick = &self.log.game.pick;
         let verified = !self.stats.patch_unverified();
         let mix = self.sources();
-        let baseline = self.manacost.heroes().map_or(4.5, |(_, h)| h.baseline);
+        let baseline = self.manacost.heroes().map_or(4.5, |h| h.baseline);
         let rows = pick
             .offers
             .iter()

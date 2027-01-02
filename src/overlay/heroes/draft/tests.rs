@@ -60,7 +60,7 @@ fn no_highlight_on_partial_sources_or_unknown_patch() {
     assert_eq!(plates.len(), 4);
     assert!(plates.iter().all(|(_, m)| m.accent == Accent::Neutral));
     assert_eq!(plates[3].1.title, "Нет рейтинга");
-    assert!(plates[1].1.detail.contains(&place(4.08)));
+    assert!(plates[1].1.detail.contains(&crate::i18n::place(4.08)));
     assert_eq!(d.recommended(), None);
     assert_eq!(d.leader(Metric::Top4, false), None);
 }

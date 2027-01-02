@@ -33,6 +33,16 @@ pub(crate) struct PowerPoint {
     pub(crate) total_data_points: u32,
 }
 
+impl PowerPoint {
+    pub(crate) fn usage_label(&self) -> String {
+        tf!(
+            "На этом ходу и уровне силу применяли в {:.0}% случаев",
+            "Hero Power used {:.0}% of the time on this turn and tier",
+            self.invoked_rate
+        )
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct HeroAdvice {
     pub(crate) keys: Vec<crate::hero_stats::KeyMinion>,
@@ -309,11 +319,10 @@ impl HeroContext<'_> {
         }
         if let Some(result) = build.race.and_then(|race| self.race_result(race)) {
             Some(tf!(
-                "{} · ср. {:.2} · игр {}",
-                "{} · avg. {:.2} · games {}",
+                "{} · ср. место {}",
+                "{} · avg. place {}",
                 synergy.unwrap_or(tr!("Герой и раса", "Hero and type")),
-                result.avg_placement,
-                result.num_games
+                crate::i18n::place(result.avg_placement)
             ))
         } else if let Some(reason) = synergy {
             Some(reason.into())
@@ -544,7 +553,9 @@ mod tests {
         let ranked = ranked_builds(&rows, Some(&lobby), Some(&context));
         assert_eq!(ranked[0].title, "Pirates");
         assert_eq!(ranked[0].tier.as_deref(), Some("B"));
-        assert!(context.build_reason(ranked[0]).unwrap().contains("3423"));
+        let reason = context.build_reason(ranked[0]).unwrap();
+        assert!(reason.ends_with("ср. место 4,18"));
+        assert!(!reason.contains("3423"));
         context.power_id = Some("OTHER");
         assert_eq!(
             ranked_builds(&rows, Some(&lobby), Some(&context))[0].title,

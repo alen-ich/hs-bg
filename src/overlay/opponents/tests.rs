@@ -84,17 +84,39 @@ fn old_or_missing_boards_have_no_targeted_move_or_shop_offer() {
         let badge = widgets::portrait_label(&page.preview);
         assert!(badge.title.contains("Далее"));
         if fresh {
-            assert_eq!(badge.detail, "Механизмы ×4 · 2 хода назад");
+            assert_eq!(badge.detail, "Механизмы ×4 · ход 8");
             assert_eq!(page.movement().unwrap().1.slot, 1);
             assert_eq!(page.offer().unwrap().1.entity_id, 304);
         } else if b.is_some() {
-            assert!(page.preview.stale());
-            assert!(badge.title.contains("Архив"));
+            assert_eq!(page.preview.last_seen(), "Ход 4");
+            assert_eq!(badge.title, "Далее · Таверна 5");
         } else {
             assert!(badge.detail.contains("не видели"));
         }
     }
     assert!(!enemy.recent(8) && enemy.recent(11) && !enemy.recent(12));
+}
+
+#[test]
+fn encounter_turn_and_style_stay_the_same_as_the_match_progresses() {
+    use crate::i18n::{self, Language};
+
+    let (_, mut enemy, _) = setup();
+    enemy.turn = 6;
+    let art = Art::new(None);
+    for (language, turn) in [(Language::Russian, "Ход 6"), (Language::English, "Turn 6")] {
+        i18n::set(language);
+        let labels = |current_turn| {
+            let mut p = rival(Some(&enemy), None);
+            p.current_turn = Some(current_turn);
+            assert_eq!(p.last_seen(), turn);
+            let badge = widgets::portrait_label(&p);
+            let (popup, _) = widgets::opponent_strip(&art, p, |_| "Minion");
+            assert!(popup.title.ends_with(turn));
+            (badge, popup)
+        };
+        assert_eq!(labels(7), labels(12));
+    }
 }
 
 #[test]
@@ -228,6 +250,51 @@ fn export_opponent_advice() {
                 let strip = widgets::opponent_strip(&art, rival(b, Some(&prev)), |c| {
                     db.localized_name(c.card_id.as_deref().unwrap()).unwrap()
                 });
+                for (w, h, count) in [(1280, 720, 7), (1536, 864, 1), (1920, 1080, 5)] {
+                    let mut board = enemy.clone();
+                    board.cards.truncate(count);
+                    while board.cards.len() < count {
+                        let mut card = board.cards[board.cards.len() - 3].clone();
+                        card.slot = board.cards.len() as u32 + 1;
+                        board.cards.push(card);
+                    }
+                    let hovered =
+                        widgets::opponent_strip(&art, rival(Some(&board), Some(&prev)), |c| {
+                            db.localized_name(c.card_id.as_deref().unwrap()).unwrap()
+                        });
+                    let game = crate::windows::ClientBounds::for_test([0, 0], [w, h]);
+                    let panel = game.place_hud([16, 16], [332, 480], true);
+                    let bar = widgets::combat_bar(
+                        game,
+                        panel,
+                        crate::battle::CombatOdds {
+                            turn: 9,
+                            values: [68, 9, 23],
+                            partial: false,
+                            impact: Default::default(),
+                            running: false,
+                        },
+                        true,
+                    )
+                    .unwrap();
+                    let mut specs = widgets::Scene {
+                        layout: &Default::default(),
+                        plan: &Default::default(),
+                        art: &art,
+                        enemy: None,
+                        preview: false,
+                    }
+                    .place(
+                        &ctx,
+                        game,
+                        panel,
+                        std::slice::from_ref(&bar),
+                        Some([w / 2 - h * 61 / 100, h * 185 / 1000]),
+                        Some(hovered),
+                    );
+                    specs.push(bar);
+                    preview::guide_image(&specs, &format!("target/opponent-top-{w}-{suffix}.jpg"));
+                }
                 for (style, w) in [("strip", 1200.), ("rail", 200.), ("narrow", 140.)] {
                     let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 900.));
                     let popup = widgets::opponent_popup(area, &[], strip.clone()).unwrap();

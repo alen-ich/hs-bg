@@ -68,7 +68,7 @@ impl Default for Settings {
         Self {
             help: Help::default(),
             show_odds: true,
-            show_shop_odds: false,
+            show_shop_odds: true,
             record_combats: true,
             cleanup_power_logs: false,
             close_to_tray: true,
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(settings.opacity, 20);
         assert_eq!(settings.panel_offset, [0.0, 20_000.0]);
         assert!(settings.enabled && settings.show_tribes);
-        assert!(!settings.show_shop_odds);
+        assert!(settings.show_shop_odds);
         assert_eq!(settings.language, crate::i18n::Language::Russian);
         assert_eq!(
             Settings::load(None).language,
@@ -378,15 +378,15 @@ mod tests {
     }
 
     #[test]
-    fn compact_shop_forecast_defaults_off_and_remembers_opt_in() {
+    fn compact_shop_forecast_defaults_on_and_remembers_opt_out() {
         let mut settings: Settings =
             serde_json::from_str(r#"{"keep_shop_odds":false,"show_odds":false}"#).unwrap();
-        assert!(!settings.show_shop_odds && !settings.show_odds);
-        settings.show_shop_odds = true;
+        assert!(settings.show_shop_odds && !settings.show_odds);
+        settings.show_shop_odds = false;
         settings.switch(1);
         let saved = serde_json::to_string(&settings).unwrap();
         assert!(
-            serde_json::from_str::<Settings>(&saved)
+            !serde_json::from_str::<Settings>(&saved)
                 .unwrap()
                 .show_shop_odds
         );

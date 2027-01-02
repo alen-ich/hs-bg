@@ -365,7 +365,6 @@ fn aggregate(
             .map(|(id, r)| (id, TimewarpStats::community(r.avg(), r.games)))
             .collect(),
         minions: MinionMeta {
-            through: Some(through),
             by_card: boards.signals(aliases),
             ..Default::default()
         },
@@ -673,7 +672,7 @@ mod tests {
         assert_eq!(report.heroes["H4"].top4(), 100.);
         assert_eq!(report.heroes["H5"].top4(), 0.);
         assert_eq!(report.timewarp.len(), 1);
-        assert!(report.timewarp["T"].label().contains("n=20"));
+        assert_eq!(report.timewarp["T"].sample_sizes(), (Some(20), None));
         assert!(
             sample((0..19).map(game).collect())
                 .unwrap()
@@ -932,14 +931,14 @@ mod tests {
     #[ignore = "requires the public TavernCompass and Manacost feeds and local catalogue"]
     fn live_combined_solo() -> Result<(), Failure> {
         let (patch, tc, mut feed) = live_feeds()?;
-        let (_, mc) = feed.heroes().ok_or("missing heroes")?;
+        let mc = feed.heroes().ok_or("missing heroes")?;
         let heroes = tc
             .heroes
             .keys()
             .filter(|id| mc.rows.contains_key(*id))
             .count();
         let meta = feed.minions.as_ref().ok_or("missing minions")?;
-        let (_, _, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
+        let turns = meta.manacost.as_ref().ok_or("missing turn stats")?;
         let minions = tc
             .minions
             .by_card
@@ -947,7 +946,10 @@ mod tests {
             .filter(|id| turns.contains_key(*id))
             .count();
         let warp = feed.timewarp.as_ref().ok_or("missing Timewarp")?;
-        let both = warp.values().filter(|s| s.has_both_sources()).count();
+        let both = warp
+            .values()
+            .filter(|s| matches!(s.sample_sizes(), (Some(_), Some(_))))
+            .count();
         println!("Combined: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
         assert!(heroes > 0 && minions > 0 && both > 0);
         feed.poll(Some(258742), Some(&patch), None, None);

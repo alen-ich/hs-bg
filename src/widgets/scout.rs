@@ -21,28 +21,15 @@ impl OpponentPreview<'_> {
         parts.join(" · ")
     }
 
-    pub(crate) fn age(&self) -> Option<u32> {
-        self.current_turn?.checked_sub(self.board?.turn)
-    }
-
-    pub(crate) fn stale(&self) -> bool {
-        self.age().is_some_and(|a| a > 3)
-    }
-
     pub(crate) fn last_seen(&self) -> String {
         let Some(b) = self.board else {
             return tr!("Стол ещё не видели", "Board not seen yet").into();
         };
         let t = b.turn;
-        match self.age() {
-            Some(0) => tf!("Ход {t} · начало боя", "Turn {t} · combat opening"),
-            Some(1) => tf!("Видели ход назад · ход {t}", "Seen last turn · turn {t}"),
-            Some(n @ 2..=3) => tf!(
-                "Видели {n} хода назад · ход {t}",
-                "Seen {n} turns ago · turn {t}"
-            ),
-            Some(_) => tf!("Данные устарели · ход {t}", "Outdated board · turn {t}"),
-            None => tf!("Ход {t}", "Turn {t}"),
+        if self.current_turn == Some(t) {
+            tf!("Ход {t} · начало боя", "Turn {t} · combat opening")
+        } else {
+            tf!("Ход {t}", "Turn {t}")
         }
     }
 }

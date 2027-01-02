@@ -135,15 +135,7 @@ impl Advice<'_> {
             // Usage is a weak prior, not a win rate. Discount costly actions
             // which crowd out a minion and lack strong evidence.
             let value = 2.0 + (point.invoked_rate - 60.) / 10.;
-            (
-                tf!(
-                    "На этом ходу и уровне силу применяли в {:.0}% случаев (игр: {})",
-                    "Hero Power used {:.0}% of the time on this turn and Tier (games: {})",
-                    point.invoked_rate,
-                    point.total_data_points
-                ),
-                value,
-            )
+            (point.usage_label(), value)
         };
         let net = value - 0.65 * f64::from(cost);
         Some((
