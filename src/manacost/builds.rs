@@ -1,15 +1,26 @@
 use super::{
-    API, Arc, CLOCK_TOLERANCE, Client, Deserialize, Failure, HashSet, LivePatch, MAX_AGE,
-    OffsetDateTime, Rfc3339, Stamp, get_json, source, summaries,
+    API, Arc, CLOCK_TOLERANCE, Client, Deserialize, Failure, LivePatch, MAX_AGE, OffsetDateTime,
+    Rfc3339, Stamp, get_json, source, summaries,
 };
-use crate::compositions::Build;
+use crate::{
+    compositions::{Build, Builds, grade},
+    hero_stats::Aliases,
+    tavern_compass::guides::Info,
+    tribes::TRIBES,
+};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Strategy {
     comp_id: String,
+    name: String,
     patch_number: Value,
+    power_level: Option<String>,
+    difficulty: Option<String>,
+    #[serde(default)]
+    forced_tribes: Vec<String>,
     cards: Vec<Card>,
 }
 
@@ -20,15 +31,99 @@ struct Card {
     status: String,
 }
 
-struct Archetype {
-    race: String,
-    core: HashSet<String>,
-    average: f64,
-    games: u32,
+#[derive(Clone)]
+pub(crate) struct Rating {
+    pub(crate) title: String,
+    pub(crate) tier: Option<&'static str>,
+    pub(crate) average: f64,
+    pub(crate) games: u32,
+    pub(crate) day: time::Date,
 }
-pub(crate) struct Archetypes {
-    day: time::Date,
-    rows: Vec<Archetype>,
+
+fn tribe(key: &str) -> Option<&'static str> {
+    let key = if key.eq_ignore_ascii_case("mech") {
+        "MECHANICAL"
+    } else {
+        key
+    };
+    TRIBES.iter().find_map(|&(id, label)| {
+        (id.eq_ignore_ascii_case(key) || label.eq_ignore_ascii_case(key)).then_some(id)
+    })
+}
+
+impl Strategy {
+    fn build(self, aliases: &Aliases, average: f64, games: u32, day: time::Date) -> Option<Build> {
+        let race = tribe(self.comp_id.split_once('_')?.0)?;
+        let mut races = vec![race];
+        for key in self.forced_tribes {
+            let id = tribe(&key)?;
+            if !races.contains(&id) {
+                races.push(id);
+            }
+        }
+        let mut card_ids = BTreeMap::new();
+        let mut core = Vec::new();
+        let mut synergy = Vec::new();
+        let mut warp = Vec::new();
+        for card in self.cards {
+            let id = card.card_id;
+            let target = match card.status.as_str() {
+                "CORE" => {
+                    let minion = aliases.pool.iter().find(|m| m.id == id)?;
+                    // Single-tribe core cards can require a second tribe (e.g. Pirate + Undead).
+                    if let [other] = minion.races.as_slice()
+                        && let Some(other) = tribe(other)
+                        && !races.contains(&other)
+                    {
+                        races.push(other);
+                    }
+                    &mut core
+                }
+                "ADDON" | "RECOMMENDED" | "CYCLE" => &mut synergy,
+                "TIMEWARP" => &mut warp,
+                _ => continue,
+            };
+            let Some(name) = aliases.names.get(&id) else {
+                if card.status == "CORE" {
+                    return None;
+                }
+                continue;
+            };
+            if !target.contains(name) {
+                target.push(name.clone());
+                card_ids.insert(name.clone(), id);
+            }
+        }
+        if core.len() < 2 || self.name.trim().is_empty() {
+            return None;
+        }
+        synergy.retain(|name| !core.contains(name));
+        let tier = self.power_level.as_deref().and_then(grade);
+        let title = self.name.trim().replace('_', " ");
+        Some(Build {
+            title: title.clone(),
+            race: Some(race),
+            core,
+            synergy,
+            card_ids,
+            commit: vec![],
+            tier: tier.map(str::to_owned),
+            description: None,
+            difficulty: self.difficulty,
+            guide: Some(Info {
+                races,
+                warp,
+                manacost: Some(Rating {
+                    title,
+                    tier,
+                    average,
+                    games,
+                    day,
+                }),
+                ..Default::default()
+            }),
+        })
+    }
 }
 
 fn season(version: &str) -> Option<(u32, u32)> {
@@ -36,41 +131,11 @@ fn season(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-impl Archetypes {
-    // Manacost and TavernCompass describe different archetypes. Only show
-    // context when one core is contained in the other and the tribe matches.
-    pub(crate) fn label(&self, b: &Build) -> Option<String> {
-        let ids = b
-            .core
-            .iter()
-            .map(|name| b.id(name))
-            .collect::<Option<HashSet<_>>>()?;
-        let mut hits = self.rows.iter().filter(|row| {
-            let smaller = ids.len().min(row.core.len());
-            let larger = ids.len().max(row.core.len());
-            b.has_race(&row.race)
-                && smaller >= 3
-                && 5 * smaller >= 3 * larger
-                && ids.iter().filter(|id| row.core.contains(**id)).count() == smaller
-        });
-        let row = hits.next()?;
-        if hits.next().is_some() {
-            return None;
-        }
-        Some(tf!(
-            "Похожая сборка Manacost · ср. {:.2} · n={} · {}",
-            "Similar Manacost build · avg. {:.2} · n={} · {}",
-            row.average,
-            row.games,
-            self.day
-        ))
-    }
-}
-
 pub(super) fn load(
     client: &Client,
     patch: &LivePatch,
-) -> Result<(Stamp, Arc<Archetypes>), Failure> {
+    aliases: &Aliases,
+) -> Result<(Stamp, Arc<Builds>), Failure> {
     let (stamp, stats) = summaries(client, patch, "compositions")?;
     let feed = "composition-strategies";
     let strategies_id = source(&client.provider, feed);
@@ -113,30 +178,23 @@ pub(super) fn load(
         if s.patch_number.as_str().and_then(season) != Some(current) {
             continue;
         }
-        let Some((tribe, _)) = s.comp_id.split_once('_') else {
-            continue;
-        };
-        let race = match tribe {
-            "mech" => "MECHANICAL".into(),
-            _ => tribe.to_ascii_uppercase(),
-        };
-        let core = s
-            .cards
-            .into_iter()
-            .filter(|c| c.status == "CORE" && !c.card_id.is_empty())
-            .map(|c| c.card_id)
-            .collect();
-        rows.push(Archetype {
-            race,
-            core,
-            average,
-            games,
-        });
+        if let Some(row) = s.build(aliases, average, games, stamp.updated.date()) {
+            rows.push(row);
+        }
     }
+    if rows.is_empty() {
+        return Err("No compatible Manacost builds".into());
+    }
+    // Expire the joint snapshot when either input expires.
+    let stamp = Stamp {
+        updated: stamp.updated.min(fetched),
+        ..stamp
+    };
     Ok((
         stamp,
-        Arc::new(Archetypes {
-            day: stamp.updated.date(),
+        Arc::new(Builds {
+            patch: patch.clone(),
+            fetched_at: stamp.fetched,
             rows,
         }),
     ))
@@ -145,40 +203,37 @@ pub(super) fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn similar_build_needs_a_unique_core_and_compatible_tribe() {
-        let row = || Archetype {
-            race: "DEMON".into(),
-            core: ["A", "B", "C"].map(String::from).into(),
-            average: 3.8,
-            games: 500,
+    fn strategy_requires_current_core_and_tracks_secondary_tribes() {
+        let aliases = serde_json::from_value(serde_json::json!({
+            "skins":{}, "names":{"a":"A","b":"B","c":"C","w":"Warp"},
+            "pool":[{"id":"a","races":["MECHANICAL"]},{"id":"b","races":["PIRATE"]}]
+        }))
+        .unwrap();
+        let data = serde_json::json!({"compId":"mech_example","name":"Mech_Example","patchNumber":"37.2.0","powerLevel":"A","cards":[
+            {"cardId":"a","status":"ADDON"},{"cardId":"a","status":"CORE"},
+            {"cardId":"b","status":"CORE"},{"cardId":"c","status":"CYCLE"},
+            {"cardId":"w","status":"TIMEWARP"}]});
+        let parse = |data| {
+            serde_json::from_value::<Strategy>(data).unwrap().build(
+                &aliases,
+                3.5,
+                100,
+                OffsetDateTime::UNIX_EPOCH.date(),
+            )
         };
-        let mut comps = Archetypes {
-            rows: vec![row()],
-            day: OffsetDateTime::UNIX_EPOCH.date(),
-        };
-        let mut b = Build {
-            guide: None,
-            description: None,
-            card_ids: ["A", "B", "C", "D"].map(|id| (id.into(), id.into())).into(),
-            title: "Demo".into(),
-            tier: None,
-            difficulty: None,
-            race: Some("DEMON"),
-            core: ["A", "B", "C", "D"].map(String::from).into(),
-            synergy: vec![],
-            commit: vec![],
-        };
-        assert!(comps.label(&b).is_some());
-        b.race = Some("PIRATE");
-        assert!(comps.label(&b).is_none());
-        b.race = Some("DEMON");
-        comps.rows.push(row());
-        assert!(comps.label(&b).is_none());
+        let b = parse(data.clone()).unwrap();
+        assert_eq!(b.title, "Mech Example");
+        assert_eq!(b.tier.as_deref(), Some("A"));
+        assert_eq!(b.core, ["A", "B"]);
+        assert_eq!(b.synergy, ["C"]);
+        assert!(!b.allowed(&[("PIRATE".into(), false)].into()));
+        assert_eq!(b.guide.unwrap().warp, ["Warp"]);
+        let mut invalid = data;
+        invalid["cards"][2]["cardId"] = "c".into();
+        assert!(parse(invalid).is_none());
         assert_ne!(season("37.2.0"), season("37.20.1"));
         assert_eq!(season("251952"), None);
-        let legacy: Strategy =
-            serde_json::from_str(r#"{"compId":"old","patchNumber":251952,"cards":[]}"#).unwrap();
-        assert!(legacy.patch_number.as_str().is_none());
     }
 }
