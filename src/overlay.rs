@@ -30,6 +30,7 @@ mod brief;
 mod builds;
 mod context;
 mod heroes;
+mod preferences;
 use context::Phase;
 
 const MAIN_TITLE: &str = "Rollbert";
@@ -248,6 +249,7 @@ struct Overlay {
     main_open: bool,
     main_focus: bool,
     main_tab: MainTab,
+    preference_section: preferences::Section,
     hud: HudPages,
     build_ui: builds::BuildUi,
     keys: HudKeys,
@@ -365,6 +367,7 @@ impl Overlay {
             main_open: true,
             main_focus: false,
             main_tab,
+            preference_section: Default::default(),
             hud: Default::default(),
             build_ui: Default::default(),
             keys: Default::default(),
@@ -3289,188 +3292,6 @@ impl Overlay {
             self.pinned.clear();
         }
     }
-    fn preferences(&mut self, ui: &mut egui::Ui) {
-        let catalogue = self.art.catalogue.as_ref();
-        let version = env!("CARGO_PKG_VERSION");
-        let label = match self.log.game.pick.build {
-            Some(build) if catalogue.is_some_and(|c| !c.pool.is_empty()) => {
-                tf!(
-                    "База карт · сборка {build}",
-                    "Card database · build {build}"
-                )
-            }
-            Some(build) => tf!(
-                "Ожидаем базу карт для сборки {build}",
-                "Waiting for card database for build {build}"
-            ),
-            None => tr!(
-                "Версия игры появится при подключении к матчу",
-                "Game version appears when connected to a match"
-            )
-            .into(),
-        };
-        hud::small(ui, format!("{MAIN_TITLE} {version}   ·   {label}"));
-        let cfg = &mut self.settings;
-        companion::surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(tr!("Профиль панели", "Panel profile"));
-            cfg.profiles(ui);
-            ui.horizontal(|ui| {
-                ui.label(tr!("Язык","Language"));
-                ui.selectable_value(&mut cfg.language, crate::i18n::Language::Russian, "Русский");
-                ui.selectable_value(&mut cfg.language, crate::i18n::Language::English, "English");
-            });
-            ui.checkbox(
-                &mut cfg.auto_translate_guides,
-                tr!("Автоперевод новых гайдов", "Auto-translate new guides"),
-            )
-            .on_hover_text(tr!(
-                "В MyMemory отправляются только названия и советы из опубликованных гайдов TavernCompass. При отключении сохранённые переводы остаются доступны.",
-                "Only public TavernCompass guide titles and advice go to MyMemory. Turning this off keeps saved translations available."
-            ));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr!("При закрытии окна", "When closing the window"));
-                ui.selectable_value(&mut cfg.close_to_tray, true, tr!("Свернуть в трей", "Minimize to tray"));
-                ui.selectable_value(&mut cfg.close_to_tray, false, tr!("Выйти из Rollbert", "Quit Rollbert"));
-            });
-            ui.checkbox(&mut cfg.contextual_hud, tr!("Контекстный HUD · возвращаться к матчу при смене этапа", "Contextual HUD · return to Match when the phase changes"));
-            ui.checkbox(&mut cfg.practice,tr!("Самопроверка · скрывать совет до нажатия 3", "Practice · hide tips until you press 3"));
-            use crate::settings::Help;
-            ui.horizontal_wrapped(|ui|{
-                ui.label(tr!("Помощь", "Guidance"));for (p,label) in [(Help::Beginner,tr!("Новичок", "Beginner")),(Help::Experienced,tr!("Опытный", "Experienced")),(Help::Minimal,tr!("Минималист", "Minimal"))]{ui.selectable_value(&mut cfg.help,p,label);}
-            });
-            ui.checkbox(&mut cfg.show_odds,tr!("Прогноз боя в верхней панели", "Combat forecast in the top bar"))
-                .on_hover_text(tr!(
-                    "Под победой — средний урон врагу и шанс его устранить при победе. Под поражением — средний урон вам и риск вылететь при поражении. Ничьи не учитываются.",
-                    "Win shows average damage dealt and the chance of eliminating your opponent if you win. Loss shows average damage taken and your chance of elimination if you lose. Both exclude ties."
-                ));
-            ui.add_enabled_ui(cfg.show_odds, |ui| {
-                ui.checkbox(&mut cfg.show_shop_odds, tr!("Показывать проценты прошлого боя во время покупок", "Keep the last fight’s percentages during recruitment"));
-            });
-            ui.checkbox(&mut cfg.record_combats, tr!("Сохранять обезличенные бои на этом ПК", "Save anonymized combats on this PC"))
-                .on_hover_text(tr!("Столы, эффекты, атаки, прогноз и исход Solo. Без имён и отправки в сеть. Отключение не удаляет записи.", "Solo boards, effects, attacks, forecast and result. No names or uploads. Disabling keeps existing files."));
-            ui.checkbox(&mut cfg.cleanup_power_logs, tr!("Удалять старые Power.log через 3 суток", "Delete old Power.log files after 3 days"))
-                .on_hover_text(tr!("Только после импорта и сохранения истории. Журнал текущего сеанса сохраняется. Файлы могут использоваться другими трекерами.", "Only after history is imported and saved. Keeps the active session. Other trackers may also use these files."));
-            if let Some(folder) = crate::error_log::folder()
-                && ui.button(tr!("Открыть папку с логом ошибок", "Open error log folder"))
-                    .on_hover_text(tr!("Файл rollbert.log хранится только на этом ПК. Приложите его к сообщению об ошибке.", "rollbert.log stays on this PC. Attach it when you report a bug."))
-                    .clicked()
-                && let Err(error) = std::process::Command::new("explorer.exe").arg(folder).spawn()
-            {
-                log_error!("Could not open the error log folder: {error}");
-            }
-            if let Some(rec) = &self.log.recording {
-                let n = rec.saved();
-                hud::small(ui, tf!("Новых боёв за сеанс · {n}", "New combats this session · {n}"));
-                if rec.failed() {
-                    ui.colored_label(egui::Color32::LIGHT_RED, tr!("Часть боёв не сохранена. Проверьте доступ и место на диске.", "Some combats could not be saved. Check disk space and permissions."));
-                }
-            }
-            hud::small(ui,tr!("Положение, масштаб и виджеты сохраняются отдельно для каждого профиля.", "Each profile saves its position, scale and widgets separately."));
-            ui.checkbox(&mut cfg.strategy,tr!("Показывать стратегию на вкладке «План»", "Show strategy on the Plan tab"));
-            ui.checkbox(&mut cfg.detailed_combat,tr!("Показывать подробности эффектов в бою", "Show combat effect details"));
-            ui.separator();
-            ui.checkbox(&mut cfg.enabled, tr!("Показывать панель в игре", "Show in-game panel"));
-            ui.checkbox(&mut cfg.dock_right, tr!("Привязать к правому краю", "Dock to right edge"));
-            ui.add(egui::Slider::new(&mut cfg.opacity, 20..=95).text(tr!("Непрозрачность, %", "Opacity, %")));
-            ui.add(egui::Slider::new(&mut cfg.hud_scale, 85..=130).text(tr!("Масштаб панели, %", "Panel scale, %")));
-            ui.add(egui::Slider::new(&mut cfg.font_size, 13..=19).text(tr!("Размер текста", "Text size")));
-
-            ui.checkbox(&mut cfg.show_opponents, tr!("Столы соперников в бою, при наведении и в истории встреч", "Opponent boards in combat, on hover and in encounter history"));
-            ui.checkbox(&mut cfg.portrait_labels, tr!("Уровень, триплеты и последняя встреча у портретов", "Tier, triples and last encounter by portraits"));
-            ui.small(tr!("! — на последней встрече оценка силы была выше вашей текущей более чем на 40% (до двух ходов назад). Щ — щит, П — провокация, В — возрождение, Я — яд.", "! — over 40% stronger than you are now at the last encounter (up to two turns ago). S — Shield, T — Taunt, R — Reborn, V — Venomous."));
-            ui.checkbox(&mut cfg.counters,tr!("Бонусы и бесплатные роллы", "Bonuses and free refreshes"));
-
-            ui.checkbox(&mut cfg.auto_ocr, tr!("Распознавать расы через OCR", "Detect types with OCR"));
-            ui.checkbox(
-                &mut cfg.show_purchase,
-                tr!("План хода, альтернативы и оценка продажи", "Turn plan, alternatives and sale review"),
-            );
-        });
-        companion::surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(tr!("Виджеты в игре", "In-game widgets"));
-            cfg.widgets.editor(ui, false);
-            if let Some(e) = &self.widget_error {
-                ui.colored_label(
-                    WARN,
-                    tf!(
-                        "Не удалось показать виджеты · {e}",
-                        "Could not display widgets · {e}"
-                    ),
-                );
-            }
-        });
-        companion::surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading(tr!("Метки", "Markers"));
-            ui.checkbox(
-                &mut cfg.hero_labels,
-                tr!("Статистика под героями", "Stats under heroes"),
-            );
-            ui.checkbox(
-                &mut cfg.spatial_labels,
-                tr!("Метки магазина", "Shop markers"),
-            );
-            ui.checkbox(
-                &mut cfg.hover_details,
-                tr!(
-                    "Подробности в панели при наведении на карту",
-                    "Show card details on hover"
-                ),
-            );
-            layout_sliders(ui, &mut cfg.shop_layout);
-            if ui
-                .button(tr!("Сбросить расположение меток", "Reset marker positions"))
-                .clicked()
-            {
-                cfg.shop_layout = RowLayout::default();
-            }
-            ui.separator();
-            ui.checkbox(
-                &mut cfg.discover_labels,
-                tr!("Советы под картами раскопки", "Discover tips under cards"),
-            );
-            if cfg.discover_labels {
-                layout_sliders(ui, &mut cfg.discover_layout);
-                if ui
-                    .button(tr!("Сбросить метки раскопки", "Reset Discover positions"))
-                    .clicked()
-                {
-                    cfg.discover_layout = RowLayout::discover_default();
-                }
-            }
-            ui.separator();
-            ui.checkbox(
-                &mut cfg.timewarp_markers,
-                tr!(
-                    "Метки Timewarp после калибровки",
-                    "Timewarp markers after calibration"
-                ),
-            );
-            if cfg.timewarp_markers {
-                layout_sliders(ui, &mut cfg.timewarp_layout);
-            }
-        });
-        ui.add_space(3.);
-        hud::small(
-            ui,
-            tr!(
-                "Ctrl+Shift+E — перемещение и настройка, O — скрыть, R — сброс, M — окно, Q — выход",
-                "Ctrl+Shift+E — move and edit, O — hide, R — reset, M — window, Q — quit"
-            ),
-        );
-        hud::small(ui, hud_help());
-        if let Some(error) = &self.marker_error {
-            ui.colored_label(
-                WARN,
-                tf!("Метки отключены: {error}", "Markers disabled: {error}"),
-            );
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(WARN, error);
-        }
-    }
     fn show_main(&mut self, ctx: &egui::Context) {
         if !self.main_open {
             return;
@@ -3516,6 +3337,10 @@ impl Overlay {
                     self.updates.show(ui, self.main_tab == MainTab::Settings);
                     if self.main_tab == MainTab::Builds {
                         self.companion_meta(ui);
+                        return;
+                    }
+                    if self.main_tab == MainTab::Settings {
+                        self.preferences(ui);
                         return;
                     }
                     companion::heading(ui, self.main_tab.title());
@@ -3566,8 +3391,7 @@ impl Overlay {
                                 });
                             }
                             MainTab::History => self.history.show(ui, &self.art),
-                            MainTab::Builds => unreachable!(),
-                            MainTab::Settings => self.preferences(ui),
+                            MainTab::Builds | MainTab::Settings => unreachable!(),
                         });
                 });
         });

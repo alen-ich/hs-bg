@@ -14,7 +14,7 @@ After the match, open **History** to review your decisions turn by turn.
 2. Leave **Enable Hearthstone Power.log and remove the size limit** checked so tips keep working through long matches. Windows may ask for permission to update the game folder. If Hearthstone is open, restart it after your match.
 3. Start a Solo Battlegrounds match. The overlay appears when Hearthstone has focus.
 
-To switch to English, open **Настройки** and select **Язык**.
+To switch to English, open **Настройки → Общие → Язык интерфейса**.
 
 ## Controls
 
@@ -32,7 +32,7 @@ To switch to English, open **Настройки** and select **Язык**.
 
 ## Game data
 
-Rollbert reads `Power.log` and uses Windows text recognition to identify available minion types. Logs and match history stay on your PC. Rollbert never saves or uploads screenshots. It calculates statistics from TavernCompass games and displays community guides in Russian and English. New guide translations use MyMemory by default. You can switch this off in Settings under Language. Only public guide titles and advice are sent for translation. It checks the current patch with HSReplay and gets card data from HearthstoneJSON.
+Rollbert reads `Power.log` and uses Windows text recognition to identify available minion types. Logs and match history stay on your PC. Rollbert never saves or uploads screenshots. It calculates statistics from TavernCompass games and displays community guides in Russian and English. New guide translations use MyMemory by default. You can switch this off in Settings → General. Only public guide titles and advice are sent for translation. It checks the current patch with HSReplay and gets card data from HearthstoneJSON.
 
 Rollbert never reads game memory or plays for you. This is an unofficial, experimental project.
 
