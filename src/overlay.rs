@@ -206,6 +206,7 @@ struct Overlay {
     history: crate::history::History,
     stats: StatsFeed,
     compass: crate::tavern_compass::Feed,
+    manacost: crate::manacost::Feed,
     hovered_hero: Option<u32>,
     builds: BuildsFeed,
     ocr: LobbyOcr,
@@ -325,6 +326,7 @@ impl Overlay {
             history: crate::history::History::load(path.as_deref()),
             stats: Default::default(),
             compass: Default::default(),
+            manacost: Default::default(),
             hovered_hero: None,
             builds: Default::default(),
             ocr: Default::default(),
@@ -615,7 +617,7 @@ impl Overlay {
                 tr!("Патч пока не подтверждён", "Patch not yet verified"),
             );
         }
-        if !compact && (self.stats.loading() || self.compass.loading()) {
+        if !compact && (self.stats.loading() || self.compass.loading() || self.manacost.loading()) {
             ui.small(tr!("Загружаем статистику…", "Loading stats…"));
         }
         hud::small(
@@ -662,6 +664,9 @@ impl Overlay {
                 hud::rate(rating.top4),
                 hud::rate(rating.first)
             ));
+            if !compact {
+                self.samples(ui, s);
+            }
             let context = self.offer_context(s);
             if !self.stats.patch_unverified() {
                 let hits: Vec<_> = TRIBES
@@ -1254,7 +1259,7 @@ impl Overlay {
     fn advice<'a>(&'a self, hero: Option<&'a HeroContext<'a>>) -> Advice<'a> {
         Advice {
             focus: &self.plan.focus,
-            meta: self.compass.current.as_ref().map(|r| &r.minions),
+            meta: self.manacost.minions.as_ref(),
             hero,
         }
     }
@@ -1637,10 +1642,7 @@ impl Overlay {
         if let Some(meta) = advice.meta {
             ui.small(meta.source_label());
         } else {
-            ui.small(tr!(
-                "Нет статистики существ TavernCompass",
-                "No TavernCompass minion data"
-            ));
+            ui.small(tr!("Нет статистики существ", "No minion data"));
         }
         self.cards(ui, tr!("Стол", "Board"), &s.board);
     }
@@ -2240,7 +2242,7 @@ impl Overlay {
             number(shop.chronum)
         ));
         let hero = self.hero_context();
-        let meta = self.compass.current.as_ref().map(|r| &r.timewarp);
+        let meta = self.manacost.timewarp.as_ref();
         let ranked = candidates(shop, meta, hero.as_ref(), &self.plan.focus);
         let bundle = if self.settings.show_purchase {
             best_bundle(&ranked, shop.chronum)
@@ -2579,11 +2581,10 @@ impl Overlay {
                     ui.colored_label(m.accent.color(), m.title);
                 }
                 if let Some(m) = self
-                    .compass
-                    .current
+                    .manacost
+                    .minions
                     .as_ref()
-                    .map(|r| &r.minions)
-                    .and_then(|m| m.signal(c))
+                    .and_then(|m| m.signal(c, context.map_or(0, |s| s.turn)))
                 {
                     hud::small(ui, m.label());
                 }
@@ -2617,11 +2618,10 @@ impl Overlay {
                         facts.push(cost);
                     }
                     if let Some(m) = self
-                        .compass
-                        .current
+                        .manacost
+                        .minions
                         .as_ref()
-                        .map(|r| &r.minions)
-                        .and_then(|m| m.signal(c))
+                        .and_then(|m| m.signal(c, s.turn))
                     {
                         facts.push(m.label());
                     }
@@ -2709,7 +2709,7 @@ impl Overlay {
             offers,
             snapshot,
             &self.plan.focus,
-            self.compass.current.as_ref().map(|r| &r.minions),
+            self.manacost.minions.as_ref(),
             self.hero_context().as_ref(),
         )
     }
@@ -2917,7 +2917,7 @@ impl Overlay {
             Some(RecruitView::Timewarp(s)) if self.settings.timewarp_markers || self.editing => {
                 let ranked = candidates(
                     s,
-                    self.compass.current.as_ref().map(|r| &r.timewarp),
+                    self.manacost.timewarp.as_ref(),
                     hero.as_ref(),
                     &self.plan.focus,
                 );
@@ -3302,6 +3302,11 @@ impl Overlay {
                                         report.through, report.heroes.len(), report.minions.by_card.len(), report.timewarp.len(), report.builds.rows.len()
                                     ));
                                 }
+                                if !self.log.game.pick.visible() && self.log.game.hud_view().is_none()
+                                    && let Some(status) = self.manacost.status()
+                                {
+                                    hud::small(ui, status);
+                                }
                                 if self.waiting_for_match() {
                                     let message = self.waiting_message();
                                     let start = self.game.log_location().map(|(_, start)| start);
@@ -3427,14 +3432,23 @@ impl eframe::App for Overlay {
         }
         self.art.catalogue = self.stats.catalogue(build);
         let patch = self.stats.live_patch();
+        let needed = !self.stats.patch_unverified() && (build.is_some() || self.main_open);
+        let catalogue_build = build.or_else(|| self.art.catalogue.as_ref()?.catalogue_build);
         self.compass.poll(
-            !self.stats.patch_unverified() && (build.is_some() || self.main_open),
-            build.or_else(|| self.art.catalogue.as_ref()?.catalogue_build),
+            needed,
+            catalogue_build,
             patch,
             self.art.catalogue.as_ref(),
             self.settings.auto_translate_guides,
         );
+        self.manacost.poll(
+            catalogue_build,
+            patch.filter(|_| needed),
+            self.art.catalogue.as_ref(),
+            self.compass.current.as_ref(),
+        );
         self.builds.snapshot = self.compass.builds.clone();
+        self.builds.manacost = self.manacost.builds();
         crate::i18n::guides(self.builds.snapshot.as_ref());
         self.builds.failure.clone_from(&self.compass.error);
         if self.stats.patch_unverified() && !self.stats.loading() {

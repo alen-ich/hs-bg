@@ -454,7 +454,7 @@ pub(crate) fn discover<'a>(
                 0.
             };
             let signal = meta
-                .and_then(|m| m.signal(c))
+                .and_then(|m| m.signal(c, s.turn))
                 .map_or(0., MinionSignal::weight);
             (priority, value + signal + synergy, why.to_owned())
         };
@@ -717,7 +717,7 @@ fn choose<'a>(
             );
             score += 3.0;
         }
-        let meta_signal = meta.and_then(|meta| meta.signal(card));
+        let meta_signal = meta.and_then(|meta| meta.signal(card, snapshot.turn));
         let rank = Rank {
             triple: copies >= 2,
             role: if counter { role.max(Role::Tribe) } else { role },

@@ -4,25 +4,63 @@ use crate::{
     recruit::{RecruitCard, TimewarpShop},
 };
 use std::collections::HashMap;
-pub(crate) struct TimewarpStats {
+#[derive(Clone, Copy)]
+struct Sample {
     avg: f64,
     games: u32,
+    baseline: f64,
 }
-impl TimewarpStats {
-    pub(crate) fn community(avg: f64, games: u32) -> Self {
-        Self { avg, games }
-    }
+impl Sample {
     fn signal(&self) -> f64 {
         let n = f64::from(self.games);
-        1.0 + (4.5 - self.avg).clamp(-2., 2.) * n / (n + 500.)
+        1.0 + (self.baseline - self.avg).clamp(-2., 2.) * n / (n + 500.)
     }
-    pub(crate) fn label(&self) -> String {
+    fn label(&self, source: &str) -> String {
         tf!(
-            "TavernCompass · ср. {:.2} · n={}",
-            "TavernCompass · avg. {:.2} · n={}",
+            "{source} · ср. {:.2} · n={}",
+            "{source} · avg. {:.2} · n={}",
             self.avg,
             self.games
         )
+    }
+}
+#[derive(Clone, Default)]
+pub(crate) struct TimewarpStats {
+    tc: Option<Sample>,
+    mc: Option<Sample>,
+}
+impl TimewarpStats {
+    pub(crate) fn community(avg: f64, games: u32) -> Self {
+        Self {
+            tc: Some(Sample {
+                avg,
+                games,
+                baseline: 4.5,
+            }),
+            mc: None,
+        }
+    }
+    pub(crate) fn add_manacost(&mut self, avg: f64, games: u32, baseline: f64) {
+        self.mc = Some(Sample {
+            avg,
+            games,
+            baseline,
+        });
+    }
+    fn signal(&self) -> f64 {
+        match (self.tc, self.mc) {
+            (Some(tc), Some(mc)) => (tc.signal() + mc.signal()) / 2.,
+            (Some(s), _) | (_, Some(s)) => s.signal(),
+            _ => 0.,
+        }
+    }
+    pub(crate) fn label(&self) -> String {
+        match (self.tc, self.mc) {
+            (Some(tc), Some(mc)) => format!("{} · {}", tc.label("TC"), mc.label("MC")),
+            (Some(tc), _) => tc.label("TavernCompass"),
+            (_, Some(mc)) => mc.label("Manacost"),
+            _ => String::new(),
+        }
     }
 }
 pub(crate) type TimewarpMeta = HashMap<String, TimewarpStats>;
@@ -245,6 +283,15 @@ pub(crate) fn best_bundle(candidates: &[Candidate<'_>], budget: Option<i32>) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn independent_timewarp_scores_balance_without_pooling_games() {
+        let mut s = TimewarpStats::community(4., 500);
+        assert_eq!(s.signal(), 1.25);
+        s.add_manacost(4.5, 500, 4.);
+        assert_eq!(s.signal(), 1.);
+        assert!(s.label().contains("TC") && s.label().contains("MC"));
+    }
 
     #[test]
     fn active_guide_can_recommend_a_timewarp_spell_within_budget() {

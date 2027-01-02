@@ -301,7 +301,7 @@ impl Overlay {
         }
         let ranked = candidates(
             shop,
-            self.compass.current.as_ref().map(|r| &r.timewarp),
+            self.manacost.timewarp.as_ref(),
             self.hero_context().as_ref(),
             &self.plan.focus,
         );

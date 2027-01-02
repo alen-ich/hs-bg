@@ -77,6 +77,7 @@ pub(crate) struct Builds {
 
 #[derive(Default)]
 pub(crate) struct BuildsFeed {
+    pub(crate) manacost: Option<Arc<crate::manacost::Archetypes>>,
     pub(crate) snapshot: Option<Arc<Builds>>,
     pub(crate) failure: Option<String>,
 }

@@ -873,6 +873,11 @@ impl Browser {
                                 tf!("До рейтинга · {}/50", "Rating sample · {}/50", info.sample)
                             };
                             ui.small(format!("{} · {}", info.credit, source));
+                            if let Some(label) =
+                                v.feed.manacost.as_ref().and_then(|stats| stats.label(b))
+                            {
+                                ui.small(label);
+                            }
                             if info
                                 .prose
                                 .as_ref()

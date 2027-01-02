@@ -1,5 +1,6 @@
 //! Compare only the hero offers currently visible in the client.
 use super::*;
+use crate::tavern_compass::{Results, guides};
 use crate::{compositions::Build, hero_stats::HeroStats, meta_ui};
 
 pub(super) struct Placement {
@@ -12,6 +13,75 @@ pub(super) struct Placement {
 impl Placement {
     fn average(&self) -> Option<f64> {
         self.avg.filter(|v| (1.0..=8.).contains(v))
+    }
+}
+
+// One mix for the entire draft. Otherwise an offer missing one provider
+// could win simply because that provider's players finish higher on average.
+#[derive(Clone, Copy)]
+struct Sources {
+    tc: f64,
+    mc: f64,
+}
+
+impl Sources {
+    fn for_offers(offers: impl Iterator<Item = (Option<Results>, Option<Results>)>) -> Self {
+        let mut min = [u32::MAX; 2];
+        for (tc, mc) in offers {
+            for (n, row) in min.iter_mut().zip([tc, mc]) {
+                *n = (*n).min(row.map_or(0, |r| r.games));
+            }
+        }
+        let [tc, mc] = min.map(|n| f64::from(n) / (f64::from(n) + 100.));
+        Self { tc, mc }
+    }
+    fn placement(self, tc: Option<Results>, mc: Option<Results>, baseline: f64) -> Placement {
+        let tc = tc.filter(|_| self.tc > 0. || self.mc == 0.);
+        let mc = mc.filter(|_| self.mc > 0. || self.tc == 0.);
+        let (badge, avg, top4, first) = match (tc, mc) {
+            (Some(a), Some(b)) if self.tc > 0. && self.mc > 0. => {
+                let mix = |x: f64, y: f64| (self.tc * x + self.mc * y) / (self.tc + self.mc);
+                let tier = if a.games.max(b.games) >= 50 {
+                    guides::tier(mix(a.relative(4.5), b.relative(baseline)))
+                } else {
+                    "—"
+                };
+                (
+                    format!("{tier} TC+MC"),
+                    mix(a.avg(), b.avg()),
+                    mix(a.top4(), b.top4()),
+                    mix(a.first(), b.first()),
+                )
+            }
+            (_, Some(b)) => {
+                let tier = if b.games >= 50 {
+                    guides::tier(b.relative(baseline))
+                } else {
+                    "—"
+                };
+                (format!("{tier} MC"), b.avg(), b.top4(), b.first())
+            }
+            (Some(a), None) => (
+                format!("{} TC", a.tier().unwrap_or("—")),
+                a.avg(),
+                a.top4(),
+                a.first(),
+            ),
+            _ => {
+                return Placement {
+                    badge: "—".into(),
+                    avg: None,
+                    top4: None,
+                    first: None,
+                };
+            }
+        };
+        Placement {
+            badge,
+            avg: Some(avg),
+            top4: Some(top4),
+            first: Some(first),
+        }
     }
 }
 
@@ -29,12 +99,16 @@ fn best_rated_slot(ratings: &[(u32, Option<Placement>)]) -> Option<u32> {
     best.map(|(slot, _)| slot)
 }
 
-fn rating_markers(game: Rect, ratings: &[(u32, Option<Placement>)]) -> Vec<(Rect, Marker)> {
+fn rating_markers(
+    game: Rect,
+    ratings: &[(u32, Option<Placement>)],
+    comparable: bool,
+) -> Vec<(Rect, Marker)> {
     let slots: Vec<_> = ratings.iter().map(|(slot, _)| *slot).collect();
     let Some(rects) = hud::hero_rects(game, &slots) else {
         return vec![];
     };
-    let best = best_rated_slot(ratings);
+    let best = best_rated_slot(ratings).filter(|_| comparable);
     ratings
         .iter()
         .zip(rects)
@@ -201,46 +275,81 @@ impl Overlay {
     }
 
     pub(super) fn best_slot(&self) -> Option<u32> {
+        let mix = self.sources();
+        if mix.tc == 0. && mix.mc == 0. {
+            return None;
+        }
         best_rated_slot(&self.offer_ratings())
     }
 
     pub(super) fn hero_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
         if !self.settings.hero_labels
             || self.stats.patch_unverified()
-            || self.compass.current.is_none()
+            || (self.compass.current.is_none() && self.manacost.heroes().is_none())
         {
             return vec![];
         }
-        rating_markers(game, &self.offer_ratings())
+        let mix = self.sources();
+        rating_markers(game, &self.offer_ratings(), mix.tc > 0. || mix.mc > 0.)
     }
 
+    fn observations(&self, id: &str) -> (Option<Results>, Option<Results>) {
+        (
+            self.compass
+                .current
+                .as_ref()
+                .and_then(|c| c.heroes.get(id))
+                .copied(),
+            self.manacost
+                .heroes()
+                .and_then(|(_, h)| h.rows.get(id))
+                .copied(),
+        )
+    }
+    fn sources(&self) -> Sources {
+        let pick = &self.log.game.pick;
+        Sources::for_offers(pick.offers.values().map(|id| {
+            self.stats
+                .hero(pick.build, id)
+                .map_or((None, None), |h| self.observations(&h.hero_id))
+        }))
+    }
     pub(super) fn placement(&self, hero: &HeroStats) -> Placement {
-        let r = self
-            .compass
-            .current
-            .as_ref()
-            .and_then(|c| c.heroes.get(&hero.hero_id));
-        Placement {
-            badge: r.map_or_else(
-                || "—".into(),
-                |r| format!("{} n={}", r.tier().unwrap_or("TC"), r.games),
-            ),
-            avg: r.map(|r| r.avg()),
-            top4: r.map(|r| r.top4()),
-            first: r.map(|r| r.first()),
+        let (tc, mc) = self.observations(&hero.hero_id);
+        self.sources().placement(
+            tc,
+            mc,
+            self.manacost.heroes().map_or(4.5, |(_, h)| h.baseline),
+        )
+    }
+    pub(super) fn samples(&self, ui: &mut egui::Ui, hero: &HeroStats) {
+        let (tc, mc) = self.observations(&hero.hero_id);
+        let rows = [("TC", tc), ("MC", mc)]
+            .into_iter()
+            .filter_map(|(name, row)| {
+                let r = row?;
+                Some(format!("{name} {:.2} · n={}", r.avg(), r.games))
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            hud::small(ui, rows.join(" / "));
         }
     }
     pub(super) fn hero_source(&self, ui: &mut egui::Ui) {
-        if let Some(r) = &self.compass.current {
-            hud::small(ui, format!("TavernCompass · {}", r.through));
+        let tc = self
+            .compass
+            .current
+            .as_ref()
+            .map(|r| format!("TavernCompass · {}", r.through));
+        let mc = self
+            .manacost
+            .heroes()
+            .map(|(day, _)| format!("Manacost · {day}"));
+        let labels = tc.into_iter().chain(mc).collect::<Vec<_>>();
+        if !labels.is_empty() {
+            hud::small(ui, labels.join(" / "));
         } else if self.compass.error.is_some() {
-            hud::small(
-                ui,
-                tr!(
-                    "Нет свежих партий TavernCompass",
-                    "No recent TavernCompass games"
-                ),
-            );
+            hud::small(ui, tr!("Нет свежих данных о героях", "No recent hero data"));
         }
     }
 
@@ -327,6 +436,9 @@ impl Overlay {
                     ),
                 );
             }
+            if focus.is_some() {
+                self.samples(ui, s);
+            }
             let context = self.offer_context(s);
             let options = self.offer_builds(&context);
             for option in options.iter().take(if focus.is_some() { 2 } else { 1 }) {
@@ -354,6 +466,23 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn draft_uses_one_mix_and_falls_back_across_all_offers() {
+        let a = Results::from_places([10; 8]);
+        let b = Results::from_places([20, 20, 20, 20, 0, 0, 0, 0]);
+        let mix = Sources::for_offers([(a, b), (b, a)].into_iter());
+        let p = mix.placement(a, b, 4.);
+        assert!((p.avg.unwrap() - 3.5).abs() < 1e-10);
+        assert!((p.top4.unwrap() - 75.).abs() < 1e-10);
+        assert!((p.first.unwrap() - 18.75).abs() < 1e-10);
+        let only_mc = Sources::for_offers([(a, b), (None, a)].into_iter());
+        assert_eq!(only_mc.placement(a, b, 4.).avg, Some(2.5));
+        let only_tc = Sources::for_offers([(a, b), (b, None)].into_iter());
+        assert_eq!(only_tc.placement(a, b, 4.).avg, Some(4.5));
+        let partial = Sources::for_offers([(a, None), (None, b)].into_iter());
+        assert_eq!((partial.tc, partial.mc), (0., 0.));
+    }
+
     fn placement(avg: Option<f64>) -> Option<Placement> {
         Some(Placement {
             badge: "TC".into(),
@@ -372,7 +501,7 @@ mod tests {
             (3, placement(None)),
             (4, placement(Some(4.69))),
         ];
-        let plates = rating_markers(game, &ratings);
+        let plates = rating_markers(game, &ratings, true);
         assert_eq!(plates.len(), 4);
         assert!(plates[0].1.title.contains("4.50"));
         assert!(plates[1].1.title.contains("4.56"));
@@ -380,12 +509,25 @@ mod tests {
         assert!(plates[3].1.title.contains("4.69"));
         assert!(plates.iter().all(|(_, m)| m.accent == Accent::Neutral));
         ratings[2].1 = None;
-        assert_eq!(rating_markers(game, &ratings)[2].1.title, "Нет рейтинга");
+        assert_eq!(
+            rating_markers(game, &ratings, true)[2].1.title,
+            "Нет рейтинга"
+        );
         assert_eq!(best_rated_slot(&ratings), None);
         ratings[2].1 = placement(Some(4.1));
         assert_eq!(best_rated_slot(&ratings), Some(3));
-        assert_eq!(rating_markers(game, &ratings)[2].1.accent, Accent::Buy);
-        assert!(rating_markers(game, &ratings[1..3]).is_empty());
+        let mixed = rating_markers(game, &ratings, false);
+        assert_eq!(mixed.len(), ratings.len());
+        assert!(
+            mixed
+                .iter()
+                .all(|(_, marker)| marker.accent == Accent::Neutral)
+        );
+        assert_eq!(
+            rating_markers(game, &ratings, true)[2].1.accent,
+            Accent::Buy
+        );
+        assert!(rating_markers(game, &ratings[1..3], true).is_empty());
     }
 
     #[test]
@@ -394,7 +536,7 @@ mod tests {
             let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
             for n in [2, 4] {
                 let ratings: Vec<_> = (1..=n).map(|i| (i, placement(Some(4.)))).collect();
-                let plates = rating_markers(game, &ratings);
+                let plates = rating_markers(game, &ratings, true);
                 for right in [false, true] {
                     for dpi in [1., 1.25, 1.5] {
                         let rail = panel_rail(game, &plates, right, dpi).unwrap();

@@ -343,6 +343,11 @@ pub(super) fn needs_chinese(posts: &[Post]) -> bool {
         .any(|p| p.kind == "guide" && translated(&guide_id(&p.body)).is_none())
 }
 
+#[cfg(test)]
+pub(crate) fn bundled(aliases: &Aliases, patch: &str) -> Vec<Build> {
+    catalogue(None, aliases, patch, &HashMap::new())
+}
+
 pub(super) fn catalogue(
     posts: Option<&[Post]>,
     aliases: &Aliases,
@@ -482,7 +487,7 @@ pub(super) fn rate(rows: &mut [Build], games: &[Game], aliases: &Aliases, throug
     });
 }
 
-pub(super) fn tier(delta: f64) -> &'static str {
+pub(crate) fn tier(delta: f64) -> &'static str {
     if delta <= -0.5 {
         "T0"
     } else if delta <= -0.2 {

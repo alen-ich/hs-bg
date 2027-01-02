@@ -23,7 +23,7 @@ use crate::{
     compositions::Builds,
     hero_advice::HeroAdvice,
     hero_stats::{Aliases, cache_folder, persist_cache, read_cache},
-    minion_meta::{MinionMeta, MinionSignal},
+    minion_meta::{Delta, MinionMeta},
     stats_http::{Failure, LivePatch, agent, get_json},
     timewarp::TimewarpStats,
 };
@@ -224,6 +224,18 @@ pub(crate) struct Results {
 }
 
 impl Results {
+    pub(crate) fn from_places(counts: [u32; 8]) -> Option<Self> {
+        let games = counts.iter().try_fold(0u32, |n, &v| n.checked_add(v))?;
+        if !(SAMPLE..=u32::MAX / 8).contains(&games) {
+            return None;
+        }
+        Some(Self {
+            games,
+            sum: counts.iter().zip(1..=8).map(|(n, rank)| n * rank).sum(),
+            top4: counts[..4].iter().sum(),
+            first: counts[0],
+        })
+    }
     fn add(&mut self, place: u8) {
         self.games += 1;
         self.sum += u32::from(place);
@@ -237,8 +249,11 @@ impl Results {
         if self.games < 50 {
             return None;
         }
+        Some(guides::tier(self.relative(4.5)))
+    }
+    pub(crate) fn relative(self, baseline: f64) -> f64 {
         let n = f64::from(self.games);
-        Some(guides::tier((self.avg() - 4.5) * n / (n + 40.)))
+        (self.avg() - baseline) * n / (n + 40.)
     }
     pub(crate) fn top4(self) -> f64 {
         100. * self.top4 as f64 / self.games as f64
@@ -350,8 +365,9 @@ fn aggregate(
             .map(|(id, r)| (id, TimewarpStats::community(r.avg(), r.games)))
             .collect(),
         minions: MinionMeta {
-            through,
+            through: Some(through),
             by_card: boards.signals(aliases),
+            ..Default::default()
         },
     };
     Ok((report, rows))
@@ -397,7 +413,7 @@ impl Boards {
         }
     }
 
-    fn signals(&self, aliases: &Aliases) -> HashMap<String, (u8, MinionSignal)> {
+    fn signals(&self, aliases: &Aliases) -> HashMap<String, (u8, Delta)> {
         let mut out = HashMap::new();
         for card in &aliases.pool {
             let Some(turns) = self.present.get(&card.id) else {
@@ -424,7 +440,7 @@ impl Boards {
                     card.id.clone(),
                     (
                         face.tier,
-                        MinionSignal::community(delta / games as f64, games, min_controls),
+                        Delta::new(delta / games as f64, games, min_controls),
                     ),
                 );
             }
@@ -806,6 +822,67 @@ mod tests {
         }
         let (_, signal) = boards.signals(&aliases)["M"];
         assert_eq!((signal.games, signal.impact), (100, 2.));
+    }
+
+    #[test]
+    #[ignore = "requires the public TavernCompass and Manacost feeds and local catalogue"]
+    fn live_combined_solo() -> Result<(), Failure> {
+        let http = agent();
+        let patch = LivePatch::fetch(&http)?;
+        let aliases: Arc<Aliases> = Arc::new(
+            read_cache(Some(Path::new("target/release/bg-names-258741.json")))
+                .ok_or("missing catalogue")?,
+        );
+        let source = Source::connect(&http, Some(Path::new("target/tc-test-cache")))?;
+        let (tc, _) = aggregate(
+            source.games()?,
+            258741,
+            &patch,
+            &aliases,
+            OffsetDateTime::now_utc(),
+            guides::bundled(&aliases, &patch.patch_version),
+        )?;
+        let mut feed = crate::manacost::Feed::default();
+        let start = Instant::now();
+        loop {
+            feed.poll(Some(258741), Some(&patch), Some(&aliases), Some(&tc));
+            if feed.builds().is_some() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(45) {
+                return Err("Timed out waiting for Manacost".into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let (_, mc) = feed.heroes().ok_or("missing heroes")?;
+        let heroes = tc
+            .heroes
+            .keys()
+            .filter(|id| mc.rows.contains_key(*id))
+            .count();
+        let meta = feed.minions.as_ref().ok_or("missing minions")?;
+        let (_, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
+        let minions = tc
+            .minions
+            .by_card
+            .keys()
+            .filter(|id| turns.contains_key(*id))
+            .count();
+        let warp = feed.timewarp.as_ref().ok_or("missing Timewarp")?;
+        let both = warp
+            .values()
+            .filter(|s| s.label().contains("TC") && s.label().contains("MC"))
+            .count();
+        println!("TC + MC: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
+        assert!(heroes > 0 && minions > 0 && both > 0);
+        feed.poll(Some(258742), Some(&patch), None, None);
+        assert!(
+            feed.heroes().is_none()
+                && feed.minions.is_none()
+                && feed.timewarp.is_none()
+                && feed.builds().is_none()
+        );
+        Ok(())
     }
 
     #[test]
