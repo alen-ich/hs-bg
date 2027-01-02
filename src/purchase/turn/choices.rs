@@ -87,9 +87,11 @@ impl Advice<'_> {
         self.activation(s).is_some()
     }
 
-    // A power ends projection. Its price alone says nothing about whether
-    // spending gold (or choosing a target) helps this hero.
+    // Price alone says nothing about whether a power helps this hero.
     pub(super) fn activation<'s>(self, s: &'s RecruitSnapshot) -> Option<(PurchaseHint<'s>, f64)> {
+        if let Some(hint) = power::bloodbound(s) {
+            return Some((hint, 2.0));
+        }
         let p = s.hero_power.as_ref()?;
         let cost = power_cost(s, self.hero)?;
         let gold_left = s.gold? - cost;

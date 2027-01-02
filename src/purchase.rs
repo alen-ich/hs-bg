@@ -250,6 +250,9 @@ fn finalize<'a>(
                 return PurchaseHint::Freeze(card);
             }
         }
+        if let Some(power) = power::bloodbound(s) {
+            return power;
+        }
         if let Some(sale) = sell_for_power(s, focus) {
             return sale;
         }
@@ -1033,7 +1036,7 @@ pub(crate) fn power_cost(
 ) -> Option<i32> {
     let p = snapshot.hero_power.as_ref()?;
     if p.card_id.is_empty()
-        || snapshot.actions.hand_size >= 10
+        || !power::hand_fits(&p.card_id, snapshot.actions.hand_size)
         || p.card_id == power::EMBRACE_YOUR_RAGE && snapshot.board.len() >= BOARD_CAPACITY
     {
         return None;

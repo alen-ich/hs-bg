@@ -25,6 +25,7 @@ pub(crate) struct TurnOptions {
     // Projection only. The option was explicitly rejected for insufficient gold.
     pub(crate) short_upgrade: Option<TavernUpgrade>,
     pub(crate) short_power: Option<HeroPowerAction>,
+    pub(crate) power_uses: u32,
     pub(crate) power_targets: PowerTargets,
     pub(crate) power_funded_by_sale: bool,
     pub(crate) sell: Vec<u32>,
@@ -329,6 +330,7 @@ struct Entity {
     tavern_tier: Option<u8>,
     hero: Option<u32>,
     hero_power: Option<u32>,
+    power_uses: u32,
     turn: Option<u32>,
     resources: Option<i32>,
     resources_used: i32,
@@ -1058,6 +1060,7 @@ impl RecruitLog {
                     && self.local_hero_power_id() == Some(card_id)
                     && let Some(snapshot) = &mut self.latest
                 {
+                    snapshot.actions.power_uses = entity.power_uses;
                     let power = HeroPowerAction {
                         card_id: card_id.to_owned(),
                         name: self
@@ -1700,6 +1703,9 @@ impl RecruitLog {
             }
             "HERO_ENTITY" => card.hero = value.parse().ok(),
             "HERO_POWER_ENTITY" => card.hero_power = value.parse().ok(),
+            "HEROPOWER_ACTIVATIONS_THIS_TURN" => {
+                card.power_uses = value.parse().unwrap_or_default()
+            }
             "TURN" => card.turn = value.parse().ok(),
             "RESOURCES" => card.resources = value.parse().ok(),
             "RESOURCES_USED" => card.resources_used = value.parse().unwrap_or_default(),
@@ -4573,6 +4579,58 @@ mod tests {
         eprintln!("Short, sales, activations after sales {totals:?}");
         assert!(!totals.is_empty());
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the recorded Blackthorn turn three"]
+    fn replay_exact_bloodbound() -> Result<(), Box<dyn std::error::Error>> {
+        let path = env::var_os("HS_BG_TEST_POWER_LOG").ok_or("Set HS_BG_TEST_POWER_LOG")?;
+        let mut game = MatchLog::default();
+        let mut options = false;
+        let mut gold = 2;
+        for line in BufReader::new(File::open(path)?).lines() {
+            let line = line?;
+            let in_options = line.contains("GameState.DebugPrintOptions()");
+            if options
+                && (!in_options || line.contains("GameState.DebugPrintOptions() - id="))
+                && let Some(RecruitView::Tavern(s)) = game.recruit_view()
+                && s.turn == 3
+                && s.gold == Some(gold)
+                && s.board.len() == 2
+                && s.shop
+                    .iter()
+                    .map(|c| c.card_id.as_deref().unwrap_or(""))
+                    .eq(["BG37_041", "BG24_715", "BGS_004"])
+            {
+                let plan = crate::planner::evaluate(s, &[], None, |c| game.recruit.card_name(c));
+                let advice = crate::purchase::Advice {
+                    focus: &plan.focus,
+                    meta: None,
+                    hero: None,
+                };
+                let turn = crate::purchase::TurnPlan::build(s, advice);
+                let first = turn.first(s, advice);
+                if gold == 0 {
+                    assert!(s.hero_power.is_none());
+                    assert!(!matches!(first, PurchaseHint::HeroPower { .. }));
+                    return Ok(());
+                }
+                assert_eq!(s.hero_power.as_ref().unwrap().card_id, "BG20_HERO_103p");
+                assert_eq!(s.actions.power_uses, (2 - gold) as u32);
+                assert_eq!(turn.repeats_power(), gold == 2);
+                assert!(
+                    matches!(first, PurchaseHint::HeroPower { cost: 1, gold_left, .. } if gold_left == gold - 1),
+                    "expected Bloodbound with {gold} gold, roll={}",
+                    matches!(first, PurchaseHint::Roll { .. })
+                );
+                let rest = turn.rest(s, advice, &first, false);
+                assert_eq!(crate::purchase::balance(&first, &rest), Some(0));
+                gold -= 1;
+            }
+            options = in_options;
+            game.line(&line);
+        }
+        panic!("missing Bloodbound decision with {gold} gold");
     }
 
     #[test]
