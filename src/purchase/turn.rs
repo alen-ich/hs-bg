@@ -171,9 +171,9 @@ fn advance(
             s.actions.playable.push(card.clone());
         }
     }
-    // Reserve a slot for every purchased minion that is still in hand.
+    // Reserve a slot for each purchase, accounting for bodies kept after a sale.
     let bought = |c: &RecruitCard| root.shop.iter().any(|x| x.entity_id == c.entity_id);
-    let reserved = root
+    let mut reserved = root
         .shop
         .iter()
         .filter(|c| {
@@ -185,6 +185,20 @@ fn advance(
                     .any(|x| x.entity_id == c.entity_id)
         })
         .count();
+    if let Income {
+        source: IncomeSource::PlaySell,
+        card,
+        ..
+    } = action
+    {
+        let other = reserved.checked_sub(usize::from(bought(card)))?;
+        let token = super::sale::token(card);
+        let summons = token.map_or(0, super::sale::Token::summons);
+        if other + s.board.len() + summons >= super::BOARD_CAPACITY {
+            return None;
+        }
+        reserved = other + summons + usize::from(token.is_some_and(|t| t.to_hand()));
+    }
     if reserved > 0 && reserved + s.board.len() >= super::BOARD_CAPACITY {
         for i in 0..s.shop.len() {
             if !s.shop[i].spell && !BoardFit::new(&s.shop[i], s).can_play_on_full_board() {
@@ -413,8 +427,28 @@ impl Line {
         self.picks.first().copied().unwrap_or_default()
     }
 
-    fn same_actions(&self, other: &Line) -> bool {
-        self.picks.len() == other.picks.len() && self.picks.iter().all(|p| other.picks.contains(p))
+    fn same_actions(&self, other: &Line, s: &RecruitSnapshot) -> bool {
+        if self.picks.len() != other.picks.len() {
+            return false;
+        }
+        // Two identical shop copies are one strategy, even though the
+        // purchased and sold entities are different in the live log.
+        let opening = |line: &Line| match line.picks.as_slice() {
+            [
+                Pick::Card(id),
+                Pick::Income(IncomeSource::PlaySell, sold, gain),
+                ..,
+            ] if id == sold => s
+                .shop
+                .iter()
+                .find(|c| c.entity_id == *id)
+                .map(|c| (&c.card_id, c.buy_cost, *gain)),
+            _ => None,
+        };
+        if let (Some(a), Some(b)) = (opening(self), opening(other)) {
+            return a == b && self.picks[2..] == other.picks[2..];
+        }
+        self.picks.iter().all(|p| other.picks.contains(p))
     }
 }
 
@@ -458,10 +492,19 @@ impl Advice<'_> {
         let mut simulated = root.clone();
         let mut steps = Vec::new();
         for i in 0..=2 * root.shop.len() + root.actions.playable.len() + 2 {
-            if advance(root, &mut simulated, steps.last().unwrap_or(first)).is_none() {
+            let previous = steps.last().unwrap_or(first);
+            if advance(root, &mut simulated, previous).is_none() {
                 break;
             }
-            let next = self.pick(&simulated, picks.get(i).copied().unwrap_or_default());
+            let pick = picks.get(i).copied().unwrap_or_default();
+            if let (Buy { card, .. }, Pick::Income(IncomeSource::PlaySell, id, _)) =
+                (previous, pick)
+                && card.entity_id == id
+                && economy::hand_gain(card) == 0
+            {
+                simulated.actions.playable.push((*card).clone());
+            }
+            let next = self.pick(&simulated, pick);
             let Some(step) = original(root, next) else {
                 break;
             };
@@ -554,7 +597,8 @@ impl Search<'_> {
         value: f64,
     ) -> Option<Line> {
         let mut next = s.clone();
-        let mut line = if advance(self.root, &mut next, hint).is_some() {
+        let advanced = advance(self.root, &mut next, hint).is_some();
+        let mut line = if advanced {
             self.solve(&next)?
         } else {
             Line::default()
@@ -572,6 +616,23 @@ impl Search<'_> {
             line.value += value;
         } else {
             line.value += value.max(0.);
+            // Compare keeping the purchase with immediately playing and selling
+            // it. Only the latter branch may assume a play from the new hand.
+            if advanced
+                && let Buy { card, .. } = hint
+                && let Some((sale_pick, sale_hint, penalty)) = self.advice.cycle(&next, card)
+            {
+                if economy::hand_gain(card) == 0 {
+                    next.actions.playable.push((*card).clone());
+                }
+                let mut cycle = self.branch(&next, &sale_hint, sale_pick, penalty)?;
+                let body = super::sale::token(card).map_or(0., |t| t.strength());
+                cycle.value += body * 0.55;
+                cycle.strongest = cycle.strongest.max(body);
+                if line.first() == sale_pick || cycle.value > line.value {
+                    line = cycle;
+                }
+            }
             if let Excavate {
                 spell: Some((_, hp)),
                 ..
@@ -593,7 +654,11 @@ impl Search<'_> {
                 ..
             }
             | Coins { minion: card, .. }
-            | Excavate { minion: card, .. } => {
+            | Excavate { minion: card, .. }
+                if !matches!(
+                    line.first(), Pick::Income(IncomeSource::PlaySell, id, _) if id == card.entity_id
+                ) =>
+            {
                 let fit = BoardFit::new(card, s);
                 line.strategic |= fit.copies_on_board + fit.copies_in_hand >= 2;
                 if super::hand_summon(card, s).is_none()
@@ -644,7 +709,7 @@ impl TurnPlan {
                 .openings
                 .iter()
                 .skip(1)
-                .find(|l| l.first() != Pick::Policy && !l.same_actions(&plan.main))
+                .find(|l| l.first() != Pick::Policy && !l.same_actions(&plan.main, s))
             {
                 plan.other = other.clone();
             }
@@ -867,7 +932,36 @@ impl TurnPlan {
     }
 
     pub fn first<'s>(&self, s: &'s RecruitSnapshot, advice: Advice<'_>) -> PurchaseHint<'s> {
-        advice.pick(s, self.main.first())
+        let mut hint = advice.pick(s, self.main.first());
+        if let Buy { card, reason, .. } = &mut hint
+            && let Some(gain) = self.resale_gain(card)
+        {
+            *reason = if let Some(token) = super::sale::token(card) {
+                tf!(
+                    "Сыграй и продай · +{gain} зол. | {}",
+                    "Play and sell · +{gain} gold | {}",
+                    token.label()
+                )
+            } else if gain > super::sale::proceeds(card) {
+                tf!(
+                    "Сыграй, продай и потрать монету · +{gain} зол.",
+                    "Play, sell and use the Coin · +{gain} gold"
+                )
+            } else {
+                tf!(
+                    "Сыграй и продай · +{gain} зол.",
+                    "Play and sell · +{gain} gold"
+                )
+            };
+        }
+        hint
+    }
+
+    pub fn resale_gain(&self, card: &RecruitCard) -> Option<i32> {
+        match self.main.picks.get(1)? {
+            Pick::Income(IncomeSource::PlaySell, id, gain) if *id == card.entity_id => Some(*gain),
+            _ => None,
+        }
     }
 
     pub fn alternative<'s>(
@@ -1083,6 +1177,273 @@ mod tests {
         let first = plan.first(s, a);
         let steps = plan.rest(s, a, &first, false);
         std::iter::once(first).chain(steps).collect()
+    }
+
+    fn zoatroid_shop() -> RecruitSnapshot {
+        let mut s = wisdom_shop("BG36_098");
+        s.shop.insert(
+            0,
+            RecruitCard {
+                card_id: Some("BG31_149".into()),
+                ..offer(1, 3, 2)
+            },
+        );
+        s.shop.push(RecruitCard {
+            slot: 3,
+            entity_id: 3,
+            ..s.shop[1].clone()
+        });
+        s.shop.push(RecruitCard {
+            card_id: Some("EBG_Spell_014".into()),
+            spell: true,
+            ..offer(4, 1, 0)
+        });
+        s
+    }
+
+    #[test]
+    fn buy_zoatroid_sell_and_use_wisdom_instead_of_rolling() {
+        let mut s = zoatroid_shop();
+        let before = s.clone();
+        let line = sequence(&s);
+        assert!(matches!(line.as_slice(), [
+            Buy{card, gold_left:2,..},
+            Income{card:sold,source:IncomeSource::PlaySell,gain:1,left:3},
+            HeroPower{cost:3,gold_left:0,..}
+        ] if card.slot==2 && sold.entity_id==card.entity_id));
+        assert_eq!(balance(&line[0], &line[1..]), Some(0));
+        assert!(matches!(&line[0], Buy{reason,..} if reason.contains("Щупальце 1/1")));
+        assert_eq!(s, before);
+        let focus = Focus::default();
+        let input = advice(&focus);
+        let plan = TurnPlan::build(&s, input);
+        let alt = plan.alternative(&s, input, &line[0]).unwrap();
+        assert!(!matches!(alt, Buy {card,..} if card.slot == 3));
+        let mut bought = s.shop.remove(1);
+        bought.slot = 1;
+        s.gold = Some(2);
+        s.actions.short_power = s.hero_power.take();
+        s.actions.hand_size = 1;
+        s.hand_triples.push(2);
+        s.actions.playable.push(bought.clone());
+        assert!(matches!(
+            sequence(&s).as_slice(),
+            [
+                Income {
+                    source: IncomeSource::PlaySell,
+                    gain: 1,
+                    ..
+                },
+                HeroPower { gold_left: 0, .. }
+            ]
+        ));
+        s.actions.playable.clear();
+        s.actions.hand_size = 0;
+        s.hand_triples.clear();
+        s.board.push(bought);
+        assert!(!matches!(sequence(&s)[0], SellForPower { .. }));
+        s.actions.sell.push(2);
+        assert!(matches!(sequence(&s)[0], SellForPower{sell,left:0,..} if sell.entity_id==2));
+        s.board.clear();
+        s.gold = Some(3);
+        s.actions.sell.clear();
+        s.actions.power_funded_by_sale = true;
+        s.hero_power = s.actions.short_power.take();
+        hand_card(&mut s, 5, "tentacle", false);
+        assert!(matches!(
+            sequence(&s)[0],
+            HeroPower {
+                cost: 3,
+                gold_left: 0,
+                ..
+            }
+        ));
+        s.hero_power = None;
+        s.gold = Some(0);
+        assert!(matches!(sequence(&s)[0], Play(c) if c.entity_id == 5));
+    }
+
+    #[test]
+    #[ignore = "writes local economy plan previews"]
+    fn export_economy_plan() {
+        use crate::{
+            hud,
+            i18n::{self, Language},
+            native_markers::preview,
+        };
+        for lang in [Language::Russian, Language::English] {
+            i18n::set(lang);
+            let mut s = zoatroid_shop();
+            s.hero_power.as_mut().unwrap().name =
+                tr!("Мудрость Древних", "Wisdom of Ancients").into();
+            let f = Focus::default();
+            let a = advice(&f);
+            let plan = TurnPlan::build(&s, a);
+            let first = plan.first(&s, a);
+            let alt = plan.alternative(&s, a, &first).unwrap();
+            let route = |h: &PurchaseHint<'_>, other| {
+                hud::plan::Route::new(s.tier, s.gold, h, &plan.rest(&s, a, h, other), |c| match c
+                    .card_id
+                    .as_deref()
+                {
+                    Some("BG36_098") => tr!("Зоатроид", "Zoatroid"),
+                    Some("BG31_149") => tr!("Пузырьковый стрелок", "Bubble Gunner"),
+                    _ => tr!("Заостренная стрела", "Pointy Arrow"),
+                })
+            };
+            let main = route(&first, false);
+            let other = route(&alt, true);
+            let ctx = eframe::egui::Context::default();
+            hud::install(&ctx);
+            preview::position_image(
+                &ctx,
+                &|ui| {
+                    hud::turn_header(ui, s.turn, s.gold);
+                    main.show(ui, Some(&other), main.difference(&other).as_deref());
+                },
+                tr!("target/economy-ru.jpg", "target/economy-en.jpg"),
+            );
+        }
+    }
+
+    fn wisdom_shop(id: &str) -> RecruitSnapshot {
+        let mut s = super::super::tests::snapshot();
+        s.turn = 2;
+        s.gold = Some(5);
+        s.tier = Some(1);
+        s.board.clear();
+        s.upgrade = Some(crate::recruit::TavernUpgrade { tier: 2, cost: 4 });
+        s.hero_power = Some(crate::recruit::HeroPowerAction {
+            card_id: "BG32_HERO_001p".into(),
+            cost: Some(3),
+            name: "Мудрость Древних".into(),
+        });
+        s.actions.power_targets = crate::recruit::PowerTargets::Untargeted;
+        s.shop = vec![RecruitCard {
+            card_id: Some(id.into()),
+            attack: Some(3),
+            tavern_tier: Some(1),
+            ..offer(2, 3, 2)
+        }];
+        s
+    }
+
+    #[test]
+    fn known_tokens_can_fund_a_power_only_with_room_to_play() {
+        for id in [
+            "BG36_098",
+            "BGS_115",
+            "BG30_009",
+            "BG_CFM_315",
+            "EX1_506",
+            "BG30_850",
+            "BG26_ICC_026",
+        ] {
+            let mut s = wisdom_shop(id);
+            s.upgrade = None;
+            let cycle = |s: &RecruitSnapshot| {
+                sequence(s).iter().any(|h| {
+                    matches!(
+                        h,
+                        Income {
+                            source: IncomeSource::PlaySell,
+                            ..
+                        }
+                    )
+                })
+            };
+            assert!(cycle(&s), "{id}");
+            s.actions.power_targets = crate::recruit::PowerTargets::Required(vec![2]);
+            assert!(!cycle(&s), "{id} removed the sole target");
+            s.actions.power_targets = crate::recruit::PowerTargets::Untargeted;
+            s.hand_triples.push(2);
+            assert!(!cycle(&s), "{id} is a pair");
+            s.hand_triples.clear();
+            s.board = (10..16).map(|id| offer(id, 3, 4)).collect();
+            assert_eq!(
+                cycle(&s),
+                super::super::sale::returned(&s.shop[0]).is_some(),
+                "{id}"
+            );
+            s.board.push(offer(16, 3, 4));
+            assert!(!cycle(&s), "{id} has no board space");
+        }
+    }
+
+    #[test]
+    fn a_battlecry_sale_needs_the_summon_and_the_sale_option_on_the_live_board() {
+        let mut s = wisdom_shop("BG_CFM_315");
+        s.gold = Some(2);
+        s.actions.short_power = s.hero_power.take();
+        s.board.push(s.shop.remove(0));
+        s.actions.sell.push(2);
+        assert!(!matches!(sequence(&s)[0], SellForPower { .. }));
+        s.board.push(RecruitCard {
+            card_id: Some("BG_CFM_315t".into()),
+            ..offer(9, 3, 1)
+        });
+        assert!(matches!(sequence(&s)[0], SellForPower {sell,..} if sell.entity_id == 2));
+        s.actions.sell.clear();
+        assert!(!matches!(sequence(&s)[0], SellForPower { .. }));
+    }
+
+    #[test]
+    fn economy_only_spends_confirmed_current_turn_returns() {
+        for (id, gold) in [
+            ("BGS_Treasures_014", 1),
+            ("BG36_303", 2),
+            ("BG34_Treasure_932", 4),
+            ("BGS_Treasures_025", 12),
+        ] {
+            let mut s = wisdom_shop("BG31_149");
+            s.gold = Some(0);
+            s.shop.clear();
+            s.upgrade = None;
+            s.actions.short_power = s.hero_power.take();
+            let cost = gold.min(3);
+            s.actions.short_power.as_mut().unwrap().cost = Some(cost);
+            hand_card(&mut s, 8, id, true);
+            assert!(
+                matches!(sequence(&s).as_slice(),[
+                Income{source: IncomeSource::Hand, gain, ..}, HeroPower{gold_left,..}
+            ] if *gain == gold && *gold_left == gold - cost),
+                "{id}"
+            );
+        }
+        for (id, sell, income) in [
+            ("BG34_230", None, Some(2)),
+            ("BG23_002", None, Some(2)),
+            ("BGS_049", None, Some(3)),
+            ("BG24_018", Some(5), Some(5)),
+            ("BG31_357", Some(4), Some(4)),
+            ("BG25_033", Some(3), Some(3)),
+            ("BG24_018", None, None),
+            ("BG26_135", None, None),
+            ("BG36_200", None, None),
+            ("BG29_611", None, None),
+            ("BG31_149", None, None),
+            ("BG37_232", None, None),
+            ("BG36_098_G", None, None),
+        ] {
+            let mut s = wisdom_shop(id);
+            s.gold = Some(0);
+            s.upgrade = None;
+            s.actions.short_power = s.hero_power.take();
+            s.actions.short_power.as_mut().unwrap().cost = income.or(Some(1));
+            let mut c = s.shop.remove(0);
+            c.sell_value = sell;
+            s.actions.hand_size = 1;
+            s.actions.playable.push(c);
+            let got = sequence(&s).iter().find_map(|h| match h {
+                Income {
+                    source: IncomeSource::PlaySell,
+                    gain,
+                    ..
+                } => Some(*gain),
+                _ => None,
+            });
+            assert_eq!(got, income, "{id}");
+        }
     }
 
     #[test]

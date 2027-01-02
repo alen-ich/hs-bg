@@ -182,11 +182,8 @@ impl Advice {
                 effects
                     .push(tr!("После продажи сыграй монету", "Play the Coin after selling").into());
             }
-            if sold
-                .clone()
-                .any(|v| v.card_id.as_deref() == Some(sale::SELLEMENTAL))
-            {
-                effects.push(tr!("В руку вернётся капля 3/3", "Get a 3/3 Droplet in hand").into());
+            for token in sold.clone().filter_map(sale::returned) {
+                effects.push(tf!("В руку · {}", "To hand · {}", token.label()));
             }
             if sold.any(|v| strength::lost_growth(&s.board, v, replacement) > 0) {
                 effects

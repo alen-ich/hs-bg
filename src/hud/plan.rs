@@ -2,7 +2,11 @@
 //! refer to the visible steps, even when the planner looked further ahead.
 use super::{BLUE, GOLD, GREEN, MUTED, TEXT, egui, ornament::INK, semibold, tint};
 use crate::{
-    purchase::{self, IncomeSource, PurchaseHint, PurchaseHint::*, sale::proceeds},
+    purchase::{
+        self, IncomeSource, PurchaseHint,
+        PurchaseHint::*,
+        sale::{self, proceeds},
+    },
     recruit::RecruitCard,
 };
 
@@ -15,6 +19,7 @@ pub(crate) struct Route {
     buys: usize,
     health: i32,
     sold: usize,
+    token: Option<sale::Token>,
     pub partial: bool,
 }
 
@@ -49,6 +54,7 @@ impl Route {
             buys: 0,
             health: 0,
             sold: 0,
+            token: None,
             partial: false,
         };
         let mut minions = 0;
@@ -163,6 +169,7 @@ impl Route {
                     ..
                 } => {
                     path.sold += 1 + usize::from(second.is_some());
+                    path.token = sale::returned(c).or_else(|| second.and_then(sale::returned));
                     rows.push(match second {
                         Some(other) => (
                             tf!("{} → №{}", "{} → #{}", sell(c), other.slot),
@@ -178,8 +185,20 @@ impl Route {
                 Income {
                     card, source, gain, ..
                 } => {
-                    path.sold += usize::from(source == IncomeSource::Sale);
+                    path.sold += usize::from(matches!(
+                        source,
+                        IncomeSource::Sale | IncomeSource::PlaySell
+                    ));
                     let label = match source {
+                        IncomeSource::PlaySell => {
+                            path.token = sale::token(card);
+                            if gain > proceeds(card) {
+                                tr!("Сыграй, продай и потрать монету", "Play, sell and use Coin")
+                                    .into()
+                            } else {
+                                tf!("Сыграй и продай · {}", "Play and sell · {}", name(card))
+                            }
+                        }
                         IncomeSource::Hand if !card.spell => tf!(
                             "Сыграй {} · монет ×{gain}",
                             "Play {} · use {gain} Coin(s)",
@@ -265,6 +284,9 @@ impl Route {
             path.left = purchase::balance(step, &[]).or(path.left);
         }
         path.title = match first {
+            Buy { .. } if path.sold > 0 && matches!(rest.last(), Some(HeroPower { .. })) => {
+                tr!("покупка и сила героя", "buy + power")
+            }
             Upgrade { .. } => tr!("повысить таверну", "level up"),
             SellFor { triple: true, .. } => tr!("собрать триплет", "complete a triple"),
             SellFor { .. } | MakeRoom { .. } => tr!("заменить существо", "swap a minion"),
@@ -314,6 +336,11 @@ impl Route {
     pub fn difference(&self, other: &Self) -> Option<String> {
         if self.partial || other.partial {
             return Some(first_steps().into());
+        }
+        if self.token != other.token
+            && let Some(note) = self.token_note()
+        {
+            return Some(note);
         }
         if self.health != other.health {
             return Some(if self.health == 0 {
@@ -390,6 +417,22 @@ impl Route {
             });
         }
         None
+    }
+
+    pub fn token_note(&self) -> Option<String> {
+        let token = self.token?;
+        let name = token.label();
+        Some(if token.to_hand() {
+            tf!(
+                "Разыграй из руки карту «{name}».",
+                "Play the {name} from your hand."
+            )
+        } else {
+            tf!(
+                "На столе после продажи · {name}",
+                "Left on the board · {name}"
+            )
+        })
     }
 
     fn card(&self, ui: &mut egui::Ui, size: f32, main: bool) {
@@ -522,6 +565,39 @@ pub(crate) mod tests {
         assert!(main.rows[1].0.contains("№3"));
         assert!(!other.rows[1].0.contains("№5"));
         assert!(main.difference(&other).unwrap().contains("ур. 3"));
+    }
+    #[test]
+    fn cycle_shows_the_returned_minion_and_the_actual_balance() {
+        let c = card(2, "BG36_098");
+        let power = HeroPower {
+            name: "Мудрость Древних",
+            cost: 3,
+            gold_left: 0,
+            reason: String::new(),
+        };
+        let other = Route::new(Some(1), Some(5), &power, &[], name);
+        let sale = Income {
+            card: &c,
+            source: IncomeSource::PlaySell,
+            gain: 1,
+            left: 3,
+        };
+        let main = Route::new(
+            Some(1),
+            Some(5),
+            &buy(&c, 2),
+            &[sale, power],
+            |_| "Зоатроид",
+        );
+        assert!(!main.partial);
+        assert_eq!(main.rows[0].0, "Купи №2 · Зоатроид");
+        assert_eq!(
+            main.rows[1],
+            ("Сыграй и продай · Зоатроид".into(), "+1".into())
+        );
+        assert!(main.rows[2].0.contains("Мудрость Древних"));
+        assert_eq!((main.left, main.buys, main.sold), (Some(0), 1, 1));
+        assert!(main.difference(&other).unwrap().contains("Щупальце 1/1"));
     }
     #[test]
     fn play_after_purchase_does_not_reuse_shop_slot_or_charge_twice() {

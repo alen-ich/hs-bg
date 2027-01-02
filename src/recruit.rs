@@ -1244,7 +1244,16 @@ impl RecruitLog {
                 && token(reference, "zone=") == Some("HAND")
                 && (matches!(entity.kind, CardKind::Minion | CardKind::TavernSpell)
                     || (entity.kind == CardKind::Spell
-                        && matches!(card_id, "BG28_810" | "BG33_815" | EXCAVATION)))
+                        && matches!(
+                            card_id,
+                            "BG28_810"
+                                | "BG33_815"
+                                | "BGS_Treasures_014"
+                                | "BG36_303"
+                                | "BGS_Treasures_025"
+                                | "BG34_Treasure_932"
+                                | EXCAVATION
+                        )))
                 && let Some(id) = number(reference, "id=")
                 && let Some(snapshot) = &mut self.latest
             {
@@ -3009,7 +3018,7 @@ mod tests {
                         assert_eq!(budget.unwrap() + gain, *left);
                         match source {
                             IncomeSource::Sale => assert!(s.actions.sell.contains(&card.entity_id)),
-                            IncomeSource::Hand => assert!(
+                            IncomeSource::Hand | IncomeSource::PlaySell => assert!(
                                 s.actions.playable.contains(card)
                                     || bought.contains(&card.entity_id)
                             ),
