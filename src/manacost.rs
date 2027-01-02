@@ -426,14 +426,17 @@ fn summaries(client: &Client, patch: &LivePatch, feed: &str) -> Result<(Stamp, A
     }
     Ok((stamp, rows))
 }
-fn warps(client: &Client, patch: &LivePatch) -> Result<(Stamp, Warps), Failure> {
-    let (stamp, rows) = summaries(client, patch, "timewarped-cards")?;
+fn weighted_average(rows: &Averages) -> f64 {
     let n = rows.values().map(|&(_, n)| f64::from(n)).sum::<f64>();
-    let baseline = rows
-        .values()
+    rows.values()
         .map(|&(avg, n)| avg * f64::from(n))
         .sum::<f64>()
-        / n;
+        / n
+}
+
+fn warps(client: &Client, patch: &LivePatch) -> Result<(Stamp, Warps), Failure> {
+    let (stamp, rows) = summaries(client, patch, "timewarped-cards")?;
+    let baseline = weighted_average(&rows);
     Ok((stamp, Warps { rows, baseline }))
 }
 

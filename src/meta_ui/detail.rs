@@ -390,9 +390,19 @@ pub(super) fn show(
             ));
         }
         if let Some(mc) = &info.manacost {
+            let label = if mc.anchors.is_some() {
+                tf!(
+                    "Manacost · расчёт по местам · {}",
+                    "Manacost · placement estimate · {}",
+                    crate::i18n::build(&mc.title)
+                )
+            } else {
+                "Manacost".into()
+            };
             ui.small(tf!(
-                "Manacost · {} · ср. {:.2} · n={} · {}",
-                "Manacost · {} · avg. {:.2} · n={} · {}",
+                "{} · {} · ср. {:.2} · n={} · {}",
+                "{} · {} · avg. {:.2} · n={} · {}",
+                label,
                 mc.tier.unwrap_or("—"),
                 mc.average,
                 mc.games,

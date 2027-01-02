@@ -237,6 +237,10 @@ pub fn build_ru(title: &str) -> String {
         "Undead Attack" => "Нежить · усиление атаки",
         "Undead Overflow" => "Нежить · переполнение стола",
         "Elemental Deathrattle" => "Элементали · предсмертные хрипы",
+        "Murloc APM" => "Мурлоки · быстрый розыгрыш",
+        "Elemental Azerite" => "Элементали · Живой азерит",
+        "Neutral Tea Set" => "Солянка · чайный сервиз",
+        "Neutral Eclectic Musician" => "Солянка · музыкант",
         "Murloc Squirky" => "Мурлоки · Сквирки",
         _ => "",
     };

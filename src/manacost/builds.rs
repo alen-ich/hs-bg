@@ -38,6 +38,8 @@ pub(crate) struct Rating {
     pub(crate) average: f64,
     pub(crate) games: u32,
     pub(crate) day: time::Date,
+    pub(crate) required: Vec<&'static str>,
+    pub(crate) anchors: Option<&'static [&'static str]>,
 }
 
 fn tribe(key: &str) -> Option<&'static str> {
@@ -52,24 +54,66 @@ fn tribe(key: &str) -> Option<&'static str> {
 }
 
 impl Strategy {
-    fn build(self, aliases: &Aliases, average: f64, games: u32, day: time::Date) -> Option<Build> {
-        let race = tribe(self.comp_id.split_once('_')?.0)?;
-        let mut races = vec![race];
+    // These four old definitions still have matching final boards in the 37.2
+    // Solo snapshot. Require their defining cards and a fresh summary on every load.
+    fn legacy_anchors(&self, current: (u32, u32)) -> Option<&'static [&'static str]> {
+        if current != (37, 2) || self.patch_number.as_u64() != Some(251952) {
+            return None;
+        }
+        match self.comp_id.as_str() {
+            "elemental_azerite" => Some(&["BG28_707"]),
+            "neutral_tea_set" => Some(&["BG36_640", "BG35_883"]),
+            "neutral_eclectic_musician" => Some(&["BG37_318", "BG26_ICC_901"]),
+            "murloc_apm" => Some(&["BG37_022", "BG37_864"]),
+            _ => None,
+        }
+    }
+
+    fn build(
+        self,
+        aliases: &Aliases,
+        current: (u32, u32),
+        average: f64,
+        games: u32,
+        baseline: f64,
+        day: time::Date,
+    ) -> Option<Build> {
+        let anchors = if self.patch_number.as_str().and_then(season) == Some(current) {
+            None
+        } else {
+            Some(self.legacy_anchors(current)?)
+        };
+        let race = match self.comp_id.split_once('_')?.0 {
+            "neutral" => None,
+            key => Some(tribe(key)?),
+        };
+        let mut races: Vec<_> = race.into_iter().collect();
         for key in self.forced_tribes {
             let id = tribe(&key)?;
             if !races.contains(&id) {
                 races.push(id);
             }
         }
+        let required = races.clone();
         let mut card_ids = BTreeMap::new();
         let mut core = Vec::new();
         let mut synergy = Vec::new();
         let mut warp = Vec::new();
         for card in self.cards {
             let id = card.card_id;
+            let pool = aliases.pool.iter().find(|m| m.id == id);
+            // Only keep shop cards from old definitions. Leyline Surfacer
+            // occurs in example boards but is outside the current shop pool.
+            if anchors.is_some()
+                && pool.is_none()
+                && (card.status != "CORE"
+                    || (self.comp_id == "elemental_azerite" && id == "BG35_881"))
+            {
+                continue;
+            }
             let target = match card.status.as_str() {
                 "CORE" => {
-                    let minion = aliases.pool.iter().find(|m| m.id == id)?;
+                    let minion = pool?;
                     // Single-tribe core cards can require a second tribe (e.g. Pirate + Undead).
                     if let [other] = minion.races.as_slice()
                         && let Some(other) = tribe(other)
@@ -98,18 +142,37 @@ impl Strategy {
             return None;
         }
         synergy.retain(|name| !core.contains(name));
-        let tier = self.power_level.as_deref().and_then(grade);
+        let tier = if let Some(keys) = anchors {
+            if !keys
+                .iter()
+                .all(|key| core.iter().any(|name| card_ids[name] == *key))
+            {
+                return None;
+            }
+            // The old powerLevel has no independent update date. Use current
+            // placements, shrunk by the same 40 neutral games as the other feed.
+            let n = f64::from(games);
+            Some(crate::tavern_compass::guides::tier(
+                (average - baseline) * n / (n + 40.),
+            ))
+        } else {
+            self.power_level.as_deref().and_then(grade)
+        };
         let title = self.name.trim().replace('_', " ");
         Some(Build {
             title: title.clone(),
-            race: Some(race),
+            race,
             core,
             synergy,
             card_ids,
             commit: vec![],
             tier: tier.map(str::to_owned),
             description: None,
-            difficulty: self.difficulty,
+            difficulty: if anchors.is_some() {
+                None
+            } else {
+                self.difficulty
+            },
             guide: Some(Info {
                 races,
                 warp,
@@ -119,6 +182,8 @@ impl Strategy {
                     average,
                     games,
                     day,
+                    required,
+                    anchors,
                 }),
                 ..Default::default()
             }),
@@ -169,16 +234,20 @@ pub(super) fn load(
     let strategies: Vec<Strategy> =
         serde_json::from_value(raw["data"]["structured"]["payload"].take())?;
     let current = season(&patch.patch_version).ok_or("Unknown patch season")?;
+    let baseline = super::weighted_average(&stats);
     let mut rows = Vec::new();
     for s in strategies {
         let Some(&(average, games)) = stats.get(&s.comp_id) else {
             continue;
         };
-        // Legacy rows use a numeric build rather than a patch version.
-        if s.patch_number.as_str().and_then(season) != Some(current) {
-            continue;
-        }
-        if let Some(row) = s.build(aliases, average, games, stamp.updated.date()) {
+        if let Some(row) = s.build(
+            aliases,
+            current,
+            average,
+            games,
+            baseline,
+            stamp.updated.date(),
+        ) {
             rows.push(row);
         }
     }
@@ -205,6 +274,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_definition_uses_current_placements_only_for_a_verified_core_and_patch() {
+        let aliases = serde_json::from_value(serde_json::json!({
+            "skins":{}, "names":{"BG36_640":"Amalgam", "BG35_883":"Balinda","X":"Other"},
+            "pool":[{"id":"BG36_640","races":["ALL"]},{"id":"BG35_883","races":[]},{"id":"X","races":[]}]
+        })).unwrap();
+        let data = serde_json::json!({
+            "compId":"neutral_tea_set","name":"Neutral Tea Set","patchNumber":251952,
+            "powerLevel":"S","difficulty":"Easy","cards":[
+                {"cardId":"BG36_640","status":"CORE"},{"cardId":"BG35_883","status":"CORE"},
+                {"cardId":"old","status":"ADDON"}]
+        });
+        let parse = |data, season| {
+            serde_json::from_value::<Strategy>(data).unwrap().build(
+                &aliases,
+                season,
+                3.86,
+                50000,
+                3.5,
+                OffsetDateTime::UNIX_EPOCH.date(),
+            )
+        };
+        let row = parse(data.clone(), (37, 2)).unwrap();
+        assert_eq!(row.tier.as_deref(), Some("C"));
+        assert!(row.race.is_none() && row.synergy.is_empty() && row.difficulty.is_none());
+        assert!(row.guide.unwrap().manacost.unwrap().anchors.is_some());
+        assert!(parse(data.clone(), (37, 4)).is_none());
+        for bad in [
+            serde_json::json!(123),
+            serde_json::json!("37.1.0"),
+            Value::Null,
+        ] {
+            let mut changed = data.clone();
+            changed["patchNumber"] = bad;
+            assert!(parse(changed, (37, 2)).is_none());
+        }
+        let mut changed = data.clone();
+        changed["compId"] = "neutral_unknown".into();
+        assert!(parse(changed, (37, 2)).is_none());
+        let mut changed = data;
+        changed["cards"][1]["cardId"] = "X".into();
+        assert!(parse(changed, (37, 2)).is_none());
+    }
+
+    #[test]
     fn strategy_requires_current_core_and_tracks_secondary_tribes() {
         let aliases = serde_json::from_value(serde_json::json!({
             "skins":{}, "names":{"a":"A","b":"B","c":"C","w":"Warp"},
@@ -218,8 +331,10 @@ mod tests {
         let parse = |data| {
             serde_json::from_value::<Strategy>(data).unwrap().build(
                 &aliases,
+                (37, 2),
                 3.5,
                 100,
+                3.5,
                 OffsetDateTime::UNIX_EPOCH.date(),
             )
         };

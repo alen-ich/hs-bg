@@ -185,6 +185,7 @@ fn combined_tier(a: Option<&'static str>, b: Option<&'static str>) -> Option<Str
 }
 
 struct Signature<'a> {
+    manacost: Option<&'a crate::manacost::Rating>,
     races: Vec<&'static str>,
     core: Vec<&'a str>,
     support: Vec<&'a str>,
@@ -207,6 +208,7 @@ impl<'a> Signature<'a> {
             ids
         };
         Self {
+            manacost: b.guide.as_ref().and_then(|g| g.manacost.as_ref()),
             races,
             core: ids(&b.core),
             support: ids(&b.synergy),
@@ -220,8 +222,12 @@ impl<'a> Signature<'a> {
             .count()
     }
 
-    fn score(&self, other: &Self) -> Option<(bool, usize, usize)> {
-        if self.races != other.races || self.core.len().min(other.core.len()) < 2 {
+    fn score(&self, other: &Self) -> Option<(bool, bool, usize, usize)> {
+        // Evaluate the same pair in both directions, with the guide on the left.
+        if self.manacost.is_some() && other.manacost.is_none() {
+            return other.score(self);
+        }
+        if self.core.len().min(other.core.len()) < 2 {
             return None;
         }
         let common = self
@@ -231,12 +237,38 @@ impl<'a> Signature<'a> {
             .count();
         let left = self.coverage(other);
         let right = other.coverage(self);
-        // Guides can disagree on whether a card is core or support.
+        let same_races = self.races == other.races;
+        if let Some(mc) = other.manacost {
+            if !mc.required.iter().all(|r| self.races.contains(r)) {
+                return None;
+            }
+            if let Some(keys) = mc.anchors {
+                // A general archetype can match a more specific guide. A single
+                // key (Living Azerite) also needs the rest of the current core.
+                if !keys.iter().all(|id| self.core.contains(id))
+                    || (keys.len() == 1 && (right != other.core.len() || right < 3))
+                {
+                    return None;
+                }
+                return Some((self.core == other.core, same_races, common, right));
+            }
+        }
+        // One off-tribe card can be optional in the guide. Never relax a
+        // declared requirement or transfer a rating on a weak overlap.
+        if !same_races
+            && !(common >= 3
+                && other.races.len() == self.races.len() + 1
+                && self.races.iter().all(|r| other.races.contains(r))
+                && other.manacost.is_some())
+        {
+            return None;
+        }
         let core_match = common >= 2 && common * 2 >= self.core.len().max(other.core.len());
         let support_match =
             common >= 1 && left * 5 >= self.core.len() * 3 && right * 5 >= other.core.len() * 3;
         (core_match || support_match).then_some((
             self.core == other.core,
+            same_races,
             common,
             left * 100 / self.core.len() + right * 100 / other.core.len(),
         ))
@@ -439,17 +471,85 @@ mod tests {
         assert_eq!(combine(&[a], &[c]).len(), 2);
     }
 
-    #[test]
-    fn a_pin_follows_the_manacost_build_when_a_guide_arrives_or_leaves() {
-        let tc = BuildsFeed::sample(vec![build("Guide", &["x", "y"], "A")]).snapshot;
-        let mut row = build("Other", &["x", "y"], "C");
+    fn with_stats(mut row: Build, anchors: Option<&'static [&'static str]>) -> Build {
         row.guide.as_mut().unwrap().manacost = Some(crate::manacost::Rating {
             title: row.title.clone(),
-            tier: Some("C"),
+            tier: row.tier.as_deref().and_then(grade),
             average: 4.5,
             games: 150,
             day: OffsetDateTime::UNIX_EPOCH.date(),
+            required: row.race.into_iter().collect(),
+            anchors,
         });
+        row
+    }
+
+    #[test]
+    fn overflow_can_drop_one_inferred_tribe_but_never_a_required_one() {
+        let mut tc = build(
+            "Skeleton",
+            &["crasher", "titus", "scaretaker", "reborn"],
+            "",
+        );
+        tc.race = Some("UNDEAD");
+        let mut row = build(
+            "Overflow",
+            &["crasher", "titus", "scaretaker", "ghoul", "macaw"],
+            "A",
+        );
+        row.race = Some("UNDEAD");
+        row.guide.as_mut().unwrap().races = vec!["UNDEAD", "BEAST"];
+        let mut mc = with_stats(row, None);
+        let rows = combine(std::slice::from_ref(&tc), std::slice::from_ref(&mc));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tier.as_deref(), Some("A"));
+        assert!(rows[0].synergy.contains(&"macaw".into()));
+        assert!(rows[0].allowed(&[("BEAST".into(), false)].into()));
+        mc.guide
+            .as_mut()
+            .unwrap()
+            .manacost
+            .as_mut()
+            .unwrap()
+            .required
+            .push("BEAST");
+        assert_eq!(combine(&[tc], &[mc]).len(), 2);
+    }
+
+    #[test]
+    fn broader_archetypes_need_defining_cards_and_a_unique_guide() {
+        let mut tc = build("Scholar", &["azerite", "spell", "scholar"], "");
+        tc.guide.as_mut().unwrap().races.push("MURLOC");
+        let mc = with_stats(
+            build("Azerite", &["azerite", "brann", "balinda"], "C"),
+            Some(&["azerite"]),
+        );
+        assert_eq!(
+            combine(std::slice::from_ref(&tc), std::slice::from_ref(&mc)).len(),
+            2
+        );
+        tc.synergy = vec!["brann".into(), "balinda".into()];
+        tc.card_ids.extend(mc.card_ids.clone());
+        assert_eq!(
+            combine(std::slice::from_ref(&tc), std::slice::from_ref(&mc)).len(),
+            1
+        );
+        let mut other = tc.clone();
+        other.core[1] = "other".into();
+        other.card_ids.insert("other".into(), "other".into());
+        assert_eq!(combine(&[tc, other], &[mc]).len(), 3);
+        let hand = build("Hand", &["brann", "support", "drakkari"], "");
+        let apm = with_stats(
+            build("APM", &["brann", "support", "gardener"], "B"),
+            Some(&["gardener", "support"]),
+        );
+        assert_eq!(combine(&[hand], &[apm]).len(), 2);
+    }
+
+    #[test]
+    fn a_pin_follows_the_manacost_build_when_a_guide_arrives_or_leaves() {
+        let tc = BuildsFeed::sample(vec![build("Guide", &["x", "y"], "A")]).snapshot;
+        let row = with_stats(build("Other", &["x", "y"], "C"), None);
         let mc = BuildsFeed::sample(vec![row]).snapshot;
         let mut feed = BuildsFeed::default();
         feed.update(tc, mc.clone());
