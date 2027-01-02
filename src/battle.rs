@@ -751,7 +751,7 @@ pub(crate) struct Estimate {
     pub outcomes: [u32; 3],
     pub odds: [u32; 3], // friendly wins, enemy wins, draws
     pub details: String,
-    pub order: Option<String>,
+    pub order: Option<order::Comparison>,
     pub partial: bool,
     pub rattles: [usize; 2],
     pub deferred: usize,
@@ -801,6 +801,25 @@ impl Estimate {
 }
 
 impl Cache {
+    pub(crate) fn order_odds(
+        &self,
+        s: &crate::recruit::RecruitSnapshot,
+        slots: &[u32],
+    ) -> Option<(u32, [u32; 2])> {
+        let (opening, _) = self.key.as_ref()?;
+        let result = self.result.as_ref()?;
+        let order = result.order.as_ref()?;
+        if opening.live
+            || result.partial
+            || opening.turn != s.turn
+            || opening.rows[0] != s.board
+            || order.slots != slots
+        {
+            return None;
+        }
+        Some((opening.seen, order.win?))
+    }
+
     pub fn poll(&mut self) {
         if let Some(order) = self.search.poll()
             && let Some(r) = self.result.as_mut()
@@ -1126,6 +1145,54 @@ mod tests {
             let estimate = Estimate::new(&o, &fight, &report);
             assert_eq!(estimate.impact.map(|v| v.lethal_tenths), expected);
         }
+    }
+
+    #[test]
+    fn practice_odds_require_the_same_turn_row_and_proposed_order() {
+        let mut opening = mirrored_opening();
+        opening.live = false;
+        opening.attacker = None;
+        opening.seen = 2;
+        let mut other = opening.rows[0][0].clone();
+        other.entity_id = 3;
+        other.slot = 2;
+        opening.rows[0].push(other);
+        let mut s = crate::recruit::RecruitSnapshot {
+            turn: opening.turn,
+            board: opening.rows[0].clone(),
+            tier: None,
+            gold: None,
+            effective_health: None,
+            upgrade: None,
+            roll_cost: None,
+            hero_power: None,
+            shop: vec![],
+            excavation_ready: false,
+            hand_triples: vec![],
+            actions: Default::default(),
+        };
+        let mut cache = Cache::default();
+        cache.refresh(Some(opening), None, |_| None);
+        let estimate = cache.result.as_mut().unwrap();
+        estimate.partial = false;
+        estimate.order = Some(order::Comparison {
+            slots: vec![2, 1],
+            text: String::new(),
+            win: Some([42, 55]),
+        });
+        assert_eq!(cache.order_odds(&s, &[2, 1]), Some((2, [42, 55])));
+        assert_eq!(cache.order_odds(&s, &[1, 2]), None);
+        s.turn += 1;
+        assert_eq!(cache.order_odds(&s, &[2, 1]), None);
+        s.turn -= 1;
+        s.board.swap(0, 1);
+        assert_eq!(cache.order_odds(&s, &[2, 1]), None);
+        s.board.swap(0, 1);
+        cache.result.as_mut().unwrap().partial = true;
+        assert_eq!(cache.order_odds(&s, &[2, 1]), None);
+        cache.result.as_mut().unwrap().partial = false;
+        cache.key.as_mut().unwrap().0.live = true;
+        assert_eq!(cache.order_odds(&s, &[2, 1]), None);
     }
 
     #[test]

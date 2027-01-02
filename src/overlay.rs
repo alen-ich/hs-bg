@@ -6,7 +6,7 @@ use crate::{
     hud::{self, BLUE, GOLD, GREEN, MUTED, TEXT, WARN},
     native_markers::{MarkerSpec, NativeMarkers},
     ocr::{CaptureRequest, LobbyOcr},
-    purchase::{Advice, PurchaseHint, TurnPlan, offer_fit},
+    purchase::{Advice, PurchaseHint, TurnPlan},
     recruit::{RecruitCard, RecruitSnapshot, RecruitView, TimewarpShop},
     settings::Settings,
     spatial::{Accent, Marker, RowLayout, pixel_region},
@@ -29,8 +29,12 @@ use std::{
 mod brief;
 mod builds;
 mod context;
+mod discover;
 mod heroes;
+mod opponents;
+mod position;
 mod preferences;
+mod shop;
 use context::Phase;
 
 const MAIN_TITLE: &str = "Rollbert";
@@ -82,6 +86,8 @@ struct HudPages {
     show_waiting: bool,
     meta_page: usize,
     rows_per_page: Option<usize>,
+    guide_page: bool,
+    build_height: f32,
 }
 impl HudPages {
     fn toggle(&mut self, enabled: &mut bool, waiting: bool) {
@@ -92,6 +98,7 @@ impl HudPages {
     }
 
     fn fit(&mut self, height: f32, font: f32) {
+        self.build_height = height;
         let available = (height - 20. * font.clamp(13., 16.)).max(0.);
         let rows = (available / builds::row_height(font)).floor();
         self.rows_per_page = Some((rows as usize).clamp(1, PAGE_SIZE));
@@ -100,7 +107,17 @@ impl HudPages {
         self.rows_per_page.unwrap_or(PAGE_SIZE)
     }
     fn page_count(&self, n: usize) -> usize {
-        n.div_ceil(self.page_size()).max(1)
+        let guide = usize::from(self.guide_page && n > 0);
+        (guide + (n - guide).div_ceil(self.page_size())).max(1)
+    }
+    fn build_range(&self, n: usize) -> std::ops::Range<usize> {
+        let page = self.meta_page.min(self.page_count(n) - 1);
+        if self.guide_page && page == 0 {
+            return 0..n.min(1);
+        }
+        let guide = usize::from(self.guide_page);
+        let start = guide + (page - guide) * self.page_size();
+        start..(start + self.page_size()).min(n)
     }
     fn clamp(&mut self, n: usize) {
         self.meta_page = self.meta_page.min(self.page_count(n) - 1);
@@ -208,6 +225,8 @@ struct Overlay {
     compass: crate::tavern_compass::Feed,
     manacost: crate::manacost::Feed,
     hovered_hero: Option<u32>,
+    hovered_discover: Option<u32>,
+    hovered_position: bool,
     builds: BuildsFeed,
     ocr: LobbyOcr,
     settings: Settings,
@@ -250,7 +269,7 @@ struct Overlay {
     main_open: bool,
     main_focus: bool,
     main_tab: MainTab,
-    preference_section: preferences::Section,
+    preferences: preferences::Preferences,
     hud: HudPages,
     build_ui: builds::BuildUi,
     keys: HudKeys,
@@ -328,6 +347,8 @@ impl Overlay {
             compass: Default::default(),
             manacost: Default::default(),
             hovered_hero: None,
+            hovered_discover: None,
+            hovered_position: false,
             builds: Default::default(),
             ocr: Default::default(),
             saved: settings.clone(),
@@ -369,7 +390,7 @@ impl Overlay {
             main_open: true,
             main_focus: false,
             main_tab,
-            preference_section: Default::default(),
+            preferences: Default::default(),
             hud: Default::default(),
             build_ui: Default::default(),
             keys: Default::default(),
@@ -602,9 +623,16 @@ impl Overlay {
             );
         }
     }
+    fn best_slot(&self) -> Option<u32> {
+        self.hero_draft().average()
+    }
     fn draw_hero_stats(&self, ui: &mut egui::Ui, compact: bool) {
-        if compact && self.hud.tab == Tab::Match {
-            self.hero_comparison(ui);
+        if compact {
+            if self.hud.tab == Tab::Action {
+                self.hero_overview(ui);
+            } else {
+                self.hero_comparison(ui);
+            }
             return;
         }
         ui.heading(tr!("Выбор героя", "Hero selection"));
@@ -617,7 +645,7 @@ impl Overlay {
                 tr!("Патч пока не подтверждён", "Patch not yet verified"),
             );
         }
-        if !compact && (self.stats.loading() || self.compass.loading() || self.manacost.loading()) {
+        if self.stats.loading() || self.compass.loading() || self.manacost.loading() {
             ui.small(tr!("Загружаем статистику…", "Loading stats…"));
         }
         hud::small(
@@ -647,14 +675,10 @@ impl Overlay {
                 }
             );
             let col = if best { GREEN } else { TEXT };
-            if compact {
+            ui.horizontal(|ui| {
+                crate::meta_ui::small_portrait(ui, &self.art, Some(&s.hero_id), &label, 46.);
                 hud::line(ui, title, col);
-            } else {
-                ui.horizontal(|ui| {
-                    crate::meta_ui::small_portrait(ui, &self.art, Some(&s.hero_id), &label, 46.);
-                    hud::line(ui, title, col);
-                });
-            }
+            });
             let rating = self.placement(s);
             ui.label(tf!(
                 "{}  ·  {}  ·  Топ-4 {}  ·  Топ-1 {}",
@@ -664,9 +688,7 @@ impl Overlay {
                 hud::rate(rating.top4),
                 hud::rate(rating.first)
             ));
-            if !compact {
-                self.samples(ui, s);
-            }
+            self.samples(ui, s);
             let context = self.offer_context(s);
             if !self.stats.patch_unverified() {
                 let hits: Vec<_> = TRIBES
@@ -685,7 +707,7 @@ impl Overlay {
                     hud::small(ui, tf!("Подходят: {}", "Good fit: {}", hits.join(", ")));
                 }
                 for option in options {
-                    option.show(ui, !compact, &self.art);
+                    option.show(ui, true, &self.art);
                 }
             }
         }
@@ -1066,9 +1088,7 @@ impl Overlay {
                     .and_then(|id| self.stats.card_name(self.log.game.pick.build, id))
                     .unwrap_or_else(|| recruit.card_name(c))
             });
-            let enemy = recruit
-                .next_board()
-                .filter(|o| (1..=3).contains(&s.turn.saturating_sub(o.turn)));
+            let enemy = recruit.next_board().filter(|o| o.recent(s.turn));
             plan.focus.counter = crate::planner::counter::suggest(s, enemy, allowed);
             plan.position = crate::planner::arrange(&s.board, &plan.focus, enemy, |c| {
                 self.art
@@ -1126,7 +1146,7 @@ impl Overlay {
             );
         }
         if let Some(order) = &b.order {
-            if self.plan.position.is_some() && order.contains('→') {
+            if self.plan.position.is_some() && order.win.is_some() {
                 hud::small(
                     ui,
                     tr!(
@@ -1135,7 +1155,7 @@ impl Overlay {
                     ),
                 );
             }
-            hud::outlook(ui, tr!("Расстановка", "Positioning"), order, false);
+            hud::outlook(ui, tr!("Расстановка", "Positioning"), &order.text, false);
         }
     }
 
@@ -1318,6 +1338,9 @@ impl Overlay {
         let hint = self.turn.first(s, advice);
         if compact {
             self.draw_brief(ui, s, advice, &hint);
+            if self.hud.tab == Tab::Match {
+                self.inspect_shop(ui, s, advice, &hint, true);
+            }
             return;
         }
         if self.settings.show_purchase {
@@ -1608,7 +1631,7 @@ impl Overlay {
                 self.action_options(ui, s, advice);
             }
             if self.settings.show_purchase && !s.board.is_empty() {
-                self.sale_review(ui, s, &hint, false);
+                self.sale_review(ui, s, &hint);
                 ui.separator();
             }
             if !s.shop.is_empty() && s.shop.len() <= 8 {
@@ -1646,20 +1669,13 @@ impl Overlay {
             ui.small(tr!("Нет статистики существ", "No minion data"));
         }
         self.cards(ui, tr!("Стол", "Board"), &s.board);
+        self.inspect_shop(ui, s, advice, &hint, false);
     }
-    fn sale_review(
-        &self,
-        ui: &mut egui::Ui,
-        s: &RecruitSnapshot,
-        hint: &PurchaseHint<'_>,
-        brief: bool,
-    ) {
-        if !brief {
-            hud::small(
-                ui,
-                tr!("Цена · доля силы стола", "Sale price · board share"),
-            );
-        }
+    fn sale_review(&self, ui: &mut egui::Ui, s: &RecruitSnapshot, hint: &PurchaseHint<'_>) {
+        hud::small(
+            ui,
+            tr!("Цена · доля силы стола", "Sale price · board share"),
+        );
         if let PurchaseHint::SellForPower {
             sell,
             second: Some(other),
@@ -1677,20 +1693,9 @@ impl Overlay {
                 GREEN,
             );
         }
-        if brief {
-            hud::sale_header(ui);
-        }
-        let mut detail = None;
         for c in &s.board {
             let row = crate::purchase::sale::review(s, c, &self.plan.focus, hint);
-            let rect = hud::sale_row(ui, c, self.name(c), &row, brief);
-            if brief {
-                if self.build_ui.over(rect) {
-                    let name = self.name(c);
-                    detail = Some(format!("{name} · {}", row.reason));
-                }
-                continue;
-            }
+            hud::desktop_sale_row(ui, c, self.name(c), &row);
             if let PurchaseHint::SellFor {
                 sell,
                 target,
@@ -1706,9 +1711,6 @@ impl Overlay {
                     format!("{} → {} · {line}", self.name(c), self.name(target)),
                 );
             }
-        }
-        if let Some(detail) = detail {
-            hud::small(ui, detail);
         }
     }
 
@@ -2417,8 +2419,26 @@ impl Overlay {
             return;
         }
         let hero = self.hero_context();
-        let hint = self.turn.first(s, self.advice(hero.as_ref()));
-        self.sale_review(ui, s, &hint, true);
+        let advice = self.advice(hero.as_ref());
+        let hint = self.turn.first(s, advice);
+        let next = || {
+            if matches!(
+                hint,
+                PurchaseHint::Income {
+                    source: crate::purchase::IncomeSource::Sale,
+                    ..
+                }
+            ) {
+                self.turn
+                    .rest(s, advice, &hint, false)
+                    .first()
+                    .map(|step| self.action(step).summary())
+                    .unwrap_or_else(|| tr!("На следующий шаг плана", "For the next step").into())
+            } else {
+                self.brief_action(s, &hint).summary()
+            }
+        };
+        hud::sales::Advice::new(s, &self.plan.focus, &hint, |c| self.name(c), next).show(ui);
     }
     fn draw_turn_page(&self, ui: &mut egui::Ui) {
         if self.hidden() {
@@ -2432,12 +2452,10 @@ impl Overlay {
             return;
         }
         let game = &self.log.game;
-        if self.settings.contextual_hud
-            && self.usable()
-            && matches!(
-                Phase::current(game),
-                Some(Phase::Heroes | Phase::Combat | Phase::Result)
-            )
+        if self.usable()
+            && (game.pick.visible()
+                || (self.settings.contextual_hud
+                    && matches!(Phase::current(game), Some(Phase::Combat | Phase::Result))))
         {
             self.draw_match(ui, true);
             return;
@@ -2551,44 +2569,10 @@ impl Overlay {
             self.draw_hero(ui);
         }
         if let Some((offers, context)) = game.recruit.hud_choices() {
-            ui.heading(tr!("Выбор карты", "Card selection"));
-            if offers.is_empty() {
-                hud::small(ui, tr!("Ожидаем варианты…", "Waiting for options…"));
-            }
-            let pick = context.and_then(|s| self.discover_pick(offers, s));
-            if let Some((card, reason)) = &pick {
-                ui.colored_label(
-                    GREEN,
-                    tf!("Бери №{} · {}", "Pick #{} · {}", card.slot, self.name(card)),
-                );
-                hud::small(ui, reason);
-            }
-            if pick
-                .as_ref()
-                .is_none_or(|(c, _)| self.plan.focus.role(c) >= crate::planner::Role::Support)
-            {
-                self.direction(ui);
-            }
-            for c in offers {
-                ui.horizontal(|ui| {
-                    self.card_icon(ui, c);
-                    ui.strong(format!("№{}  {}", c.slot, self.name(c)));
-                });
-                if let Some(s) = context
-                    && let Some(fit) =
-                        offer_fit(c, s, self.hero_context().as_ref(), &self.plan.focus)
-                    && let Some(m) = hud::tag(Some(fit), false, false, false)
-                {
-                    ui.colored_label(m.accent.color(), m.title);
-                }
-                if let Some(m) = self
-                    .manacost
-                    .minions
-                    .as_ref()
-                    .and_then(|m| m.signal(c, context.map_or(0, |s| s.turn)))
-                {
-                    hud::small(ui, m.label());
-                }
+            let overview = !compact || self.hud.tab == Tab::Action;
+            self.draw_discover(ui, offers, context, overview, !compact);
+            if !overview {
+                hud::phase_keys(ui, &[("3", tr!("Все варианты", "All options"))]);
             }
             return;
         }
@@ -2608,42 +2592,6 @@ impl Overlay {
                     hud::bonuses(ui, &s.actions.counters.labels());
                 }
                 self.draw_action(ui, s, compact);
-                if let Some(c) = self
-                    .hovered
-                    .and_then(|id| s.shop.iter().find(|c| c.entity_id == id))
-                {
-                    ui.separator();
-                    hud::line(ui, format!("№{}  {}", c.slot, self.name(c)), BLUE);
-                    let mut facts = vec![];
-                    if let Some(cost) = c.price_label() {
-                        facts.push(cost);
-                    }
-                    if let Some(m) = self
-                        .manacost
-                        .minions
-                        .as_ref()
-                        .and_then(|m| m.signal(c, s.turn))
-                    {
-                        facts.push(m.label());
-                    }
-                    if self.core_card(self.highlighted_build(), c) {
-                        facts.push(tr!("Основа сборки", "Build core").into());
-                    } else if let Some(fit) =
-                        offer_fit(c, s, self.hero_context().as_ref(), &self.plan.focus)
-                        && let Some(m) = hud::tag(Some(fit), false, false, false)
-                    {
-                        facts.push(m.title);
-                    }
-                    if !compact
-                        && let Some(preview) =
-                            crate::purchase::impact::preview(s, c, &self.plan.focus)
-                    {
-                        hud::small(ui, preview);
-                    }
-                    if !facts.is_empty() {
-                        hud::small(ui, facts.join(" · "));
-                    }
-                }
             }
             Some(RecruitView::Timewarp(s)) => self.draw_timewarp(ui, s, compact),
             Some(RecruitView::Combat(s)) => {
@@ -2701,52 +2649,6 @@ impl Overlay {
             }
         }
     }
-    fn discover_pick<'a>(
-        &self,
-        offers: &'a [RecruitCard],
-        snapshot: &RecruitSnapshot,
-    ) -> Option<(&'a RecruitCard, String)> {
-        crate::purchase::discover(
-            offers,
-            snapshot,
-            &self.plan.focus,
-            self.manacost.minions.as_ref(),
-            self.hero_context().as_ref(),
-        )
-    }
-
-    fn discover_markers(
-        &self,
-        game: Rect,
-        offers: &[RecruitCard],
-        context: Option<&RecruitSnapshot>,
-    ) -> Vec<(Rect, Marker)> {
-        if !self.settings.discover_labels || !(2..=4).contains(&offers.len()) {
-            return vec![];
-        }
-        let Some(snapshot) = context else {
-            return vec![];
-        };
-        let Some(rects) = self.settings.discover_layout.placements(game, offers) else {
-            return vec![];
-        };
-        let Some((best, _)) = self.discover_pick(offers, snapshot) else {
-            return vec![];
-        };
-        let hero = self.hero_context();
-        offers
-            .iter()
-            .zip(rects)
-            .filter_map(|(card, rect)| {
-                let fit = offer_fit(card, snapshot, hero.as_ref(), &self.plan.focus);
-                let mut marker = hud::discover_tag(fit, card.slot == best.slot, card.slot)?;
-                if rect.height() < 36. {
-                    marker.detail.clear();
-                }
-                Some((rect, marker))
-            })
-            .collect()
-    }
 
     fn shop_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
         let mut regions = Vec::new();
@@ -2754,121 +2656,23 @@ impl Overlay {
         let recruit = &self.log.game.recruit;
         match self.log.game.hud_view() {
             Some(RecruitView::Tavern(s)) if recruit.spatial_shop_ready() => {
-                let hint = self.turn.first(s, self.advice(hero.as_ref()));
-                let chosen = match &hint {
-                    PurchaseHint::Buy { card, .. } | PurchaseHint::BuySpell { card, .. }
-                        if self.settings.show_purchase =>
-                    {
-                        Some((card.entity_id, card.slot))
-                    }
-                    _ => None,
-                };
+                let advice = self.advice(hero.as_ref());
+                let hint = self.turn.first(s, advice);
                 if let Some(rects) = self.settings.shop_layout.placements(game, &s.shop) {
                     let build = self.highlighted_build();
                     for (card, rect) in s.shop.iter().zip(rects) {
-                        let fit = offer_fit(card, s, hero.as_ref(), &self.plan.focus);
-                        let selected = chosen == Some((card.entity_id, card.slot));
                         let pin = self.library.marked(card, &self.art, recruit.lobby_races())
                             || card
                                 .card_id
                                 .as_ref()
                                 .is_some_and(|id| self.pinned.contains(id));
                         let highlighted = self.core_card(build, card);
-                        let core =
-                            highlighted || self.plan.focus.role(card) >= crate::planner::Role::Core;
-                        let step = match &hint {
-                            PurchaseHint::Freeze(c)
-                                if self.settings.show_purchase && c.entity_id == card.entity_id =>
-                            {
-                                Some(Marker {
-                                    title: if s.actions.frozen.contains(&card.entity_id) {
-                                        tr!("ЗАМОРОЖЕНО", "FROZEN")
-                                    } else {
-                                        tr!("ЗАМОРОЗЬ", "FREEZE")
-                                    }
-                                    .into(),
-                                    detail: String::new(),
-                                    accent: Accent::Bundle,
-                                })
-                            }
-                            PurchaseHint::Buy {
-                                card: reserve,
-                                needs_slot: true,
-                                ..
-                            } if selected && reserve.entity_id == card.entity_id => Some(Marker {
-                                title: tr!("В ЗАПАС", "HOLD").into(),
-                                detail: String::new(),
-                                accent: Accent::Buy,
-                            }),
-                            PurchaseHint::SellFor { target, .. }
-                                if self.settings.show_purchase
-                                    && target.entity_id == card.entity_id =>
-                            {
-                                Some(Marker {
-                                    title: tr!("После продажи", "After sale").into(),
-                                    detail: String::new(),
-                                    accent: Accent::Fit,
-                                })
-                            }
-                            PurchaseHint::Coins { minion, cost, .. }
-                                if self.settings.show_purchase
-                                    && card.entity_id == minion.entity_id =>
-                            {
-                                Some(Marker {
-                                    title: tr!("После монет", "After Coins").into(),
-                                    detail: tf!("{cost} зол.", "{cost} gold"),
-                                    accent: Accent::Bundle,
-                                })
-                            }
-                            PurchaseHint::Income {
-                                source: crate::purchase::IncomeSource::Health(hp),
-                                card: first,
-                                ..
-                            }
-                            | PurchaseHint::Excavate {
-                                spell: Some((first, hp)),
-                                ..
-                            } if self.settings.show_purchase
-                                && card.entity_id == first.entity_id =>
-                            {
-                                Some(Marker {
-                                    title: tf!("1 · {hp} ОЗ", "1 · {hp} HP"),
-                                    detail: tr!("+1 зол.", "+1 gold").into(),
-                                    accent: Accent::Buy,
-                                })
-                            }
-                            PurchaseHint::Excavate { minion, cost, .. }
-                                if self.settings.show_purchase
-                                    && card.entity_id == minion.entity_id =>
-                            {
-                                Some(Marker {
-                                    title: tr!("2 · Купить", "2 · Buy").into(),
-                                    detail: tf!("{cost} зол.", "{cost} gold"),
-                                    accent: Accent::Bundle,
-                                })
-                            }
-                            _ => None,
-                        };
-                        let primary = if self.minimal() {
-                            hud::tag(None, false, highlighted, pin)
-                        } else {
-                            step.or_else(|| hud::tag(fit, selected, core, pin))
-                        };
-                        let Some(marker) = primary else { continue };
-                        if self.settings.help == crate::settings::Help::Experienced
-                            && !selected
-                            && !pin
-                            && !core
-                            && fit.is_some()
-                        {
+                        let Some(marker) =
+                            shop::plate(s, card, advice, &hint, &self.settings, highlighted, pin)
+                        else {
                             continue;
-                        }
-                        // Single line in the narrow gap between buttons and tier stars.
-                        let mut marker = marker;
-                        if highlighted {
-                            marker.title = format!("★ {}", marker.title);
-                        }
-                        marker.detail.clear();
+                        };
+                        // One line fits between the tavern controls and tier stars.
                         let height = rect
                             .height()
                             .min((crate::spatial::field_height(game) * 0.02).clamp(20., 32.));
@@ -2982,14 +2786,14 @@ impl Overlay {
                     ui.set_width(width);
                     hud::style(ui, &self.settings, scale);
                     let mut tabs = Tab::ALL.map(Tab::key);
-                    if self.settings.contextual_hud
-                        && !self.editing
-                        && matches!(
-                            Phase::current(&self.log.game),
-                            Some(
-                                Phase::Heroes | Phase::Combat | Phase::Discover(_) | Phase::Result
-                            )
-                        )
+                    if !self.editing
+                        && (self.log.game.pick.visible()
+                            || self.log.game.recruit.hud_choices().is_some()
+                            || (self.settings.contextual_hud
+                                && matches!(
+                                    Phase::current(&self.log.game),
+                                    Some(Phase::Combat | Phase::Result)
+                                )))
                     {
                         tabs[2].1 = tr!("Обзор", "Details");
                     }
@@ -3109,7 +2913,19 @@ impl Overlay {
                     if self.usable()
                         && let Some(Phase::Tavern(turn)) = Phase::current(&self.log.game)
                     {
-                        hud::tavern_turn(ui, turn);
+                        if self.hud.tab == Tab::Match
+                            && !self.hidden()
+                            && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+                        {
+                            hud::match_header(ui, turn, s.tier, s.gold);
+                        } else if (self.hud.tab == Tab::Action
+                            || (self.hud.tab == Tab::Meta && !self.hidden()))
+                            && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+                        {
+                            hud::turn_header(ui, turn, s.gold);
+                        } else {
+                            hud::tavern_turn(ui, turn);
+                        }
                     }
                     match self.hud.tab {
                         Tab::Meta => self.hud_meta(ui),
@@ -3124,7 +2940,7 @@ impl Overlay {
                                 self.draw_match(ui, true);
                             }
                             if !self.hidden() {
-                                self.hud_recommendation(ui);
+                                self.hud_match_footer(ui);
                             }
                         }
                         Tab::Action => self.draw_turn_page(ui),
@@ -3238,6 +3054,26 @@ impl Overlay {
             self.pinned.clear();
         }
     }
+    fn preferences(&mut self, ui: &mut egui::Ui) {
+        let build = self.log.game.pick.build;
+        let ready = self
+            .art
+            .catalogue
+            .as_ref()
+            .is_some_and(|c| !c.pool.is_empty());
+        let info = preferences::Status {
+            build,
+            ready,
+            recording: self.log.recording.as_ref().map(|r| (r.saved(), r.failed())),
+        };
+        for message in [&self.error, &self.marker_error, &self.widget_error]
+            .into_iter()
+            .flatten()
+        {
+            ui.colored_label(WARN, message);
+        }
+        self.preferences.show(ui, &mut self.settings, info);
+    }
     fn show_main(&mut self, ctx: &egui::Context) {
         if !self.main_open {
             return;
@@ -3285,13 +3121,13 @@ impl Overlay {
                         self.companion_meta(ui);
                         return;
                     }
+                    companion::heading(ui, self.main_tab.title());
                     if self.main_tab == MainTab::Settings {
                         self.preferences(ui);
                         return;
                     }
-                    companion::heading(ui, self.main_tab.title());
                     egui::ScrollArea::vertical()
-                        .id_salt(self.main_tab as usize)
+                        .id_salt((self.main_tab as usize,(self.main_tab==MainTab::History).then(||self.history.scroll_key())))
                         .show(ui, |ui| match self.main_tab {
                             MainTab::Match => {
                                 if !self.log.game.pick.visible() && self.log.game.hud_view().is_none()
@@ -3341,7 +3177,8 @@ impl Overlay {
                                     self.draw_tribes(ui);
                                 });
                             }
-                            MainTab::History => self.history.show(ui, &self.art),
+                            MainTab::History => self.history.show(ui, &self.art,
+                                self.builds.snapshot().map_or(&[], |b| b.rows.as_slice())),
                             MainTab::Builds | MainTab::Settings => unreachable!(),
                         });
                 });
@@ -3600,6 +3437,8 @@ impl eframe::App for Overlay {
         self.odds_failed &= show_bar;
         self.hovered = None;
         self.hovered_hero = None;
+        self.hovered_discover = None;
+        self.hovered_position = false;
         let mut marker_specs = Vec::new();
         let adaptive = !self.editing && (pick || match_active || show_result || phase.is_some());
         let auto =
@@ -3633,6 +3472,15 @@ impl eframe::App for Overlay {
                 // desktop scale twice makes their minimum height obscure the cards.
                 let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
                 let mut hero_rail = None;
+                if !self.editing
+                    && self.settings.hover_details
+                    && self.log.game.recruit.spatial_shop_ready()
+                    && let Some(tip) = self.position_tip()
+                    && let Some([cx, cy]) = screen_cursor()
+                {
+                    self.hovered_position =
+                        position::over_move(game, tip, Pos2::new((cx - x) as f32, (cy - y) as f32));
+                }
                 if !self.hidden()
                     && self.usable()
                     && !self.editing
@@ -3671,8 +3519,19 @@ impl eframe::App for Overlay {
                     } else if self.hidden() {
                         vec![]
                     } else if let Some((offers, context)) = self.log.game.recruit.hud_choices() {
+                        if self.settings.hover_details
+                            && !self.editing
+                            && let Some([cx, cy]) = screen_cursor()
+                        {
+                            self.hovered_discover = discover::hovered_slot(
+                                game,
+                                self.settings.discover_layout,
+                                offers,
+                                Pos2::new((cx - x) as f32, (cy - y) as f32),
+                            );
+                        }
                         self.discover_markers(game, offers, context)
-                    } else if self.settings.spatial_labels && !inspecting {
+                    } else if self.settings.spatial_labels {
                         self.shop_markers(game)
                     } else {
                         vec![]
@@ -3705,12 +3564,8 @@ impl eframe::App for Overlay {
                 let ui_scale = panel_scale(self.settings.hud_scale, available_width);
                 let available = max_height as f32 / scale;
                 let too_small = ui_scale < 0.65 || available < 160.;
-                let has_pick = marker_specs.iter().any(|m| m.marker.accent == Accent::Buy);
-                let redundant = match phase {
-                    Some(Phase::Discover(_)) => has_pick,
-                    Some(Phase::Combat) => show_bar && !self.odds_failed,
-                    _ => false,
-                };
+                let redundant =
+                    matches!(phase, Some(Phase::Combat)) && show_bar && !self.odds_failed;
                 // Keep the native hint windows alive even with the egui surface hidden.
                 if (auto && redundant) || (adaptive && too_small) {
                     collapsed = true;
@@ -3730,8 +3585,7 @@ impl eframe::App for Overlay {
                     }
                     return b.fit_panel([0, 0], [1, 1]);
                 }
-                self.hud
-                    .fit(available, hud::body_size(&self.settings, ui_scale));
+                self.fit_build_pages(available, hud::body_size(&self.settings, ui_scale));
                 self.hud.clamp(self.build_count());
                 let panel = self.draw_panel(ctx, ctx.screen_rect().min, ui_scale);
                 let offset = Vec2::from(self.settings.panel_offset) * scale;

@@ -142,7 +142,11 @@ impl RowLayout {
         {
             return None;
         }
-        if game.width() < 400.0 || game.height() < 250.0 {
+        self.slot_rects(game, n)
+    }
+
+    pub(crate) fn slot_rects(self, game: Rect, n: usize) -> Option<Vec<Rect>> {
+        if !(1..=8).contains(&n) || game.width() < 400.0 || game.height() < 250.0 {
             return None;
         }
         // Cap by width for narrow windows; never overlap neighboring labels.

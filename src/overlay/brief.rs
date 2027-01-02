@@ -13,6 +13,64 @@ fn activation_effect(text: &str) -> Option<&str> {
     (!effect.is_empty()).then_some(effect)
 }
 
+fn reserve_before_refresh(s: &RecruitSnapshot) -> Option<i32> {
+    let (gold, cost, price) = (s.gold?, s.roll_cost?, purchase::observed_minion_price(s)?);
+    (cost > 0 && gold >= price && gold - cost < price).then_some(price)
+}
+
+fn brief_purchase(
+    card: &mut hud::Action,
+    slot: u32,
+    needs_slot: bool,
+    build: Option<&str>,
+    pinned_core: bool,
+) {
+    card.label = if needs_slot {
+        tf!("Купи №{slot} в запас", "Buy #{slot} to hold")
+    } else {
+        tf!("Купи №{slot} в лавке", "Buy #{slot} in shop")
+    };
+    // The full explanation starts with the hold instruction already in the heading.
+    if needs_slot && card.reasons.len() > 1 {
+        card.reasons.remove(0);
+    }
+    // Leave higher priority explanations (triples and counters) intact.
+    if let Some(title) = build
+        && let Some(reason) = card.reasons.first_mut()
+        && let Some(why) = reason.strip_suffix(&format!(" · {title}"))
+    {
+        *reason = if pinned_core {
+            tr!(
+                "Ключевая карта закреплённой сборки",
+                "Core card for your pinned build"
+            )
+            .into()
+        } else {
+            format!("{why} · {}", crate::i18n::build(title))
+        };
+    }
+}
+
+#[cfg(test)]
+pub(super) fn sample_purchase() -> hud::Action {
+    let mut card = hud::Action {
+        label: String::new(),
+        card_id: Some("BG26_ICC_901".into()),
+        title: tr!("Чародейка драккари", "Drakkari Enchanter").into(),
+        budget: Some((3, 1)),
+        reasons: vec![
+            tr!(
+                "Для основы сборки · Dragonstorm Lords",
+                "For your core · Dragonstorm Lords"
+            )
+            .into(),
+        ],
+        color: GREEN,
+    };
+    brief_purchase(&mut card, 3, false, Some("Dragonstorm Lords"), true);
+    card
+}
+
 fn roll_card(
     cost: i32,
     left: i32,
@@ -56,32 +114,6 @@ fn roll_card(
         card.title = fact;
     }
     card
-}
-
-fn purchase_target<'a>(hint: &PurchaseHint<'a>) -> Option<&'a RecruitCard> {
-    match *hint {
-        Buy { card, .. }
-        | BuySpell { card, .. }
-        | SellFor { target: card, .. }
-        | Coins { minion: card, .. }
-        | Excavate { minion: card, .. } => Some(card),
-        _ => None,
-    }
-}
-
-fn follow_up(previous: &PurchaseHint<'_>, next: &PurchaseHint<'_>) -> Option<String> {
-    match next {
-        Play(c)
-            if c.entity_id != 0
-                && purchase_target(previous).is_some_and(|p| p.entity_id == c.entity_id) =>
-        {
-            // The planner references the original shop card, whose slot isn't a hand position.
-            Some(tr!("Разыграть из руки", "Play from hand").into())
-        }
-        Roll { cost: 0, .. } => Some(tr!("Бесплатный ролл", "Free refresh").into()),
-        Roll { cost, .. } => Some(tf!("Ролл · {cost} зол.", "Refresh · {cost} gold")),
-        _ => None,
-    }
 }
 
 impl Overlay {
@@ -153,40 +185,54 @@ impl Overlay {
                     .filter(|c| !c.spell)
                     .all(|c| c.health_cost.is_none() && c.buy_cost.or(c.short_cost) == Some(p))
             });
-            return roll_card(
+            let mut action = roll_card(
                 cost,
                 gold_left,
                 reserve,
                 s.actions.counters.free_rolls(),
                 target,
             );
+            if action.reasons.is_empty() {
+                action.reasons.push(reason.into());
+            }
+            return action;
         }
         let mut card = self.action(hint);
-        let fact = match hint {
+        match hint {
             Upgrade { tier, .. } => {
-                card.label = tr!("Повысить", "Upgrade").into();
-                card.title = tf!("Таверна Т{tier}", "Tavern T{tier}");
-                None
+                card.label = tr!("Повысь таверну", "Upgrade Tavern").into();
+                card.title = tf!("До уровня {tier}", "To Tier {tier}");
             }
-            BuySpell {
-                card: spell,
-                gold_left,
+            Buy {
+                card: item,
+                needs_slot,
                 ..
             } => {
-                let target = self.plan.focus.spell_target(s, spell).or_else(|| {
-                    if spell.card_id.as_deref() == Some("BG28_814") {
-                        purchase::echoing_roar_target(s, &self.plan.focus)
-                    } else {
-                        None
-                    }
-                });
-                target.filter(|c| c.slot > 0).map(|c| {
-                    tf!(
-                        "На №{} · остаток {gold_left}",
-                        "On #{} · {gold_left} left",
-                        c.slot
-                    )
-                })
+                use crate::planner::Role;
+                let focus = &self.plan.focus;
+                let role = focus.role(item);
+                let title = if role == Role::Support {
+                    focus.direction_title.as_deref().or(focus.title.as_deref())
+                } else {
+                    focus.title.as_deref()
+                };
+                let pinned =
+                    self.plan.pinned.is_some() && matches!(role, Role::MissingCore | Role::Core);
+                brief_purchase(&mut card, item.slot, *needs_slot, title, pinned);
+                if !needs_slot
+                    && !focus.counters_enemy(item)
+                    && let Some(why) = self
+                        .art
+                        .catalogue
+                        .as_deref()
+                        .and_then(|db| purchase::shop::quick_reason(s, item, db))
+                {
+                    card.reasons.insert(0, why);
+                }
+            }
+            BuySpell { card: spell, .. } => {
+                // The planner includes the target in the first reason, when known.
+                card.label = tf!("Купи заклинание №{}", "Buy spell #{}", spell.slot);
             }
             SellFor {
                 sell,
@@ -203,7 +249,6 @@ impl Overlay {
                 );
                 card.title = self.name(target).to_owned();
                 card.budget = Some((*cost, *left));
-                None
             }
             MakeRoom { sell, play } => {
                 card.label = tf!(
@@ -213,34 +258,45 @@ impl Overlay {
                     play.slot
                 );
                 card.title = self.name(play).to_owned();
-                None
+            }
+            HeroPower { cost, .. } if self.turn.repeats_power() => {
+                card.reasons = vec![tf!(
+                    "Нажми дважды по {cost} зол.",
+                    "Use twice for {cost} gold each"
+                )];
             }
             Freeze(c) => {
-                card.label = tf!("Заморозить №{}", "Freeze #{}", c.slot);
+                card.label = if s.actions.frozen.contains(&c.entity_id) {
+                    tf!("№{} уже заморожена", "Already frozen · #{}", c.slot)
+                } else {
+                    tf!("Заморозь лавку ради №{}", "Freeze shop for #{}", c.slot)
+                };
                 card.title = self.name(c).to_owned();
-                None
+                card.reasons = vec![purchase::shop::freeze_reason(s, c)];
             }
             Stop | NoAffordableMinion => {
                 card.label = tr!("Стоп", "Stop").into();
                 card.color = WARN;
-                if let (Some(gold), Some(cost), Some(price)) =
-                    (s.gold, s.roll_cost, purchase::observed_minion_price(s))
-                    && cost > 0
-                    && gold >= price
-                    && gold - cost < price
-                {
-                    card.title = tf!("На покупку {price} зол.", "Keep {price} gold");
+                if let Some(price) = reserve_before_refresh(s) {
+                    card.label = tr!("Не обновляй лавку", "Don't refresh").into();
+                    card.title = tf!("Сохрани {price} зол.", "Keep {price} gold");
+                    card.reasons = vec![
+                        tr!(
+                            "После обновления не хватит на существо",
+                            "Refreshing would leave too little for a minion"
+                        )
+                        .into(),
+                    ];
+                } else if let Some(tip) = self.position_tip() {
+                    card.label = tr!("Перед боем", "Before combat").into();
+                    card.title = tip.instruction();
+                    card.card_id = s.board[tip.from as usize - 1].card_id.clone();
+                    card.reasons = vec![tip.reason.clone()];
+                    card.color = BLUE;
                 }
-                None
             }
-            HeroPower { cost, .. } if self.turn.repeats_power() => Some(tf!(
-                "Нажми дважды по {cost} зол.",
-                "Use twice for {cost} gold each"
-            )),
-            Buy { .. } | HeroPower { .. } | Play(_) | Coins { .. } => None,
-            _ => card.reasons.first().cloned(),
-        };
-        card.reasons = fact.into_iter().collect();
+            _ => {}
+        }
         card
     }
 
@@ -251,9 +307,23 @@ impl Overlay {
         advice: Advice<'_>,
         hint: &PurchaseHint<'_>,
     ) {
-        let plan = self.hud.tab == Tab::Action;
-        let mut shown = Vec::new();
-        if self.settings.show_purchase && (plan || !self.minimal()) {
+        let primary = self.position_tip().is_some()
+            && (!self.settings.show_purchase
+                || matches!(hint, BoardFull)
+                || matches!(hint, Stop | NoAffordableMinion)
+                    && reserve_before_refresh(s).is_none());
+        if self.hud.tab == Tab::Action {
+            if !primary {
+                self.draw_routes(ui, s, advice, hint);
+            }
+            self.show_preparation(ui, s, hint, false);
+            return;
+        }
+        if primary {
+            self.show_preparation(ui, s, hint, true);
+            return;
+        }
+        if self.settings.show_purchase && !self.minimal() {
             let action = self.brief_action(s, hint);
             let rect = if matches!(hint, Roll { .. }) {
                 action.show_card(ui, &self.art, hud::CardStyle::Roll)
@@ -261,62 +331,69 @@ impl Overlay {
                 action.show_brief(ui, &self.art)
             };
             if self.build_ui.over(rect)
-                && let Some(reason) = self.action(hint).reasons.first()
-                && reason != &action.title
-                && !action.reasons.contains(reason)
+                && let Some(reason) = action.reasons.get(1)
             {
                 hud::small(ui, reason);
             }
-            if plan {
-                let rest = self.turn.rest(s, advice, hint, false);
-                let mut previous = hint;
-                shown.extend(purchase_target(hint).map(|c| c.slot));
-                for (i, next) in rest.iter().take(2).enumerate() {
-                    let label = follow_up(previous, next).unwrap_or_else(|| match next {
-                        Play(c) if s.shop.iter().any(|offer| offer.entity_id == c.entity_id) => {
-                            tf!("Разыграть · {}", "Play · {}", self.name(c))
-                        }
-                        _ => self.action(next).summary(),
-                    });
-                    hud::line(ui, format!("{} · {label}", i + 2), TEXT);
-                    shown.extend(purchase_target(next).map(|c| c.slot));
-                    previous = next;
-                }
-                if rest.len() > 2 {
-                    hud::small(ui, tf!("Ещё шагов · {}", "More steps · {}", rest.len() - 2));
-                } else if let Some(alt) = self.turn.alternative(s, advice, hint) {
-                    shown.extend(purchase_target(&alt).map(|c| c.slot));
-                    let label = self.brief_action(s, &alt).summary();
-                    hud::line(ui, tf!("Или · {label}", "Or · {label}"), BLUE);
-                }
-            }
-        } else if plan {
-            hud::small(ui, tr!("Подсказки выключены", "Advice off"));
         }
-        if !plan {
+        self.show_preparation(ui, s, hint, false);
+    }
+
+    fn draw_routes(
+        &self,
+        ui: &mut egui::Ui,
+        s: &RecruitSnapshot,
+        advice: Advice<'_>,
+        hint: &PurchaseHint<'_>,
+    ) {
+        if !self.settings.show_purchase {
+            hud::small(ui, tr!("Подсказки выключены", "Advice off"));
             return;
         }
-        if self.settings.strategy {
-            if let Some(p) = &self.plan.pinned {
-                if shown.is_empty()
-                    || !p
-                        .pieces
-                        .iter()
-                        .any(|piece| matches!(piece.state, crate::planner::State::Shop(_)))
-                {
-                    hud::line(ui, p.target(), GOLD);
-                } else if let Some(offers) = p.shop_target(&shown) {
-                    hud::line(ui, offers, GOLD);
-                }
-            } else if let Some(p) = self.plan.pivot.as_ref().or(self.plan.direction.as_ref()) {
-                hud::line(ui, crate::i18n::build(&p.title), GOLD);
-            } else if let Some(o) = &self.plan.focus.outlook {
-                hud::line(ui, &o.headline, GOLD);
-            }
-        }
-        if let Some(pos) = &self.plan.position {
-            hud::line(ui, pos.instruction(), BLUE);
-        }
+        let rest = self.turn.rest(s, advice, hint, false);
+        let route = |first: &PurchaseHint<'_>, steps: &[PurchaseHint<'_>]| {
+            hud::plan::Route::new(s.tier, s.gold, first, steps, |c| self.name(c))
+        };
+        let main = route(hint, &rest);
+        let alt = self.turn.alternative(s, advice, hint);
+        let other = alt
+            .as_ref()
+            .map(|h| {
+                let steps = self.turn.rest(s, advice, h, true);
+                route(h, &steps)
+            })
+            .filter(|path| path != &main);
+        let note = if matches!(hint, Roll { .. }) && other.is_some() {
+            Some(
+                tr!(
+                    "Ролл сменит лавку. Новые карты пока неизвестны.",
+                    "Refreshing replaces this shop. The new cards are unknown."
+                )
+                .into(),
+            )
+        } else if let Some(path) = &other {
+            main.difference(path)
+                .or_else(|| self.turn.explain(s, hint, &rest, alt.as_ref()?))
+                .or_else(|| main.same_budget(path))
+        } else if main.partial {
+            Some(hud::plan::first_steps().into())
+        } else if matches!(hint, Roll { .. }) {
+            let card = self.brief_action(s, hint);
+            Some(format!(
+                "{} · {}",
+                card.label,
+                card.reasons.first().unwrap_or(&card.title)
+            ))
+        } else if matches!(hint, Stop | NoAffordableMinion | BoardFull | Freeze(_)) {
+            None
+        } else {
+            self.action(hint).reasons.into_iter().next().or_else(|| {
+                self.turn
+                    .boundary(rest.last().unwrap_or(hint))
+                    .map(String::from)
+            })
+        };
+        main.show(ui, other.as_ref(), note.as_deref());
     }
 }
 
@@ -338,31 +415,56 @@ mod tests {
     }
 
     #[test]
-    fn plan_only_shortens_play_for_the_same_purchase() {
-        let first = RecruitCard {
-            entity_id: 12,
-            slot: 3,
-            card_id: Some("BGS_071".into()),
-            ..Default::default()
-        };
-        let second = RecruitCard {
-            entity_id: 13,
-            ..first.clone()
-        };
-        let buy = Buy {
-            card: &first,
-            cost: 3,
-            gold_left: 5,
-            needs_slot: false,
-            reason: String::new(),
-            meta_signal: None,
-        };
-        assert_eq!(
-            follow_up(&buy, &Play(&first)).as_deref(),
-            Some("Разыграть из руки")
-        );
-        assert!(follow_up(&buy, &Play(&second)).is_none());
-        assert_eq!(purchase_target(&buy).unwrap().slot, 3);
+    fn reserve_and_triple_take_priority_over_the_generic_build_reason() {
+        let mut card = sample_purchase();
+        assert_eq!(card.label, "Купи №3 в лавке");
+        assert_eq!(card.reasons, ["Ключевая карта закреплённой сборки"]);
+        card.reasons = vec![
+            "В запас · без продажи со стола".into(),
+            "Собирает триплет".into(),
+        ];
+        brief_purchase(&mut card, 5, true, Some("Dragonstorm Lords"), true);
+        assert_eq!(card.label, "Купи №5 в запас");
+        assert_eq!(card.reasons, ["Собирает триплет"]);
+        assert_eq!(card.budget, Some((3, 1)));
+    }
+
+    #[test]
+    fn match_shows_the_price_balance_and_reason_without_hovering() {
+        let art = crate::art::Art::new(None);
+        for (width, scale) in [(148., 0.65), (195., 0.85), (310., 1.)] {
+            let ctx = egui::Context::default();
+            hud::install(&ctx);
+            let frame = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        hud::style(ui, &Settings::default(), scale);
+                        hud::match_header(ui, 9, Some(5), Some(4));
+                        let rect = sample_purchase().show_brief(ui, &art);
+                        assert!(rect.width() <= width + 1., "{rect:?}");
+                    });
+                });
+            });
+            let labels = frame
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            for expected in [
+                "3 зол.",
+                "Останется 1 зол.",
+                "Ключевая карта закреплённой сборки",
+            ] {
+                assert!(labels.contains(&expected), "{width}: {labels:?}");
+            }
+        }
     }
 
     #[test]

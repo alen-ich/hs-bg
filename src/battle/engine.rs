@@ -2657,7 +2657,14 @@ mod tests {
         let start = std::time::Instant::now();
         loop {
             if let Some(result) = search.poll() {
-                assert!(!result.is_empty());
+                assert!(!result.text.is_empty());
+                assert_eq!(result.win.is_some(), !result.slots.is_empty());
+                if let Some([before, after]) = result.win {
+                    assert!(before < after && after <= 100);
+                    let mut order = result.slots;
+                    order.sort_unstable();
+                    assert_eq!(order, (1..=7).collect::<Vec<_>>());
+                }
                 break;
             }
             assert!(start.elapsed().as_secs() < 30);

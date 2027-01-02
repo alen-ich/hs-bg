@@ -253,6 +253,10 @@ pub(crate) struct OpponentBoard {
 }
 
 impl OpponentBoard {
+    pub(crate) fn recent(&self, turn: u32) -> bool {
+        (1..=3).contains(&turn.saturating_sub(self.turn))
+    }
+
     pub fn added_since<'a>(&'a self, old: &Self) -> Vec<&'a RecruitCard> {
         if self.player != old.player
             || self
@@ -290,7 +294,10 @@ impl OpponentBoard {
 pub(crate) struct OpponentPreview<'a> {
     pub(crate) player: u32,
     pub(crate) hero: Option<&'a str>,
+    pub(crate) hero_id: Option<&'a str>,
     pub(crate) board: Option<&'a OpponentBoard>,
+    pub(crate) previous: Option<&'a OpponentBoard>,
+    pub(crate) current_turn: Option<u32>,
     pub(crate) tier: Option<i32>,
     pub(crate) triples: Option<u32>,
     pub(crate) next: bool,
@@ -618,6 +625,38 @@ impl RecruitLog {
         self.encounters(self.next_player()?).last()
     }
 
+    pub(crate) fn next_preview(&self) -> Option<OpponentPreview<'_>> {
+        let player = self.next_player()?;
+        let mut matches = self
+            .leaderboard
+            .iter()
+            .filter(|(id, _)| self.entities.get(id).and_then(|e| e.player_id) == Some(player));
+        if let Some((_, &place)) = matches.next()
+            && matches.next().is_none()
+            && let Some(preview) = self.opponent_at(place)
+        {
+            return Some(preview);
+        }
+        // A rank change can temporarily leave us with just the verified player ID.
+        Some(self.opponent_history(player))
+    }
+
+    fn opponent_history(&self, player: u32) -> OpponentPreview<'_> {
+        let history = self.encounters(player);
+        let board = history.last();
+        OpponentPreview {
+            player,
+            board,
+            previous: history.iter().rev().nth(1),
+            current_turn: self.latest.as_ref().map(|s| s.turn),
+            next: self.next_player() == Some(player),
+            stronger: board
+                .zip(self.latest.as_ref())
+                .is_some_and(|(enemy, ours)| enemy.stronger_than(&ours.board, ours.turn)),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn opponent_at(&self, place: u8) -> Option<OpponentPreview<'_>> {
         if self.ended {
             return None;
@@ -637,22 +676,16 @@ impl RecruitLog {
         {
             return None;
         }
-        let board = self.encounters(player).last();
-        let stronger = board
-            .zip(self.latest.as_ref())
-            .is_some_and(|(enemy, ours)| enemy.stronger_than(&ours.board, ours.turn));
         Some(OpponentPreview {
-            player,
+            hero_id: hero.card_id.as_deref(),
             hero: hero
                 .card_id
                 .as_ref()
                 .and_then(|id| self.card_names.get(id))
                 .map(String::as_str),
-            board,
             tier: hero.player_tier,
             triples: hero.triples,
-            next: self.next_player() == Some(player),
-            stronger,
+            ..self.opponent_history(player)
         })
     }
 
@@ -2220,7 +2253,7 @@ impl RecruitLog {
         }
         let s = self.latest.as_ref()?;
         let o = self.next_board()?;
-        if !(1..=3).contains(&s.turn.checked_sub(o.turn)?) {
+        if !o.recent(s.turn) {
             return None;
         }
         let mut opening = self.matchup(s, o, None, false);
@@ -3941,6 +3974,23 @@ mod tests {
             (Some(4), Some(2), true)
         );
         assert_eq!(preview.board.unwrap().turn, 1);
+        let next = game.recruit.next_preview().unwrap();
+        assert_eq!(next.hero_id, Some("TEST_OTHER"));
+        assert_eq!(next.player, 6);
+        assert_eq!(next.board, preview.board);
+        for [w, h] in [[1280, 720], [1366, 768], [1920, 1080], [3440, 1440]] {
+            use crate::windows::ClientBounds;
+            let game_area = ClientBounds::for_test([-w, 0], [w, h]);
+            let panel = ClientBounds::for_test([-332, 0], [332, 430]);
+            let mut labels = vec![];
+            crate::widgets::portrait_labels(game_area, panel, &game.recruit, &[], &mut labels);
+            assert!(
+                labels
+                    .iter()
+                    .any(|m| m.valid() && m.marker.title.contains("Далее")),
+                "{w}x{h}"
+            );
+        }
         feed(
             &mut game,
             "DebugPrintPower",
@@ -3954,6 +4004,11 @@ mod tests {
         );
         let snapshot = game.recruit.current_opponent().unwrap();
         assert_eq!((snapshot.turn, snapshot.cards[0].attack), (3, Some(5)));
+        assert!(game.recruit.next_preview().is_none());
+        assert_eq!(
+            game.recruit.opponent_at(3).unwrap().previous.unwrap().turn,
+            1
+        );
         assert_eq!(game.recruit.opponent_at(3).unwrap().board, Some(snapshot));
         let history = game.recruit.encounters(6);
         assert_eq!(history.iter().map(|o| o.turn).collect::<Vec<_>>(), [1, 3]);

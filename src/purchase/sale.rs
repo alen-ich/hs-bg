@@ -2,7 +2,7 @@
 use super::{Focus, PurchaseHint, RecruitCard, RecruitSnapshot, Role};
 use crate::strength;
 
-pub(super) const SELLEMENTAL: &str = "BGS_115";
+pub(crate) const SELLEMENTAL: &str = "BGS_115";
 
 pub(crate) fn proceeds(c: &RecruitCard) -> i32 {
     c.sell_value.unwrap_or(match c.card_id.as_deref() {
@@ -201,6 +201,19 @@ pub(super) fn for_target<'a>(
         })
         .min_by(|(a, x), (b, y)| a.total_cmp(b).then_with(|| x.slot.cmp(&y.slot)))
         .map(|(_, c)| c)
+}
+
+// A possible future swap, never a command to sell. Reserving the slot
+// for a new minion means we cannot credit a replayed Droplet.
+pub(crate) fn replaceable<'a>(s: &'a RecruitSnapshot, focus: &Focus) -> Option<&'a RecruitCard> {
+    let total = strength::total(&s.board)?;
+    let limit = if s.actions.threatened { 0.12 } else { 0.20 };
+    s.board
+        .iter()
+        .filter_map(|c| assess(s, c, focus).ok())
+        .filter(|v| !v.droplet && v.growth == 0 && v.loss <= total * limit)
+        .min_by(|a, b| a.cost(focus).total_cmp(&b.cost(focus)))
+        .map(|v| v.card)
 }
 
 pub(crate) struct Review {

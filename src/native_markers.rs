@@ -27,8 +27,8 @@ use crate::{
     spatial::{Accent, Marker},
 };
 
-// Four widgets, two preview panels, two move labels and seven solo opponent tags.
-const MAX_MARKERS: usize = 15;
+// Four widgets, two preview panels, two move labels, a guide and seven opponents.
+const MAX_MARKERS: usize = 16;
 const MAX_WIDTH: i32 = 360;
 const MAX_HEIGHT: i32 = 100;
 
@@ -55,6 +55,11 @@ pub(crate) enum Kind {
         impact: Option<[crate::battle::Impact; 2]>,
     },
     Standard,
+    Guide {
+        source: i32,
+        target: i32,
+        risks: [Option<i32>; 2],
+    },
     Pinned {
         filled: usize,
         total: usize,
@@ -148,6 +153,20 @@ impl MarkerSpec {
                     && (self.icons.is_empty()
                         || (self.icons.len() <= 7 && self.height >= 76 && self.width >= 210))
             }
+            Kind::Guide {
+                source,
+                target,
+                risks,
+            } => {
+                (32..=4096).contains(&self.width)
+                    && (16..=36).contains(&self.height)
+                    && self.icons.is_empty()
+                    && source != target
+                    && [Some(source), Some(target), risks[0], risks[1]]
+                        .into_iter()
+                        .flatten()
+                        .all(|x| (0..self.width).contains(&x))
+            }
             Kind::Pinned { filled, total } => {
                 filled <= total
                     && (220..=800).contains(&self.width)
@@ -155,9 +174,9 @@ impl MarkerSpec {
                     && self.icons.len() <= 7
             }
             Kind::Scout => {
-                (320..=1120).contains(&self.width)
+                (132..=1120).contains(&self.width)
                     && (1..=7).contains(&self.icons.len())
-                    && self.icons.iter().all(|i| i.effects.len() <= 10)
+                    && self.icons.iter().all(|i| i.effects.len() <= 11)
                     && self.height == scout_height(self.width, &self.icons)
             }
             Kind::Zoom => {
@@ -305,6 +324,14 @@ impl MarkerWindow {
         if !spec.valid() {
             return Err(io::Error::other("Invalid marker dimensions"));
         }
+        if let Kind::Guide {
+            source,
+            target,
+            risks,
+        } = spec.kind
+        {
+            return movement_guide(spec.width, spec.height, source, target, risks);
+        }
         let mut dc = BitmapDc::new(spec.width * SCALE, spec.height * SCALE)?;
         let accent = spec.marker.accent.color();
         let primary =
@@ -428,6 +455,58 @@ impl Drop for MarkerWindow {
 // GDI regions are binary. Rasterize in device pixels at a higher resolution,
 // keeping layout and hit testing in the original window coordinates.
 const SCALE: i32 = 3;
+
+// A transparent strip between the shop and the board. The arrow points
+// down into the insertion gap, never onto the neighboring minion.
+fn movement_guide(
+    w: i32,
+    h: i32,
+    source: i32,
+    target: i32,
+    risks: [Option<i32>; 2],
+) -> io::Result<BitmapDc> {
+    let mut dc = BitmapDc::new(w, h)?;
+    let pixels = dc.pixels()?;
+    let radius = (h / 12).max(1);
+    let mut dot = |x: i32, y: i32, r: i32, c: eframe::egui::Color32| {
+        for dy in -r..=r {
+            let y = y + dy;
+            if !(0..h).contains(&y) {
+                continue;
+            }
+            for dx in -r..=r {
+                let x = x + dx;
+                if (0..w).contains(&x) && dx * dx + dy * dy <= r * r {
+                    pixels[(y * w + x) as usize] = [c.b(), c.g(), c.r(), 255];
+                }
+            }
+        }
+    };
+    let y = h / 4;
+    let tip = h - radius - 2;
+    for edge in [1, 0] {
+        let color = |c| if edge == 1 { INK } else { c };
+        let line = color(crate::hud::BLUE);
+        for x in source.min(target)..=source.max(target) {
+            dot(x, y, radius + edge, line);
+        }
+        for yy in y..=tip {
+            dot(target, yy, radius + edge, line);
+        }
+        for d in 1..=h / 4 {
+            dot(target - d, tip - d, radius + edge, line);
+            dot(target + d, tip - d, radius + edge, line);
+        }
+        dot(source, y, y - 1 + edge, color(crate::hud::GOLD));
+        for x in risks.iter().flatten() {
+            for d in 0..=h / 5 {
+                dot(x - d, tip - d, radius + edge, color(crate::hud::WARN));
+                dot(x + d, tip - d, radius + edge, color(crate::hud::WARN));
+            }
+        }
+    }
+    Ok(dc)
+}
 
 fn scaled(r: RECT) -> RECT {
     RECT {
@@ -1093,14 +1172,48 @@ fn paint_icon(dc: HDC, item: &Icon, x: i32, y: i32, size: i32) -> io::Result<()>
     Ok(())
 }
 
-const SCOUT_HEADER: i32 = 36;
+fn scout_header(width: i32) -> i32 {
+    match width {
+        ..=179 => 118,
+        180..=319 => 98,
+        320..=539 => 76,
+        _ => 58,
+    }
+}
+
+fn scout_badges(item: &Icon) -> impl Iterator<Item = &'static str> + '_ {
+    item.highlighted
+        .then_some(tr!("Новое", "New"))
+        .into_iter()
+        .chain(item.effects.iter().copied())
+}
+
+fn narrow_badges(item: &Icon) -> impl Iterator<Item = &'static str> + '_ {
+    let both = item
+        .effects
+        .contains(&tr!("Божественный щит", "Divine Shield"))
+        && item.effects.contains(&tr!("Провокация", "Taunt"));
+    item.finish
+        .into_iter()
+        .chain(item.effects.iter().filter_map(move |&label| match label {
+            "Божественный щит" | "Divine Shield" if both => {
+                Some(tr!("Щит · Провокация", "Shield · Taunt"))
+            }
+            "Провокация" | "Taunt" if both => None,
+            _ => Some(label),
+        }))
+}
+
+fn narrow_height(item: &Icon) -> i32 {
+    50 + 17 * narrow_badges(item).count() as i32
+}
 
 fn column_width(width: i32, icons: &[Icon]) -> i32 {
     (width - 14) / icons.len().max(1) as i32
 }
 
 fn scout_row_height(item: &Icon) -> i32 {
-    (item.effects.len() as i32 * 19 + 6).max(52)
+    (scout_badges(item).count() as i32 * 19 + 6).max(52)
 }
 
 fn effect_height(column: i32, label: &str) -> i32 {
@@ -1113,21 +1226,47 @@ fn effect_height(column: i32, label: &str) -> i32 {
 
 pub(crate) fn scout_height(width: i32, icons: &[Icon]) -> i32 {
     let col = column_width(width, icons);
-    let content = if col < 118 {
+    let content = if width < 320 {
+        icons.iter().map(narrow_height).sum()
+    } else if col < 118 {
         icons.iter().map(scout_row_height).sum()
     } else {
         let badges = icons
             .iter()
-            .map(|i| i.effects.iter().map(|s| effect_height(col, s)).sum::<i32>())
+            .map(|i| scout_badges(i).map(|s| effect_height(col, s)).sum::<i32>())
             .max()
             .unwrap_or(0);
         155 + badges
     };
-    SCOUT_HEADER + content + 8
+    scout_header(width) + content + 8
+}
+
+fn scout_color(label: &str) -> eframe::egui::Color32 {
+    use crate::hud::{BLUE, GOLD, GREEN, MUTED, WARN};
+    match label {
+        "Божественный щит" | "Divine Shield" | "Золотая" | "Golden" | "Триплет" | "Triple" => {
+            GOLD
+        }
+        "Провокация" | "Taunt" | "Щит · Провокация" | "Shield · Taunt" => {
+            BLUE
+        }
+        "Новое" | "New" => GREEN,
+        "Яд"
+        | "Venomous"
+        | "Ядовитость"
+        | "Poisonous"
+        | "Удар по соседям"
+        | "Cleave"
+        | "Удар по соседу"
+        | "Hits one neighbor"
+        | "Усиление хрипов"
+        | "Extra Deathrattles" => WARN,
+        _ => MUTED,
+    }
 }
 
 fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
-    use crate::hud::{BACKGROUND, BLUE, GOLD, GREEN, MUTED, SURFACE, TEXT, tint};
+    use crate::hud::{BACKGROUND, BLUE, GOLD, GREEN, SURFACE, TEXT, tint};
     let col = column_width(spec.width, &spec.icons);
     let compact = col < 118;
     let bounds = |left, top, right, bottom| RECT {
@@ -1136,17 +1275,106 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
         right,
         bottom,
     };
-    draw_text(
+    let mut top = scout_header(spec.width);
+    let split = if spec.width < 180 {
+        67
+    } else if spec.width < 320 {
+        top / 2
+    } else if spec.width < 540 {
+        36
+    } else {
+        29
+    };
+    let font = if spec.width < 180 {
+        12
+    } else if spec.width < 540 {
+        14
+    } else {
+        17
+    };
+    let heading = |text: &str| {
+        if spec.width < 320 {
+            text.to_owned()
+        } else {
+            text.replace('\n', "  ·  ")
+        }
+    };
+    draw_label(
         dc,
-        &spec.marker.title,
-        bounds(6, 1, spec.width - 6, SCOUT_HEADER - 1),
-        if spec.width < 540 { 14 } else { 17 },
+        &heading(&spec.marker.title),
+        bounds(7, 3, spec.width - 7, split),
+        font,
         FW_SEMIBOLD,
         ink(TEXT),
+        DT_WORDBREAK,
+    )?;
+    draw_label(
+        dc,
+        &heading(&spec.marker.detail),
+        bounds(7, split, spec.width - 7, top - 3),
+        (font - 2).clamp(11, 14),
+        FW_SEMIBOLD,
+        ink(BLUE),
+        DT_WORDBREAK,
     )?;
     let edge = |k: usize| 7 + (spec.width - 14) * k as i32 / spec.icons.len() as i32;
-    let mut top = SCOUT_HEADER;
     for (i, item) in spec.icons.iter().enumerate() {
+        if spec.width < 320 {
+            let bottom = top + narrow_height(item);
+            let right = spec.width - 6;
+            let side = if spec.width < 180 { 32 } else { 40 };
+            enamel(
+                dc,
+                bounds(6, top, right, bottom - 3),
+                6,
+                tint(SURFACE, INDIGO, 22),
+                INK,
+            )?;
+            paint_icon(dc, item, 10, top + (47 - side) / 2, side)?;
+            let wrapped;
+            let name = if spec.width < 180
+                && item.name.chars().count() > 12
+                && !item.name.contains(' ')
+                && item.name.contains('-')
+            {
+                wrapped = item.name.replace('-', "- ");
+                &wrapped
+            } else {
+                &item.name
+            };
+            draw_label(
+                dc,
+                name,
+                bounds(13 + side, top + 1, right - 3, top + 30),
+                if spec.width < 180 { 11 } else { 12 },
+                FW_SEMIBOLD,
+                ink(TEXT),
+                DT_WORDBREAK,
+            )?;
+            if item.highlighted {
+                let badge = bounds(8, top + 32, side + 12, top + 45);
+                rounded(dc, &badge, 3, ink(GREEN))?;
+                draw_text(dc, tr!("Новое", "New"), badge, 10, FW_BOLD, ink(BACKGROUND))?;
+            }
+            draw_text(
+                dc,
+                &item.status,
+                bounds(13 + side, top + 29, right - 3, top + 46),
+                13,
+                FW_BOLD,
+                ink(TEXT),
+            )?;
+            let mut y = top + 46;
+            for badge in narrow_badges(item) {
+                let color = scout_color(badge);
+                let line = bounds(10, y, right - 4, y + 16);
+                rounded(dc, &line, 4, ink(tint(SURFACE, color, 12)))?;
+                draw_text(dc, badge, line, 11, FW_SEMIBOLD, ink(color))?;
+                y += 17;
+            }
+            top = bottom;
+            continue;
+        }
         let tile = if compact {
             let start = top;
             top += scout_row_height(item);
@@ -1226,13 +1454,8 @@ fn paint_scout(dc: HDC, spec: &MarkerSpec) -> io::Result<()> {
             ink(TEXT),
         )?;
         let mut line = if compact { t + 2 } else { t + 155 };
-        for &label in &item.effects {
-            let accent = match label {
-                "Божественный щит" | "Divine Shield" => GOLD,
-                "Провокация" | "Taunt" => BLUE,
-                "Яд" | "Venomous" | "Ядовитость" | "Poisonous" => GREEN,
-                _ => MUTED,
-            };
+        for label in scout_badges(item) {
+            let accent = scout_color(label);
             let height = if compact {
                 19
             } else {
@@ -1466,7 +1689,7 @@ mod caption_tests {
 }
 
 #[cfg(test)]
-mod preview;
+pub(crate) mod preview;
 
 #[cfg(test)]
 mod tests {

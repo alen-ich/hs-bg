@@ -4,6 +4,7 @@ use crate::recruit::{OpponentBoard, RecruitCard, RecruitSnapshot};
 pub(crate) struct Counter {
     pub turn: u32,
     pub threat: &'static str,
+    pub label: &'static str,
     pub answer: &'static str,
     pub slot: Option<u32>,
     target: Option<u32>,
@@ -22,7 +23,7 @@ pub(crate) fn suggest(
     available: impl Fn(&str) -> bool,
 ) -> Option<Counter> {
     let o = opponent?;
-    if !(1..=3).contains(&s.turn.checked_sub(o.turn)?) || o.cards.is_empty() {
+    if !o.recent(s.turn) || o.cards.is_empty() {
         return None;
     }
     let shields = o.cards.iter().filter(|c| c.combat.divine_shield).count();
@@ -40,6 +41,7 @@ pub(crate) fn suggest(
         options.push((
             "BG25_016",
             tr!("Провокация с ядом", "Venomous Taunt"),
+            tr!("Против яда", "Vs Venom"),
             tr!(
                 "Син'дорай-снайпер · сними яд до размена",
                 "Sin'dorei Straight Shot · strip Venomous before trading"
@@ -50,21 +52,30 @@ pub(crate) fn suggest(
         options.push((
             "BG36_620",
             tr!("Несколько щитов", "Multiple shields"),
+            tr!("Против щитов", "Vs shields"),
             tr!(
                 "Бум-бокс · 3 урона обеим сторонам",
                 "Boom-in-a-Box · 3 damage to both sides"
             ),
         ));
     }
-    if shields >= 2
-        || reborn >= 2
+    let shield_target = shields >= 2
         || o.cards
             .iter()
-            .any(|c| c.combat.taunt && (c.combat.divine_shield || c.combat.reborn))
-    {
+            .any(|c| c.combat.taunt && c.combat.divine_shield);
+    if shield_target || reborn >= 2 || o.cards.iter().any(|c| c.combat.taunt && c.combat.reborn) {
         options.push((
             "BG25_016",
-            tr!("Щиты или перерождение", "Shields or Reborn"),
+            if shield_target {
+                tr!("Божественный щит", "Divine Shield")
+            } else {
+                tr!("Перерождение", "Reborn")
+            },
+            if shield_target {
+                tr!("Против щитов", "Vs shields")
+            } else {
+                tr!("Сними эффект", "Vs Reborn")
+            },
             tr!(
                 "Син'дорай-снайпер · снимает эффекты цели",
                 "Sin'dorei Straight Shot · strips target effects"
@@ -75,6 +86,7 @@ pub(crate) fn suggest(
         options.push((
             "BG23_318",
             tr!("Крупная цель без щита", "Large unshielded target"),
+            tr!("Против гиганта", "Vs big minion"),
             tr!(
                 "Лирой · уничтожает своего убийцу",
                 "Leeroy · destroys its killer"
@@ -83,6 +95,7 @@ pub(crate) fn suggest(
         options.push((
             "BGS_131",
             tr!("Крупная цель без щита", "Large unshielded target"),
+            tr!("Против гиганта", "Vs big minion"),
             tr!("Смертоносная спора · яд", "Deadly Spore · Venomous"),
         ));
     }
@@ -90,6 +103,7 @@ pub(crate) fn suggest(
         options.push((
             "BG26_817",
             tr!("Плотный стол с провокацией", "Crowded board with Taunt"),
+            tr!("Бей по соседям", "Cleave"),
             tr!(
                 "Коллекционер мечей · удар по соседям",
                 "Blade Collector · cleave"
@@ -102,7 +116,7 @@ pub(crate) fn suggest(
             .is_some_and(|key| key.strip_suffix("_G").unwrap_or(key) == id)
     };
     let mut fallback = None;
-    for (id, threat, answer) in options {
+    for (id, threat, label, answer) in options {
         if s.board
             .iter()
             .chain(&s.actions.playable)
@@ -117,6 +131,7 @@ pub(crate) fn suggest(
         let counter = Counter {
             turn: o.turn,
             threat,
+            label,
             answer,
             slot: offer.map(|c| c.slot),
             target: offer.map(|c| c.entity_id),

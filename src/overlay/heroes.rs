@@ -3,17 +3,14 @@ use super::*;
 use crate::tavern_compass::{Results, guides};
 use crate::{compositions::Build, hero_stats::HeroStats, meta_ui};
 
+mod draft;
+
+#[derive(Default)]
 pub(super) struct Placement {
     pub(super) badge: String,
     pub(super) avg: Option<f64>,
     pub(super) top4: Option<f64>,
     pub(super) first: Option<f64>,
-}
-
-impl Placement {
-    fn average(&self) -> Option<f64> {
-        self.avg.filter(|v| (1.0..=8.).contains(v))
-    }
 }
 
 // One mix for the entire draft. Otherwise an offer missing one provider
@@ -85,65 +82,6 @@ impl Sources {
     }
 }
 
-fn best_rated_slot(ratings: &[(u32, Option<Placement>)]) -> Option<u32> {
-    if ratings.len() < 2 {
-        return None;
-    }
-    let mut best = None;
-    for (slot, rating) in ratings {
-        let avg = rating.as_ref()?.average()?;
-        if best.is_none_or(|(_, v)| avg < v) {
-            best = Some((*slot, avg));
-        }
-    }
-    best.map(|(slot, _)| slot)
-}
-
-fn rating_markers(
-    game: Rect,
-    ratings: &[(u32, Option<Placement>)],
-    comparable: bool,
-) -> Vec<(Rect, Marker)> {
-    let slots: Vec<_> = ratings.iter().map(|(slot, _)| *slot).collect();
-    let Some(rects) = hud::hero_rects(game, &slots) else {
-        return vec![];
-    };
-    let best = best_rated_slot(ratings).filter(|_| comparable);
-    ratings
-        .iter()
-        .zip(rects)
-        .map(|((slot, rating), rect)| {
-            let strong = best == Some(*slot);
-            let marker = if let Some(rating) = rating
-                && let Some(avg) = rating.average()
-            {
-                let suffix = if strong {
-                    tr!("  ЛУЧШИЙ", "  BEST")
-                } else {
-                    ""
-                };
-                Marker {
-                    title: format!("{}  ·  {avg:.2}{suffix}", rating.badge),
-                    detail: tf!("Топ-4  {}", "Top 4  {}", hud::rate(rating.top4)),
-                    accent: if strong { Accent::Buy } else { Accent::Neutral },
-                }
-            } else {
-                Marker {
-                    title: if rating.is_some() {
-                        tr!("Мало данных", "Too few games")
-                    } else {
-                        tr!("Нет рейтинга", "Unrated")
-                    }
-                    .into(),
-                    detail: tf!("От {} игр", "Min. {} games", crate::tavern_compass::SAMPLE),
-                    accent: Accent::Neutral,
-                }
-            };
-            (rect, marker)
-        })
-        .collect()
-}
-
 fn portrait_rect(game: Rect, plate: Rect) -> Rect {
     let h = crate::spatial::field_height(game);
     Rect::from_center_size(
@@ -209,7 +147,6 @@ impl OptionRow<'_> {
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui, details: bool, art: &crate::art::Art) {
-        let b = self.build;
         let color = if self.reason.is_some() { GREEN } else { MUTED };
         ui.add(egui::Label::new(egui::RichText::new(self.label()).color(color).size(13.)).wrap());
         if !details {
@@ -218,8 +155,15 @@ impl OptionRow<'_> {
         if let Some(reason) = &self.reason {
             hud::small(ui, reason);
         }
-        let n = b.core.len().max(1) as f32;
-        let side = ((ui.available_width() + 3.) / n - 3.).clamp(1., 52.);
+        self.portraits(ui, art, 52.);
+    }
+    fn portraits(&self, ui: &mut egui::Ui, art: &crate::art::Art, max: f32) {
+        let b = self.build;
+        if b.core.is_empty() {
+            return;
+        }
+        let n = b.core.len() as f32;
+        let side = ((ui.available_width() + 3.) / n - 3.).clamp(1., max);
         let (r, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), side), egui::Sense::hover());
         for (i, key) in b.core.iter().enumerate() {
@@ -263,36 +207,6 @@ fn recommendations<'a>(rows: &'a [Build], hero: &HeroContext<'_>) -> Vec<OptionR
 }
 
 impl Overlay {
-    fn offer_ratings(&self) -> Vec<(u32, Option<Placement>)> {
-        let pick = &self.log.game.pick;
-        pick.offers
-            .iter()
-            .map(|(&slot, id)| {
-                let hero = self.stats.verified_hero(pick.build, id);
-                (slot, hero.map(|hero| self.placement(hero)))
-            })
-            .collect()
-    }
-
-    pub(super) fn best_slot(&self) -> Option<u32> {
-        let mix = self.sources();
-        if mix.tc == 0. && mix.mc == 0. {
-            return None;
-        }
-        best_rated_slot(&self.offer_ratings())
-    }
-
-    pub(super) fn hero_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
-        if !self.settings.hero_labels
-            || self.stats.patch_unverified()
-            || (self.compass.current.is_none() && self.manacost.heroes().is_none())
-        {
-            return vec![];
-        }
-        let mix = self.sources();
-        rating_markers(game, &self.offer_ratings(), mix.tc > 0. || mix.mc > 0.)
-    }
-
     fn observations(&self, id: &str) -> (Option<Results>, Option<Results>) {
         (
             self.compass
@@ -324,15 +238,18 @@ impl Overlay {
     }
     pub(super) fn samples(&self, ui: &mut egui::Ui, hero: &HeroStats) {
         let (tc, mc) = self.observations(&hero.hero_id);
-        let rows = [("TC", tc), ("MC", mc)]
-            .into_iter()
-            .filter_map(|(name, row)| {
-                let r = row?;
-                Some(format!("{name} {:.2} · n={}", r.avg(), r.games))
-            })
-            .collect::<Vec<_>>();
-        if !rows.is_empty() {
-            hud::small(ui, rows.join(" / "));
+        for (name, row) in [("TavernCompass", tc), ("Manacost", mc)] {
+            if let Some(r) = row {
+                let avg = draft::place(r.avg());
+                hud::small(
+                    ui,
+                    tf!(
+                        "{name} · место {avg} · игр {}",
+                        "{name} · avg. {avg} · {} games",
+                        r.games
+                    ),
+                );
+            }
         }
     }
     pub(super) fn hero_source(&self, ui: &mut egui::Ui) {
@@ -375,90 +292,6 @@ impl Overlay {
             .filter(|b| Some(&b.patch) == self.stats.live_patch())
             .map_or_else(Vec::new, |b| recommendations(&b.rows, hero))
     }
-
-    pub(super) fn hero_comparison(&self, ui: &mut egui::Ui) {
-        self.hero_source(ui);
-        let game = &self.log.game;
-        let best = self.best_slot();
-        let focus = self.hovered_hero;
-        let confirmed = game.recruit.lobby_races().values().any(|&present| present);
-        let hint = if !confirmed {
-            tr!(
-                "Для сборок нужны расы лобби. Их можно указать в окне матча.",
-                "Set the lobby types in Match to see builds."
-            )
-        } else if self.stats.patch_unverified() {
-            tr!("Патч пока не подтверждён", "Patch not yet verified")
-        } else if focus.is_some() {
-            tr!("Сборки в этом лобби", "Builds in this lobby")
-        } else {
-            tr!(
-                "Сборки лобби · наведите на героя для деталей",
-                "Lobby builds · hover a hero for details"
-            )
-        };
-        hud::small(ui, hint);
-        for (&slot, id) in &game.pick.offers {
-            if focus.is_some_and(|active| active != slot) {
-                continue;
-            }
-            ui.separator();
-            let Some(s) = self.stats.hero(game.pick.build, id) else {
-                hud::line(
-                    ui,
-                    format!(
-                        "№{slot} · {}",
-                        crate::i18n::card(id, game.recruit.hero_name(id))
-                    ),
-                    TEXT,
-                );
-                continue;
-            };
-            let name = crate::i18n::card(&s.hero_id, hud::hero_name(s, crate::i18n::english()));
-            let highlight = best == Some(slot);
-            let color = if highlight { GOLD } else { TEXT };
-            let title = format!("№{slot} · {name}");
-            if focus.is_some() {
-                ui.label(egui::RichText::new(title).strong().color(color));
-            } else {
-                hud::line(ui, title, color);
-            }
-            if !self.hero_plates || focus.is_some() {
-                let p = self.placement(s);
-                hud::small(
-                    ui,
-                    tf!(
-                        "{} · место {} · топ-4 {}",
-                        "{} · avg. {} · top 4 {}",
-                        p.badge,
-                        stat(p.avg),
-                        hud::rate(p.top4)
-                    ),
-                );
-            }
-            if focus.is_some() {
-                self.samples(ui, s);
-            }
-            let context = self.offer_context(s);
-            let options = self.offer_builds(&context);
-            for option in options.iter().take(if focus.is_some() { 2 } else { 1 }) {
-                option.show(ui, focus.is_some(), &self.art);
-            }
-            if options.is_empty() && !self.stats.patch_unverified() {
-                if let Some(note) = context.tribe_note() {
-                    hud::small(ui, note);
-                } else if focus.is_some() && confirmed {
-                    hud::small(
-                        ui,
-                        tr!(
-                            "Нет подтверждённых сборок для этих рас",
-                            "No verified builds for these types"
-                        ),
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -475,90 +308,12 @@ mod tests {
         assert!((p.avg.unwrap() - 3.5).abs() < 1e-10);
         assert!((p.top4.unwrap() - 75.).abs() < 1e-10);
         assert!((p.first.unwrap() - 18.75).abs() < 1e-10);
-        let only_mc = Sources::for_offers([(a, b), (None, a)].into_iter());
-        assert_eq!(only_mc.placement(a, b, 4.).avg, Some(2.5));
+        let only_fs = Sources::for_offers([(a, b), (None, a)].into_iter());
+        assert_eq!(only_fs.placement(a, b, 4.).avg, Some(2.5));
         let only_tc = Sources::for_offers([(a, b), (b, None)].into_iter());
         assert_eq!(only_tc.placement(a, b, 4.).avg, Some(4.5));
         let partial = Sources::for_offers([(a, None), (None, b)].into_iter());
         assert_eq!((partial.tc, partial.mc), (0., 0.));
-    }
-
-    fn placement(avg: Option<f64>) -> Option<Placement> {
-        Some(Placement {
-            badge: "TC".into(),
-            avg,
-            top4: avg.map(|_| 50.),
-            first: None,
-        })
-    }
-
-    #[test]
-    fn one_unrated_offer_keeps_its_slot_and_the_other_ratings() {
-        let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600., 900.));
-        let mut ratings = [
-            (1, placement(Some(4.5))),
-            (2, placement(Some(4.56))),
-            (3, placement(None)),
-            (4, placement(Some(4.69))),
-        ];
-        let plates = rating_markers(game, &ratings, true);
-        assert_eq!(plates.len(), 4);
-        assert!(plates[0].1.title.contains("4.50"));
-        assert!(plates[1].1.title.contains("4.56"));
-        assert_eq!(plates[2].1.title, "Мало данных");
-        assert!(plates[3].1.title.contains("4.69"));
-        assert!(plates.iter().all(|(_, m)| m.accent == Accent::Neutral));
-        ratings[2].1 = None;
-        assert_eq!(
-            rating_markers(game, &ratings, true)[2].1.title,
-            "Нет рейтинга"
-        );
-        assert_eq!(best_rated_slot(&ratings), None);
-        ratings[2].1 = placement(Some(4.1));
-        assert_eq!(best_rated_slot(&ratings), Some(3));
-        let mixed = rating_markers(game, &ratings, false);
-        assert_eq!(mixed.len(), ratings.len());
-        assert!(
-            mixed
-                .iter()
-                .all(|(_, marker)| marker.accent == Accent::Neutral)
-        );
-        assert_eq!(
-            rating_markers(game, &ratings, true)[2].1.accent,
-            Accent::Buy
-        );
-        assert!(rating_markers(game, &ratings[1..3], true).is_empty());
-    }
-
-    #[test]
-    fn match_panel_stays_outside_hero_plates_and_portraits() {
-        for [w, h] in [[1280, 720], [1600, 900], [1920, 1080], [2560, 1080]] {
-            let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
-            for n in [2, 4] {
-                let ratings: Vec<_> = (1..=n).map(|i| (i, placement(Some(4.)))).collect();
-                let plates = rating_markers(game, &ratings, true);
-                for right in [false, true] {
-                    for dpi in [1., 1.25, 1.5] {
-                        let rail = panel_rail(game, &plates, right, dpi).unwrap();
-                        let scale = panel_scale(100, rail.width());
-                        if w >= 1600 && dpi == 1. {
-                            assert!(scale >= 0.65);
-                        }
-                        if scale >= 0.65 {
-                            assert!(WIDTH * scale + 22. <= rail.width() + 0.01);
-                        }
-                        for (plate, _) in &plates {
-                            let offer = plate.union(portrait_rect(game, *plate));
-                            if right {
-                                assert!(rail.left() * dpi > offer.right());
-                            } else {
-                                assert!(rail.right() * dpi < offer.left());
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     #[test]

@@ -151,6 +151,9 @@ pub(crate) struct Tip {
     pub count: u32,
     pub stats: Option<(i32, i32)>,
     pub reason: String,
+    pub ally: Option<u32>,
+    pub opponent: Option<(u32, u32)>,
+    pub exposed: Vec<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pivot {
@@ -1029,7 +1032,18 @@ impl Tip {
             count: board.len() as u32,
             stats: card.attack.zip(card.health),
             reason,
+            ally: None,
+            opponent: None,
+            exposed: Vec::new(),
         }
+    }
+    fn with_ally(mut self, slot: u32) -> Self {
+        self.ally = Some(slot);
+        self
+    }
+    fn against(mut self, turn: u32, card: &RecruitCard) -> Self {
+        self.opponent = Some((turn, card.slot));
+        self
     }
     pub(crate) fn instruction(&self) -> String {
         let stats = self
@@ -1048,7 +1062,6 @@ impl Tip {
         )
     }
 
-    #[cfg(test)]
     pub(crate) fn order(&self) -> Vec<u32> {
         let mut order: Vec<_> = (1..=self.count).collect();
         let card = order.remove(self.from as usize - 1);
@@ -1063,6 +1076,13 @@ fn valid_row(board: &[RecruitCard]) -> bool {
             .iter()
             .enumerate()
             .all(|(i, c)| c.slot as usize == i + 1 && !c.spell && c.card_id.is_some())
+}
+
+pub(crate) fn hits_neighbors(c: &RecruitCard, text: &str) -> bool {
+    matches!(
+        direction::base(c),
+        "BG26_817" | "BG_LOOT_078" | "BG_GVG_113" | "BG34_Giant_680"
+    ) || text.to_ascii_lowercase().contains("also damages")
 }
 
 pub(crate) fn arrange<'a>(
@@ -1096,8 +1116,12 @@ pub(crate) fn arrange<'a>(
     let end = board.len() as u32;
     let value =
         |c: &RecruitCard| i64::from(c.attack.unwrap_or(0)) + i64::from(c.health.unwrap_or(0));
-    let important =
-        |c: &RecruitCard| focus.role(c) >= Role::Core || c.combat.venomous || summons::backline(c);
+    let important = |c: &RecruitCard| {
+        focus.role(c) >= Role::Core
+            || c.combat.venomous
+            || summons::backline(c)
+            || direction::base(c) == "BG25_354"
+    };
     let active = |c: &RecruitCard| {
         c.attack.is_some_and(|n| n > 0) && !c.combat.taunt && !summons::backline(c)
     };
@@ -1109,17 +1133,15 @@ pub(crate) fn arrange<'a>(
         )
     };
     let cleave = |c: &'a RecruitCard| {
-        let t = text(c).to_ascii_lowercase();
-        t.contains("also damages")
-            || t.contains("target and an adjacent")
-            || matches!(
-                c.card_id.as_deref(),
-                Some("BG26_817" | "BG_LOOT_078" | "BG_GVG_113" | "BG27_017")
-            )
+        hits_neighbors(c, text(c))
+            || direction::base(c) == "BG27_017"
+            || text(c)
+                .to_ascii_lowercase()
+                .contains("target and an adjacent")
     };
     let taunt = board.iter().find(|c| c.combat.taunt);
     if let Some(o) = enemy
-        && o.cards.iter().any(&cleave)
+        && let Some(threat) = o.cards.iter().find(|c| hits_neighbors(c, text(c)))
         && let Some(t) = taunt
         && board.iter().filter(|c| c.combat.taunt).count() == 1
     {
@@ -1131,16 +1153,19 @@ pub(crate) fn arrange<'a>(
             } else {
                 end
             };
-            return Some(Tip::new(
+            let mut tip = Tip::new(
                 board,
                 t.slot,
                 edge,
                 tf!(
-                    "Ход {} · враг бил по соседям",
-                    "Turn {} · enemy had cleave",
+                    "Ход {} · у врага был удар по соседям. На краю под угрозой один сосед вместо двух.",
+                    "Turn {} · enemy had cleave. At the edge only one neighbor is exposed instead of two.",
                     o.turn
                 ),
-            ));
+            )
+            .against(o.turn, threat);
+            tip.exposed = vec![t.slot - 1, t.slot + 1];
+            return Some(tip);
         }
         let near = if t.slot == 1 { 2 } else { end - 1 };
         let adjacent = &board[near as usize - 1];
@@ -1151,7 +1176,7 @@ pub(crate) fn arrange<'a>(
             && safe.slot != near
             && min_cost(&safe) < min_cost(&adjacent)
         {
-            return Some(Tip::new(
+            let mut tip = Tip::new(
                 board,
                 safe.slot,
                 near,
@@ -1161,7 +1186,11 @@ pub(crate) fn arrange<'a>(
                     o.turn,
                     near
                 ),
-            ));
+            )
+            .against(o.turn, threat)
+            .with_ally(near);
+            tip.exposed.push(near);
+            return Some(tip);
         }
         return None;
     }
@@ -1182,8 +1211,8 @@ pub(crate) fn arrange<'a>(
             board,
             bot.slot,
             summoner.slot,
-            tr!("Микробот вернёт сбитый щит", "Microbot restores the shield").into(),
-        ));
+            tr!("Блокобот атакует раньше. Если он потеряет щит, призыв микробота вернёт его.", "Deflect-o-Bot attacks earlier. If it loses its shield, summoning a Microbot restores it.").into(),
+        ).with_ally(summoner.slot));
     }
     if let Some(o) = enemy {
         let mut forced = o.cards.iter().filter(|c| c.combat.taunt);
@@ -1206,6 +1235,7 @@ pub(crate) fn arrange<'a>(
                             o.turn
                         ),
                     )
+                    .against(o.turn, target)
                 });
             }
             if target.combat.divine_shield
@@ -1216,42 +1246,54 @@ pub(crate) fn arrange<'a>(
                         active(c) && !important(c) && !cleave(c) && !(reset.is_some() && puller(c))
                     })
                     .min_by_key(min_cost)
-                && pop.slot != 1
-                && (important(first) || value(pop) < value(first))
+                && (pop.slot == 1 || important(first) || value(pop) < value(first))
             {
-                return Some(Tip::new(
-                    board,
-                    pop.slot,
-                    1,
-                    tf!(
-                        "Ход {} · сбей щит у провокации",
-                        "Turn {} · break the Taunt’s shield",
-                        o.turn
-                    ),
-                ));
+                if pop.slot == 1 {
+                    return None;
+                }
+                return Some(
+                    Tip::new(
+                        board,
+                        pop.slot,
+                        1,
+                        tf!(
+                            "Ход {} · сбей щит у провокации",
+                            "Turn {} · break the Taunt’s shield",
+                            o.turn
+                        ),
+                    )
+                    .against(o.turn, target),
+                );
             }
             if !target.combat.divine_shield
                 && target.health? > first.attack?
-                && !first.combat.venomous
                 && let Some(poison) = board.iter().find(|c| active(c) && c.combat.venomous)
             {
-                return Some(Tip::new(
-                    board,
-                    poison.slot,
-                    1,
-                    tf!(
-                        "Ход {} · яд против {} ОЗ",
-                        "Turn {} · Venomous against {} HP",
-                        o.turn,
-                        target.health?
-                    ),
-                ));
+                if first.combat.venomous {
+                    return None;
+                }
+                return Some(
+                    Tip::new(
+                        board,
+                        poison.slot,
+                        1,
+                        tf!(
+                            "Ход {} · яд против {} ОЗ",
+                            "Turn {} · Venomous against {} HP",
+                            o.turn,
+                            target.health?
+                        ),
+                    )
+                    .against(o.turn, target),
+                );
             }
         }
         if o.cards.len() >= 3
-            && !cleave(first)
             && let Some(c) = board.iter().find(|c| cleave(c) && active(c))
         {
+            if cleave(first) {
+                return None;
+            }
             return Some(Tip::new(
                 board,
                 c.slot,
@@ -1325,12 +1367,15 @@ pub(crate) fn arrange<'a>(
             .iter()
             .find(|c| active(c) && !important(c) && (c.combat.divine_shield || c.combat.reborn))
     {
-        return Some(Tip::new(
-            board,
-            c.slot,
-            1,
-            tr!("Пусть основа атакует позже", "Let your core attack later").into(),
-        ));
+        return Some(
+            Tip::new(
+                board,
+                c.slot,
+                1,
+                tr!("Пусть основа атакует позже", "Let your core attack later").into(),
+            )
+            .with_ally(first.slot),
+        );
     }
     // Avoid undoing the attack priority on the next log snapshot.
     if summon(first) || cleave(first) {

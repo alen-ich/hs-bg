@@ -97,12 +97,15 @@ impl Overlay {
         } else if self.hud.tab == Tab::Meta || self.hud.tab == Tab::Sales {
             title = self.hud.tab.key().1.into();
         } else if let Some((offers, Some(snapshot))) = self.log.game.recruit.hud_choices()
-            && let Some((card, why)) = self.discover_pick(offers, snapshot)
+            && let Some(row) = self.discover_report(offers, snapshot).best()
         {
+            let card = row.card;
             title = tf!("Бери №{} · {}", "Pick #{} · {}", card.slot, self.name(card));
-            detail = why;
+            detail.clone_from(&row.reason);
         } else if let Some(Phase::Heroes) = phase
-            && let Some(slot) = self.hovered_hero.or_else(|| self.best_slot())
+            && let Some(slot) = self
+                .hovered_hero
+                .or_else(|| self.hero_draft().recommended())
             && let Some(id) = self.log.game.pick.offers.get(&slot)
             && let Some(hero) = self.stats.hero(self.log.game.pick.build, id)
         {
@@ -164,22 +167,8 @@ impl Overlay {
             Phase::Heroes => self.hero_comparison(ui),
             Phase::Tavern(_) => self.draw_match(ui, true),
             Phase::Discover(_) => {
-                if let Some((offers, Some(s))) = game.recruit.hud_choices()
-                    && let Some((card, why)) = self.discover_pick(offers, s)
-                {
-                    self.focus_card(
-                        ui,
-                        tf!("Бери №{}", "Pick #{}", card.slot),
-                        self.name(card).to_owned(),
-                        card.card_id.clone(),
-                        vec![why],
-                        GREEN,
-                    );
-                } else {
-                    hud::small(
-                        ui,
-                        tr!("Пока нет надёжной рекомендации", "No reliable pick yet"),
-                    );
+                if let Some((offers, snapshot)) = game.recruit.hud_choices() {
+                    self.draw_discover(ui, offers, snapshot, false, false);
                 }
             }
             Phase::Timewarp(_) => {
@@ -210,6 +199,12 @@ impl Overlay {
                         if let Some(c) = strongest {
                             let atk = number(c.attack);
                             let hp = number(c.health);
+                            let name = self.name(c);
+                            let title = if c.slot > 0 {
+                                format!("№{} · {name}", c.slot)
+                            } else {
+                                name.to_owned()
+                            };
                             self.focus_card(
                                 ui,
                                 tf!(
@@ -217,7 +212,7 @@ impl Overlay {
                                     "Opponent #{} · Highest attack",
                                     o.player
                                 ),
-                                self.name(c).to_owned(),
+                                title,
                                 c.card_id.clone(),
                                 vec![tf!(
                                     "{atk}/{hp}  ·  На столе {} / 7",

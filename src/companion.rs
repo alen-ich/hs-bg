@@ -330,7 +330,19 @@ pub(crate) fn strip<'a>(
         ((ui.available_width() + gap) / 106.).floor().max(1.) as usize
     };
     for row in cards.chunks(cols) {
-        strip_row(ui, art, row, &name, shop_core, gap);
+        strip_row(ui, art, row, &name, shop_core, gap, shop_core.is_none());
+    }
+}
+
+pub(crate) fn compact_board<'a>(
+    ui: &mut Ui,
+    art: &crate::art::Art,
+    cards: &'a [crate::recruit::RecruitCard],
+    name: impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
+) {
+    let cols = ((ui.available_width() + 6.) / 80.).floor().max(1.) as usize;
+    for row in cards.chunks(cols) {
+        strip_row(ui, art, row, &name, None, 6., false);
     }
 }
 
@@ -341,6 +353,7 @@ fn strip_row<'a>(
     name: &impl Fn(&'a crate::recruit::RecruitCard) -> &'a str,
     shop_core: Option<&dyn Fn(&crate::recruit::RecruitCard) -> bool>,
     gap: f32,
+    show_effects: bool,
 ) {
     let shop = shop_core.is_some();
     let item = ((ui.available_width() + gap) / cards.len().max(1) as f32 - gap)
@@ -357,7 +370,7 @@ fn strip_row<'a>(
                 ..Default::default()
             };
             job.wrap.max_width = item - 6.;
-            if !shop {
+            if show_effects {
                 for (i, label) in c.effects().enumerate() {
                     if i > 0 {
                         job.append("\n", 0., Default::default());

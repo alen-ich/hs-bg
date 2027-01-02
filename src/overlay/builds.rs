@@ -3,6 +3,8 @@ use super::*;
 use crate::{compositions::Build, meta_ui, planner::State, windows::ClientBounds};
 use egui::{Sense, Ui, vec2};
 
+mod live;
+
 fn is_core(build: Option<&Build>, card: &RecruitCard, name: &str) -> bool {
     !card.spell && build.is_some_and(|b| b.has_core(card.card_id.as_deref(), name))
 }
@@ -52,7 +54,14 @@ fn portrait_size(width: f32, count: usize, font: f32) -> f32 {
         .max(1.)
 }
 
-fn text(ui: &Ui, rect: Rect, value: &str, font: egui::FontId, color: Color32, lines: usize) {
+pub(super) fn text(
+    ui: &Ui,
+    rect: Rect,
+    value: &str,
+    font: egui::FontId,
+    color: Color32,
+    lines: usize,
+) {
     let mut job =
         egui::text::LayoutJob::simple(value.to_owned(), font, color, rect.width().max(1.));
     job.wrap.max_rows = lines;
@@ -74,7 +83,84 @@ struct BuildRow<'a> {
     states: Vec<State>,
 }
 
+#[cfg(test)]
+pub(super) fn sample_footer(ui: &mut Ui, build: &Build, art: &crate::art::Art, count: usize) {
+    BuildRow {
+        build,
+        art,
+        pinned: true,
+        suggested: false,
+        states: vec![],
+    }
+    .match_footer(ui, &mut BuildUi::default(), count);
+}
+
 impl BuildRow<'_> {
+    fn match_footer(&self, ui: &mut Ui, input: &mut BuildUi, board: usize) -> bool {
+        let size = egui::TextStyle::Body
+            .resolve(ui.style())
+            .size
+            .clamp(12., 16.);
+        let title = crate::i18n::build(&self.build.title);
+        let (title, color) = if self.pinned {
+            (title, GOLD)
+        } else {
+            (tf!("Совет · {title}", "Suggested · {title}"), GREEN)
+        };
+        let count = ui.painter().layout_no_wrap(
+            tf!("Стол {board}/7", "Board {board}/7"),
+            hud::semibold(size * 0.9),
+            MUTED,
+        );
+        let width = ui.available_width();
+        let available = (width - 40.).max(1.);
+        let layout = |w: f32| {
+            ui.painter()
+                .layout(title.clone(), hud::semibold(size * 0.93), color, w)
+        };
+        let mut name = layout((available - count.size().x - 6.).max(1.));
+        let stacked = name.rows.len() > 2;
+        if stacked {
+            name = layout(available);
+        }
+        let height = name.size().y.max(40.);
+        let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let star = Rect::from_center_size(r.left_center() + vec2(20., 0.), Vec2::splat(40.));
+        ui.painter().galley(
+            star.right_center() - vec2(0., name.size().y / 2.),
+            name,
+            color,
+        );
+        if stacked {
+            hud::small(ui, tf!("На столе {board} из 7", "Board {board}/7"));
+        } else {
+            ui.painter().galley(
+                r.right_center() - vec2(count.size().x, count.size().y / 2.),
+                count,
+                MUTED,
+            );
+        }
+        self.star(ui, input, star)
+    }
+
+    fn star(&self, ui: &mut Ui, input: &mut BuildUi, star: Rect) -> bool {
+        let hot = input.over(star);
+        input.interactive |= hot;
+        let response = ui
+            .interact(
+                star,
+                ui.id().with(("pin-build", &self.build.title)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if hot {
+            ui.painter()
+                .rect_filled(star.shrink(1.), 6, hud::tint(hud::SURFACE, GOLD, 20));
+        }
+        meta_ui::draw_star(ui, star.center(), self.pinned, hot);
+        hot && response.clicked()
+    }
+
     fn draw(&self, ui: &mut Ui, input: &mut BuildUi) -> bool {
         let b = self.build;
         let font = egui::TextStyle::Body.resolve(ui.style()).size;
@@ -82,11 +168,6 @@ impl BuildRow<'_> {
         let side = portrait_size(w, b.core.len(), font);
         let (r, _) = ui.allocate_exact_size(vec2(w, 44. + side), Sense::hover());
         let star = Rect::from_min_size(r.right_top() - vec2(40., 0.), vec2(40., 40.));
-        let hot = input.over(star);
-        input.interactive |= hot;
-        let response = ui
-            .interact(star, ui.id().with(("pin-build", &b.title)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let accent = if self.pinned {
             GOLD
         } else if self.suggested {
@@ -108,10 +189,6 @@ impl BuildRow<'_> {
             accent,
             2,
         );
-        if hot {
-            p.rect_filled(star.shrink(1.), 6, hud::tint(hud::SURFACE, GOLD, 20));
-        }
-        meta_ui::draw_star(ui, star.center(), self.pinned, hot);
         let mut hovered = None;
         for (i, key) in b.core.iter().enumerate() {
             let rect =
@@ -132,7 +209,7 @@ impl BuildRow<'_> {
         if input.over(r) {
             input.detail = Some((b.title.clone(), hovered));
         }
-        hot && response.clicked()
+        self.star(ui, input, star)
     }
 
     fn explain(&self, ui: &mut Ui, patch: &str, hovered: Option<usize>) {
@@ -265,17 +342,35 @@ impl Overlay {
         is_core(build, card, self.match_name(card))
     }
 
-    fn build_row<'a>(&'a self, b: &'a Build) -> BuildRow<'a> {
-        let tavern = match self.log.game.hud_view() {
+    fn build_tavern(&self) -> Option<&RecruitSnapshot> {
+        match self.log.game.hud_view() {
             Some(RecruitView::Tavern(s))
                 if self.usable()
+                    && self.log.game.recruit.spatial_shop_ready()
                     && !self.hidden()
                     && matches!(Phase::current(&self.log.game), Some(Phase::Tavern(_))) =>
             {
                 Some(s)
             }
             _ => None,
-        };
+        }
+    }
+
+    pub(super) fn fit_build_pages(&mut self, height: f32, font: f32) {
+        self.hud.fit(height, font);
+        let live = self.build_tavern().is_some();
+        let guide = live && self.plan.pinned.is_some();
+        if self.hud.guide_page != guide {
+            self.hud.meta_page = 0;
+            self.hud.guide_page = guide;
+        }
+        if live {
+            self.hud.rows_per_page = Some(live::capacity(height, font));
+        }
+    }
+
+    fn build_row<'a>(&'a self, b: &'a Build) -> BuildRow<'a> {
+        let tavern = self.build_tavern();
         let states = b
             .core
             .iter()
@@ -297,47 +392,60 @@ impl Overlay {
         }
     }
 
-    pub(super) fn hud_recommendation(&mut self, ui: &mut Ui) {
-        if self.minimal()
-            || !self.settings.widgets.direction_enabled()
-            || self.hidden()
-            || self.pinned_build.title().is_some()
-            || !matches!(Phase::current(&self.log.game), Some(Phase::Tavern(_)))
-        {
+    pub(super) fn hud_match_footer(&mut self, ui: &mut Ui) {
+        if self.minimal() {
             return;
         }
-        if self.suggested_title().is_some() {
-            self.draw_builds(ui, false);
-        } else if self.log.game.recruit.spatial_shop_ready()
+        let Some(s) = self.build_tavern() else { return };
+        let board = s.board.len();
+        let enabled = if self.pinned_build.title().is_some() {
+            self.settings.widgets.build_enabled()
+        } else {
+            self.settings.widgets.direction_enabled()
+        };
+        let mut input = std::mem::take(&mut self.build_ui);
+        let clicked = if let Some(b) = self.highlighted_build().filter(|_| enabled) {
+            self.build_row(b)
+                .match_footer(ui, &mut input, board)
+                .then(|| b.title.clone())
+        } else if enabled
+            && self.pinned_build.title().is_none()
             && let Some(line) = self.plan.focus.development()
         {
             ui.add(egui::Label::new(egui::RichText::new(line).color(GREEN)).wrap());
-        }
+            None
+        } else {
+            hud::small(ui, tf!("На столе {board} из 7", "Board {board}/7"));
+            None
+        };
+        self.build_ui = input;
+        self.toggle_build(ui, clicked);
     }
     pub(super) fn hud_meta(&mut self, ui: &mut Ui) {
-        self.draw_builds(ui, true);
-    }
-    fn draw_builds(&mut self, ui: &mut Ui, meta: bool) {
         let mut input = std::mem::take(&mut self.build_ui);
-        let clicked = self.build_list(ui, meta, &mut input);
+        let clicked = self.build_list(ui, &mut input);
         self.build_ui = input;
+        self.toggle_build(ui, clicked);
+    }
+    fn toggle_build(&mut self, ui: &Ui, clicked: Option<String>) {
         if let Some(title) = clicked {
             let active = self.usable()
                 && (self.log.game.pick.visible() || self.log.game.hud_view().is_some());
             self.pinned_build
                 .toggle(title, active.then_some(self.log.game.id));
+            self.hud.meta_page = 0;
             self.build_ui.detail = None;
             ui.ctx().request_repaint();
         }
     }
 
-    fn build_list(&self, ui: &mut Ui, meta: bool, input: &mut BuildUi) -> Option<String> {
+    fn build_list(&self, ui: &mut Ui, input: &mut BuildUi) -> Option<String> {
         let Some(snapshot) = self.builds.snapshot() else {
             ui.label(self.builds.status());
             return None;
         };
         let suggested = self.suggested_title();
-        let rows = if meta {
+        let rows = {
             let hero = self
                 .hero_context()
                 .filter(|_| self.stats.live_patch() == Some(&snapshot.patch));
@@ -346,14 +454,19 @@ impl Overlay {
                 self.usable().then_some(self.log.game.recruit.lobby_races()),
                 hero.as_ref(),
             );
-            if self.usable()
-                && !self.hidden()
-                && self.log.game.recruit.spatial_shop_ready()
-                && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
-            {
+            let tavern = self.build_tavern();
+            if let Some(s) = tavern {
+                // Stable ties retain hero and tier priority from ranked_builds.
                 rows.sort_by_cached_key(|b| {
                     std::cmp::Reverse(crate::planner::build_fit(s, b, |c| self.match_name(c)))
                 });
+            }
+            // A suggested switch is the first option after the pinned guide.
+            if self.hud.guide_page
+                && let Some(next) = &self.plan.pivot
+                && let Some(i) = rows.iter().position(|b| b.title == next.title)
+            {
+                rows[..=i].rotate_right(1);
             }
             let first = self.pinned_build.title().or(suggested);
             if let Some(i) = rows.iter().position(|b| Some(b.title.as_str()) == first) {
@@ -361,7 +474,7 @@ impl Overlay {
             }
             let pages = self.hud.page_count(rows.len());
             let page = self.hud.meta_page.min(pages - 1);
-            if pages > 1 {
+            if pages > 1 && tavern.is_none() {
                 hud::line(ui, format!("{}/{}    [2] →", page + 1, pages), TEXT);
             }
             if self.builds.failure().is_some() {
@@ -385,12 +498,34 @@ impl Overlay {
                     tr!("Для этого лобби сборок нет", "No builds for this lobby"),
                 );
             }
-            rows.into_iter()
-                .skip(page * self.hud.page_size())
-                .take(self.hud.page_size())
-                .collect::<Vec<_>>()
-        } else {
-            vec![self.highlighted_build()?]
+            let visible = &rows[self.hud.build_range(rows.len())];
+            if let Some(s) = tavern
+                && !visible.is_empty()
+            {
+                let cards = visible
+                    .iter()
+                    .map(|b| self.build_row(b))
+                    .collect::<Vec<_>>();
+                let pivot = rows
+                    .get(1)
+                    .filter(|b| {
+                        cards[0].pinned
+                            && self.plan.pivot.as_ref().is_some_and(|p| p.title == b.title)
+                    })
+                    .map(|b| self.build_row(b));
+                return live::Page {
+                    cards: &cards,
+                    shop: &s.shop,
+                    progress: self.plan.pinned.as_ref(),
+                    pivot,
+                    patch: &snapshot.patch.patch_version,
+                    page,
+                    pages,
+                    height: self.hud.build_height,
+                }
+                .show(ui, input);
+            }
+            visible.to_vec()
         };
         let mut clicked = None;
         let mut detail = None;
@@ -430,7 +565,7 @@ impl Overlay {
                 &snapshot.patch.patch_version,
                 input.detail.as_ref().and_then(|(_, i)| *i),
             );
-        } else if meta {
+        } else {
             hud::small(ui, tr!("★ Закрепить", "★ Pin"));
         }
         clicked
@@ -441,7 +576,93 @@ impl Overlay {
 mod tests {
     use super::*;
 
-    fn sample() -> Build {
+    #[test]
+    fn match_footer_keeps_long_build_names_and_board_count_inside_the_panel() {
+        let mut build = sample();
+        build.title = "Dragonstorm Lords".into();
+        let art = crate::art::Art::new(None);
+        let row = BuildRow {
+            build: &build,
+            art: &art,
+            pinned: true,
+            suggested: false,
+            states: vec![],
+        };
+        for width in [148., 195., 310.] {
+            let ctx = egui::Context::default();
+            hud::install(&ctx);
+            let frame = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            hud::style(ui, &Default::default(), 1.);
+                            row.match_footer(ui, &mut BuildUi::default(), 6);
+                        });
+                    });
+            });
+            let mut found = (false, false);
+            for shape in frame.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    assert!(
+                        t.pos.x + t.galley.size().x <= width + 1.,
+                        "{width} {}",
+                        t.galley.text()
+                    );
+                    assert!(!t.galley.elided);
+                    found.0 |= t.galley.text() == crate::i18n::build(&build.title);
+                    found.1 |= matches!(t.galley.text(), "На столе 6 из 7" | "Стол 6/7");
+                }
+            }
+            assert_eq!(found, (true, true));
+        }
+    }
+
+    #[test]
+    #[ignore = "renders the quick advice panel using a locally cached portrait"]
+    fn export_match_advice() {
+        use crate::i18n::{self, Language};
+        let dir = std::path::PathBuf::from(std::env::var_os("HS_BG_TEST_PORTRAITS").unwrap());
+        for language in [Language::Russian, Language::English] {
+            i18n::set(language);
+            let ctx = egui::Context::default();
+            hud::install(&ctx);
+            let mut art = crate::art::Art::new(Some(dir.clone()));
+            let card = super::super::brief::sample_purchase();
+            let id = card.card_id.as_deref().unwrap();
+            assert!(dir.join(format!("card-{id}.jpg")).is_file());
+            art.texture(id);
+            for _ in 0..200 {
+                art.poll(&ctx);
+                if art.texture(id).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(art.texture(id).is_some());
+            let mut b = sample();
+            b.title = "Dragonstorm Lords".into();
+            let row = BuildRow {
+                build: &b,
+                art: &art,
+                pinned: true,
+                suggested: false,
+                states: vec![],
+            };
+            crate::native_markers::preview::match_image(
+                &ctx,
+                &|ui| {
+                    hud::match_header(ui, 9, Some(5), Some(4));
+                    card.show_brief(ui, &art);
+                    row.match_footer(ui, &mut BuildUi::default(), 6);
+                },
+                &format!("target/match-advice-{}.jpg", tr!("ru", "en")),
+            );
+        }
+    }
+
+    pub(super) fn sample() -> Build {
         Build {
             title: "Mechs - Divine Shield".into(),
             guide: None,
