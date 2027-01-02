@@ -998,13 +998,7 @@ fn hero_power_hint<'a>(
         )
         .into()
     } else {
-        let point = point?;
-        tf!(
-            "На этом ходу и уровне силу применяли в {:.0}% случаев (игр: {})",
-            "Hero Power used {:.0}% of the time on this turn and Tier (games: {})",
-            point.invoked_rate,
-            point.total_data_points
-        )
+        point?.usage_label()
     };
     Some(PurchaseHint::HeroPower {
         name: &power.name,

@@ -41,11 +41,29 @@ pub(crate) fn english() -> bool {
     current() == Language::English
 }
 
+pub(crate) fn place(value: f64) -> String {
+    let value = format!("{value:.2}");
+    if english() {
+        value
+    } else {
+        value.replace('.', ",")
+    }
+}
+
 macro_rules! tr {
     ($ru:literal, $en:literal $(,)?) => {
         if $crate::i18n::english() { $en } else { $ru }
     };
 }
+
+pub(crate) fn relative_result(delta: f64) -> &'static str {
+    match (delta * 100.).round() as i32 {
+        1.. => tr!("Результаты выше среднего", "Above-average results"),
+        ..=-1 => tr!("Результаты ниже среднего", "Below-average results"),
+        0 => tr!("Средние результаты", "Average results"),
+    }
+}
+
 use crate::hero_stats::Aliases;
 use std::{
     cell::RefCell,

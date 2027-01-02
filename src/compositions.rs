@@ -138,18 +138,13 @@ impl BuildsFeed {
             } else {
                 "Manacost"
             }
-        } else if self.failure.is_some() && self.snapshot.is_some() {
-            tr!(
-                "Не удалось обновить сборки. Показаны последние проверенные данные.",
-                "Could not update builds. Showing the last verified data."
-            )
+        } else if self.snapshot.is_some() {
+            tr!("Сборки от TavernCompass", "Builds from TavernCompass")
         } else if self.failure.is_some() {
             tr!(
                 "Сборки недоступны. Не удалось проверить источник или патч.",
                 "Builds unavailable. Could not verify the source or patch."
             )
-        } else if self.snapshot().is_some() {
-            tr!("Сборки от TavernCompass", "Builds from TavernCompass")
         } else {
             tr!("Нет данных о сборках", "No build data")
         }
@@ -486,8 +481,6 @@ mod tests {
             title: row.title.clone(),
             tier: row.tier.as_deref().and_then(grade),
             average: 4.5,
-            games: 150,
-            day: OffsetDateTime::UNIX_EPOCH.date(),
             required: row.race.into_iter().collect(),
             anchors,
         });

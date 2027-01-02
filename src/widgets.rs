@@ -580,14 +580,7 @@ pub(crate) fn portrait_label(p: &OpponentPreview<'_>) -> Marker {
     }
     let detail = if let Some(b) = p.board {
         let group = scout::composition(b);
-        if p.stale() {
-            parts.push(tr!("Архив", "Old").into());
-        }
-        match p.age() {
-            Some(1) => tf!("{group} · ход назад", "{group} · last turn"),
-            Some(n @ 2..=3) => tf!("{group} · {n} хода назад", "{group} · {n} turns ago"),
-            _ => tf!("{group} · ход {}", "{group} · turn {}", b.turn),
-        }
+        tf!("{group} · ход {}", "{group} · turn {}", b.turn)
     } else {
         tr!("Стол ещё не видели", "Board not seen yet").into()
     };
@@ -681,7 +674,7 @@ pub(crate) fn opponent_strip<'a>(
     let mut marker = Marker {
         title,
         detail: preview.last_seen(),
-        accent: if preview.stale() || preview.board.is_none() {
+        accent: if preview.board.is_none() {
             Accent::Neutral
         } else {
             Accent::Fit
@@ -731,6 +724,49 @@ pub(crate) fn opponent_strip<'a>(
         })
         .collect();
     (marker, icons)
+}
+
+// A portrait hover may cover the shop temporarily. Keep the leaderboard,
+// forecast and docked HUD visible, and keep the cards in a single row.
+fn top_scout(
+    area: Rect,
+    blocked: &[Rect],
+    forecast: Option<Rect>,
+    (marker, icons): &(Marker, Vec<Icon>),
+) -> Option<MarkerSpec> {
+    let top = forecast.map_or_else(
+        || area.top() + (area.height() * 0.01).round(),
+        |bar| bar.bottom() + 6.,
+    );
+    let count = icons.len() as i32;
+    let min = (count * crate::native_markers::MIN_SCOUT_COLUMN + 14).max(320);
+    let max = (count * 158 + 14)
+        .clamp(350, 1120)
+        .min((crate::spatial::field_height(area) * 1.06) as i32);
+    (min..=max).rev().step_by(8).find_map(|width| {
+        let (kind, height) = if icons.is_empty() {
+            (Kind::Standard, 54)
+        } else {
+            (
+                Kind::Scout,
+                crate::native_markers::scout_height(width, icons),
+            )
+        };
+        let x = (area.center().x - width as f32 / 2.).round() as i32;
+        let slot = rect([x, top as i32], [width, height]);
+        if !area.contains_rect(slot) || blocked.iter().any(|b| slot.expand(3.).intersects(*b)) {
+            return None;
+        }
+        Some(MarkerSpec {
+            kind,
+            x,
+            y: top as i32,
+            width,
+            height,
+            marker: marker.clone(),
+            icons: icons.clone(),
+        })
+    })
 }
 
 pub(crate) fn opponent_popup(
@@ -818,6 +854,18 @@ impl Scene<'_> {
         let popup = opponent.and_then(|strip| {
             let [x, y] = cursor?;
             let cursor = rect([x - 4, y - 4], [8, 8]);
+            let forecast = labels.iter().find(odds).map(bounds);
+            // Only a full scout can temporarily hide overlapping shop labels.
+            let end = if strip.1.is_empty() {
+                blocked.len()
+            } else {
+                required_count
+            };
+            if let Some(popup) = top_scout(area, &blocked[1..end], forecast, &strip)
+                && !bounds(&popup).intersects(cursor)
+            {
+                return Some(popup);
+            }
             blocked.push(cursor);
             let popup = opponent_popup(area, &blocked, strip.clone())
                 .or_else(|| {
@@ -1069,7 +1117,7 @@ impl Scene<'_> {
 mod tests {
     use super::*;
     #[test]
-    fn extra_windows_never_use_the_active_board() {
+    fn ordinary_widgets_never_use_the_active_board() {
         for [w, h] in [[1024, 768], [1280, 720], [1920, 1080], [3440, 1440]] {
             let area = rect([-w, 42], [w, h]);
             let zones = crate::spatial::protected(area);
@@ -1215,6 +1263,83 @@ mod tests {
         assert_eq!(fallback[0].marker.title, "Поставь №7 в начало");
         assert!(move_labels(area, &tip, |_| true).is_empty());
         assert!(move_labels(rect([0, 0], [640, 480]), &tip, |_| false).is_empty());
+    }
+
+    #[test]
+    fn leaderboard_hover_centers_the_board_below_the_forecast() {
+        let ctx = egui::Context::default();
+        let art = Art::new(None);
+        let scene = Scene {
+            layout: &Layout::default(),
+            plan: &Plan::default(),
+            enemy: None,
+            art: &art,
+            preview: false,
+        };
+        for [w, h] in [
+            [1280, 720],
+            [1366, 768],
+            [1536, 864],
+            [1920, 1080],
+            [3440, 1440],
+        ] {
+            let game = ClientBounds::for_test([-w, 27], [w, h]);
+            let cursor = [-w / 2 - h * 61 / 100, 27 + h * 185 / 1000];
+            assert_eq!(game.leaderboard_place(cursor), Some(1));
+            for right in [false, true] {
+                let panel = game.place_hud([16, 16], [332, 460], right);
+                for previous in [None, Some(false), Some(true)] {
+                    let labels = previous.map(|previous| {
+                        combat_bar(
+                            game,
+                            panel,
+                            crate::battle::CombatOdds {
+                                turn: 3,
+                                values: [68, 9, 23],
+                                partial: false,
+                                impact: Default::default(),
+                                running: false,
+                            },
+                            previous,
+                        )
+                        .unwrap()
+                    });
+                    for n in [0, 1, 7] {
+                        let strip = (
+                            Marker {
+                                title: "Hero".into(),
+                                detail: String::new(),
+                                accent: Accent::Neutral,
+                            },
+                            vec![icon(&art, "Minion", None, Accent::Neutral); n],
+                        );
+                        let specs = scene.place(
+                            &ctx,
+                            game,
+                            panel,
+                            labels.as_slice(),
+                            Some(cursor),
+                            Some(strip),
+                        );
+                        let popup = specs.last().unwrap();
+                        assert!(popup.valid());
+                        assert_eq!(popup.icons.len(), n);
+                        let r = rect([popup.x, popup.y], [popup.width, popup.height]);
+                        assert!(
+                            (r.center().x + w as f32 / 2.).abs() <= 0.5,
+                            "{w} × {h}, {n}: {r:?}"
+                        );
+                        assert!(!r.intersects(rect(panel.origin(), panel.size())));
+                        assert!(r.height() < 300.);
+                        if let Some(bar) = &labels {
+                            assert_eq!(popup.y, bar.y + bar.height + 6);
+                        } else {
+                            assert!(popup.y < 27 + h / 50);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

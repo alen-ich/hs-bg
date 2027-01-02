@@ -1,4 +1,4 @@
-use crate::{manacost::CardSource, recruit::RecruitCard};
+use crate::recruit::RecruitCard;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy)]
@@ -17,10 +17,6 @@ impl Delta {
         }
     }
 
-    fn label(self, source: &str) -> String {
-        format!("{source} Δ{:+.2} · n={}", self.impact, self.games)
-    }
-
     pub(crate) fn weight(self) -> f64 {
         let sample = f64::from(self.games.min(self.comparison_games));
         // Aggregate impact is an observational signal. Keep it weaker than a triple.
@@ -31,24 +27,18 @@ impl Delta {
 #[derive(Clone, Copy)]
 pub(crate) enum MinionSignal {
     Community(Delta),
-    External(CardSource, Delta),
-    Both(Delta, CardSource, Delta),
+    External(Delta),
+    Both(Delta, Delta),
 }
 
 impl MinionSignal {
-    pub(crate) fn label(self) -> String {
-        match self {
-            Self::Community(d) => d.label("TavernCompass"),
-            Self::External(source, d) => d.label(source.label(false)),
-            Self::Both(tc, source, mc) => {
-                format!("{} · {}", tc.label("TC"), mc.label(source.label(true)))
-            }
-        }
+    pub(crate) fn label(self) -> &'static str {
+        crate::i18n::relative_result(self.weight())
     }
     pub(crate) fn weight(self) -> f64 {
         match self {
-            Self::Community(d) | Self::External(_, d) => d.weight(),
-            Self::Both(tc, _, mc) => (tc.weight() + mc.weight()) / 2.,
+            Self::Community(d) | Self::External(d) => d.weight(),
+            Self::Both(tc, mc) => (tc.weight() + mc.weight()) / 2.,
         }
     }
 }
@@ -57,23 +47,10 @@ pub(crate) type ByTurn = HashMap<String, (u8, HashMap<u32, Delta>)>;
 
 #[derive(Default, Clone)]
 pub(crate) struct MinionMeta {
-    pub(crate) through: Option<time::Date>,
     pub(crate) by_card: HashMap<String, (u8, Delta)>,
-    pub(crate) manacost: Option<(time::Date, CardSource, Arc<ByTurn>)>,
+    pub(crate) manacost: Option<Arc<ByTurn>>,
 }
 impl MinionMeta {
-    pub(crate) fn source_label(&self) -> String {
-        self.through
-            .map(|day| format!("TavernCompass · {day}"))
-            .into_iter()
-            .chain(
-                self.manacost
-                    .as_ref()
-                    .map(|(day, source, _)| format!("{} · {day}", source.label(false))),
-            )
-            .collect::<Vec<_>>()
-            .join(" / ")
-    }
     pub(crate) fn signal(&self, card: &RecruitCard, turn: u32) -> Option<MinionSignal> {
         let id = card.card_id.as_deref()?;
         let matches = |tier: u8| card.tavern_tier.is_none_or(|t| t == tier);
@@ -82,18 +59,14 @@ impl MinionMeta {
             .get(id)
             .filter(|(tier, _)| matches(*tier))
             .map(|(_, d)| *d);
-        let mc = self.manacost.as_ref().and_then(|(_, source, rows)| {
+        let mc = self.manacost.as_ref().and_then(|rows| {
             let (tier, turns) = rows.get(id)?;
-            turns
-                .get(&turn)
-                .copied()
-                .filter(|_| matches(*tier))
-                .map(|d| (*source, d))
+            turns.get(&turn).copied().filter(|_| matches(*tier))
         });
         match (tc, mc) {
-            (Some(a), Some((source, b))) => Some(MinionSignal::Both(a, source, b)),
+            (Some(a), Some(b)) => Some(MinionSignal::Both(a, b)),
             (Some(d), None) => Some(MinionSignal::Community(d)),
-            (None, Some((source, d))) => Some(MinionSignal::External(source, d)),
+            (None, Some(d)) => Some(MinionSignal::External(d)),
             _ => None,
         }
     }
@@ -109,7 +82,6 @@ mod tests {
     #[test]
     fn meta_breaks_a_local_tie_without_overriding_gold_or_a_triple() {
         let meta = MinionMeta {
-            through: Some(time::OffsetDateTime::UNIX_EPOCH.date()),
             by_card: HashMap::from([("META".into(), (2, Delta::new(1., 500, 500)))]),
             ..Default::default()
         };

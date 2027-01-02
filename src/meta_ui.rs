@@ -534,24 +534,11 @@ impl Browser {
                                 .font(semibold(13.))
                                 .color(MUTED),
                         );
-                        let (dot, _) = ui.allocate_exact_size(vec2(7., 7.), Sense::hover());
-                        ui.painter().circle_filled(
-                            dot.center(),
-                            3.,
-                            if v.feed.failure().is_none() {
-                                hud::GREEN
-                            } else {
-                                GOLD
-                            },
-                        );
                     })
                     .response
-                    .on_hover_text(format!("{}\n{}", v.feed.status(), data.fetched_at));
+                    .on_hover_text(v.feed.status());
             });
         });
-        if v.feed.failure().is_some() {
-            ui.colored_label(GOLD, v.feed.status());
-        }
         ui.add_space(4.);
         if self.tier.is_some() && !data.rows.iter().any(|b| b.tier == self.tier) {
             self.tier = None;
@@ -1247,6 +1234,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn failed_refresh_keeps_the_label_for_available_builds() {
+        let mut feed = BuildsFeed::sample(vec![sample_build()]);
+        let label = feed.status().to_owned();
+        feed.failure = Some("offline".into());
+        assert_eq!(feed.status(), label);
+        feed.snapshot = None;
+        assert_ne!(feed.status(), label);
     }
 
     #[test]

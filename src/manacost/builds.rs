@@ -36,8 +36,6 @@ pub(crate) struct Rating {
     pub(crate) title: String,
     pub(crate) tier: Option<&'static str>,
     pub(crate) average: f64,
-    pub(crate) games: u32,
-    pub(crate) day: time::Date,
     pub(crate) required: Vec<&'static str>,
     pub(crate) anchors: Option<&'static [&'static str]>,
 }
@@ -76,7 +74,6 @@ impl Strategy {
         average: f64,
         games: u32,
         baseline: f64,
-        day: time::Date,
     ) -> Option<Build> {
         let anchors = if self.patch_number.as_str().and_then(season) == Some(current) {
             None
@@ -180,8 +177,6 @@ impl Strategy {
                     title,
                     tier,
                     average,
-                    games,
-                    day,
                     required,
                     anchors,
                 }),
@@ -240,14 +235,7 @@ pub(super) fn load(
         let Some(&(average, games)) = stats.get(&s.comp_id) else {
             continue;
         };
-        if let Some(row) = s.build(
-            aliases,
-            current,
-            average,
-            games,
-            baseline,
-            stamp.updated.date(),
-        ) {
+        if let Some(row) = s.build(aliases, current, average, games, baseline) {
             rows.push(row);
         }
     }
@@ -286,14 +274,9 @@ mod tests {
                 {"cardId":"old","status":"ADDON"}]
         });
         let parse = |data, season| {
-            serde_json::from_value::<Strategy>(data).unwrap().build(
-                &aliases,
-                season,
-                3.86,
-                50000,
-                3.5,
-                OffsetDateTime::UNIX_EPOCH.date(),
-            )
+            serde_json::from_value::<Strategy>(data)
+                .unwrap()
+                .build(&aliases, season, 3.86, 50000, 3.5)
         };
         let row = parse(data.clone(), (37, 2)).unwrap();
         assert_eq!(row.tier.as_deref(), Some("C"));
@@ -335,7 +318,6 @@ mod tests {
                 3.5,
                 100,
                 3.5,
-                OffsetDateTime::UNIX_EPOCH.date(),
             )
         };
         let b = parse(data.clone()).unwrap();
