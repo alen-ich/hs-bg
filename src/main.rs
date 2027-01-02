@@ -17,6 +17,8 @@ mod companion;
 #[cfg(windows)]
 mod compositions;
 #[cfg(windows)]
+mod manacost;
+#[cfg(windows)]
 mod hero_advice;
 #[cfg(windows)]
 mod hero_log;

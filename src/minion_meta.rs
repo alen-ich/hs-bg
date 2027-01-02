@@ -1,14 +1,15 @@
 use crate::recruit::RecruitCard;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
+
 #[derive(Clone, Copy)]
-pub(crate) struct MinionSignal {
+pub(crate) struct Delta {
     pub(crate) impact: f64,
     pub(crate) games: u32,
     comparison_games: u32,
 }
 
-impl MinionSignal {
-    pub(crate) fn community(impact: f64, games: u32, comparison_games: u32) -> Self {
+impl Delta {
+    pub(crate) fn new(impact: f64, games: u32, comparison_games: u32) -> Self {
         Self {
             impact,
             games,
@@ -16,9 +17,8 @@ impl MinionSignal {
         }
     }
 
-    pub(crate) fn label(self) -> String {
-        let source = "TavernCompass Δ";
-        format!("{source} {:+.2} · n={}", self.impact, self.games)
+    fn label(self, source: &str) -> String {
+        format!("{source} Δ{:+.2} · n={}", self.impact, self.games)
     }
 
     pub(crate) fn weight(self) -> f64 {
@@ -28,19 +28,68 @@ impl MinionSignal {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MinionSignal {
+    Community(Delta),
+    Manacost(Delta),
+    Both(Delta, Delta),
+}
+
+impl MinionSignal {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Community(d) => d.label("TavernCompass"),
+            Self::Manacost(d) => d.label("Manacost"),
+            Self::Both(tc, mc) => format!("{} · {}", tc.label("TC"), mc.label("MC")),
+        }
+    }
+    pub(crate) fn weight(self) -> f64 {
+        match self {
+            Self::Community(d) | Self::Manacost(d) => d.weight(),
+            Self::Both(tc, mc) => (tc.weight() + mc.weight()) / 2.,
+        }
+    }
+}
+
+pub(crate) type ByTurn = HashMap<String, (u8, HashMap<u32, Delta>)>;
+
+#[derive(Default, Clone)]
 pub(crate) struct MinionMeta {
-    pub(crate) through: time::Date,
-    pub(crate) by_card: HashMap<String, (u8, MinionSignal)>,
+    pub(crate) through: Option<time::Date>,
+    pub(crate) by_card: HashMap<String, (u8, Delta)>,
+    pub(crate) manacost: Option<(time::Date, Arc<ByTurn>)>,
 }
 impl MinionMeta {
     pub(crate) fn source_label(&self) -> String {
-        format!("TavernCompass · {}", self.through)
+        self.through
+            .map(|day| format!("TavernCompass · {day}"))
+            .into_iter()
+            .chain(
+                self.manacost
+                    .as_ref()
+                    .map(|(day, _)| format!("Manacost · {day}")),
+            )
+            .collect::<Vec<_>>()
+            .join(" / ")
     }
-    pub(crate) fn signal(&self, card: &RecruitCard) -> Option<MinionSignal> {
-        let (tier, signal) = self.by_card.get(card.card_id.as_deref()?)?;
-        card.tavern_tier
-            .is_none_or(|t| t == *tier)
-            .then_some(*signal)
+    pub(crate) fn signal(&self, card: &RecruitCard, turn: u32) -> Option<MinionSignal> {
+        let id = card.card_id.as_deref()?;
+        let matches = |tier: u8| card.tavern_tier.is_none_or(|t| t == tier);
+        let tc = self
+            .by_card
+            .get(id)
+            .filter(|(tier, _)| matches(*tier))
+            .map(|(_, d)| *d);
+        let mc = self.manacost.as_ref().and_then(|(_, rows)| {
+            let (tier, turns) = rows.get(id)?;
+            turns.get(&turn).copied().filter(|_| matches(*tier))
+        });
+        match (tc, mc) {
+            (Some(a), Some(b)) => Some(MinionSignal::Both(a, b)),
+            (Some(d), None) => Some(MinionSignal::Community(d)),
+            (None, Some(d)) => Some(MinionSignal::Manacost(d)),
+            _ => None,
+        }
     }
 }
 #[cfg(test)]
@@ -54,8 +103,9 @@ mod tests {
     #[test]
     fn meta_breaks_a_local_tie_without_overriding_gold_or_a_triple() {
         let meta = MinionMeta {
-            through: time::OffsetDateTime::UNIX_EPOCH.date(),
-            by_card: HashMap::from([("META".into(), (2, MinionSignal::community(1., 500, 500)))]),
+            through: Some(time::OffsetDateTime::UNIX_EPOCH.date()),
+            by_card: HashMap::from([("META".into(), (2, Delta::new(1., 500, 500)))]),
+            ..Default::default()
         };
         let offer = |id: &str, slot| RecruitCard {
             card_id: Some(id.into()),
@@ -80,7 +130,7 @@ mod tests {
             actions: Default::default(),
             hand_triples: vec![],
         };
-        assert!(meta.signal(&snapshot.shop[2]).is_none());
+        assert!(meta.signal(&snapshot.shop[2], snapshot.turn).is_none());
         assert!(
             matches!(recommend(&snapshot, None), PurchaseHint::Buy { card, .. } if card.slot == 1)
         );
@@ -89,7 +139,7 @@ mod tests {
         );
 
         snapshot.shop[1].tavern_tier = Some(3);
-        assert!(meta.signal(&snapshot.shop[1]).is_none());
+        assert!(meta.signal(&snapshot.shop[1], snapshot.turn).is_none());
         snapshot.shop[1].tavern_tier = Some(2);
         snapshot.shop[1].buy_cost = Some(4);
         assert!(
