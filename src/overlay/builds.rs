@@ -300,11 +300,19 @@ impl Overlay {
     pub(super) fn hud_recommendation(&mut self, ui: &mut Ui) {
         if self.minimal()
             || !self.settings.widgets.direction_enabled()
-            || self.suggested_title().is_none()
+            || self.hidden()
+            || self.pinned_build.title().is_some()
+            || !matches!(Phase::current(&self.log.game), Some(Phase::Tavern(_)))
         {
             return;
         }
-        self.draw_builds(ui, false);
+        if self.suggested_title().is_some() {
+            self.draw_builds(ui, false);
+        } else if self.log.game.recruit.spatial_shop_ready()
+            && let Some(line) = self.plan.focus.development()
+        {
+            ui.add(egui::Label::new(egui::RichText::new(line).color(GREEN)).wrap());
+        }
     }
     pub(super) fn hud_meta(&mut self, ui: &mut Ui) {
         self.draw_builds(ui, true);
@@ -338,6 +346,15 @@ impl Overlay {
                 self.usable().then_some(self.log.game.recruit.lobby_races()),
                 hero.as_ref(),
             );
+            if self.usable()
+                && !self.hidden()
+                && self.log.game.recruit.spatial_shop_ready()
+                && let Some(RecruitView::Tavern(s)) = self.log.game.hud_view()
+            {
+                rows.sort_by_cached_key(|b| {
+                    std::cmp::Reverse(crate::planner::build_fit(s, b, |c| self.match_name(c)))
+                });
+            }
             let first = self.pinned_build.title().or(suggested);
             if let Some(i) = rows.iter().position(|b| Some(b.title.as_str()) == first) {
                 rows[..=i].rotate_right(1);

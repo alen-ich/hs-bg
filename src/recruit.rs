@@ -35,8 +35,19 @@ pub(crate) struct TurnOptions {
     // Ownership is separate from legal play options, especially with a full board.
     pub(crate) hand_minions: Vec<RecruitCard>,
     pub(crate) hand_size: usize,
+    pub(crate) growing: Vec<u32>,
+    pub(crate) activations: Vec<Activation>,
     pub(crate) threatened: bool,
     pub(crate) counters: Counters,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Activation {
+    entity: u32,
+    cost: u32,
+    first_option: u32,
+    confirmed: bool,
+    valid_target: Option<bool>,
 }
 
 // A rejected option often omits all its target rows. Keep the last evidence
@@ -50,6 +61,20 @@ pub(crate) enum PowerTargets {
 }
 
 impl RecruitSnapshot {
+    pub(crate) fn activations(&self) -> impl Iterator<Item = (&RecruitCard, u32)> {
+        self.board.iter().filter_map(|c| {
+            let a = self
+                .actions
+                .activations
+                .iter()
+                .find(|a| a.entity == c.entity_id)?;
+            (a.confirmed
+                && a.valid_target != Some(false)
+                && (a.cost == 0 || self.gold.is_some_and(|g| g >= 0 && g as u32 >= a.cost)))
+            .then_some((c, a.cost))
+        })
+    }
+
     fn inherit_power_context(&mut self, previous: &Self, active: &str) {
         let old = previous
             .hero_power
@@ -339,6 +364,9 @@ struct Entity {
     buy_target: Option<u32>,
     sell_value: Option<i32>,
     exhausted: bool,
+    has_activate: bool,
+    interactable: bool,
+    activate_cost: u32,
     costs_health: bool,
     race: Option<String>,
     triple_id: Option<u32>,
@@ -359,6 +387,7 @@ enum CardKind {
 #[derive(Clone, Copy)]
 enum BuyAction {
     Power { first_target: bool },
+    Activate(u32),
     Sell,
     Minion(i32),
     Spell,
@@ -415,6 +444,7 @@ pub(crate) struct RecruitLog {
     final_state: Option<&'static str>,
     ended: bool,
     latest: Option<RecruitSnapshot>,
+    tavern_starts: [(u32, Vec<RecruitCard>); 2],
     buy_action: Option<BuyAction>,
     timewarp_active: bool,
     timewarp_visit: Option<u32>,
@@ -996,6 +1026,10 @@ impl RecruitLog {
                 && !self.in_combat
                 && let Some(mut snapshot) = self.snapshot()
             {
+                if self.tavern_starts[0].0 != snapshot.turn {
+                    self.tavern_starts.rotate_right(1);
+                    self.tavern_starts[0] = (snapshot.turn, snapshot.board.clone());
+                }
                 if let (Some(prev), Some(power)) = (&self.latest, self.local_hero_power_id()) {
                     snapshot.inherit_power_context(prev, power);
                 }
@@ -1048,8 +1082,10 @@ impl RecruitLog {
             let Some(card_id) = token(reference, "cardId=") else {
                 return;
             };
-            let Some(entity) = number(reference, "id=").and_then(|id| self.entities.get(&id))
-            else {
+            let Some(id) = number(reference, "id=") else {
+                return;
+            };
+            let Some(entity) = self.entities.get(&id) else {
                 return;
             };
             let error = token(event, "error=");
@@ -1133,6 +1169,35 @@ impl RecruitLog {
                 }
                 return;
             }
+            if entity.kind == CardKind::Minion && entity.in_play
+                && entity.has_activate && entity.interactable
+                && entity.controller == self.local_id()
+                && entity.card_id.as_deref() == Some(card_id)
+                // First options after combat can still describe a restored
+                // minion as SETASIDE. The live board below confirms ownership.
+                && matches!(token(reference, "zone="), Some("PLAY" | "SETASIDE"))
+                && let Some(option) = event.strip_prefix("option ")
+                    .and_then(|s| s.split_ascii_whitespace().next()?.parse::<u32>().ok())
+                && let Some(snapshot) = &mut self.latest
+                && snapshot.board.iter().any(|c| c.entity_id == id)
+            {
+                // A board minion always has a movement option. Activate adds a
+                // separate accepted POWER row, even for a zero-cost ability.
+                let actions = &mut snapshot.actions.activations;
+                if let Some(a) = actions.iter_mut().find(|a| a.entity == id) {
+                    a.confirmed |= a.first_option != option;
+                } else {
+                    actions.push(Activation {
+                        entity: id,
+                        cost: entity.activate_cost,
+                        first_option: option,
+                        confirmed: false,
+                        valid_target: None,
+                    });
+                }
+                self.buy_action = Some(BuyAction::Activate(id));
+                return;
+            }
             if card_id == EXCAVATION
                 && token(reference, "zone=") == Some("HAND")
                 && entity.controller == self.local_id()
@@ -1173,6 +1238,17 @@ impl RecruitLog {
                 }
                 _ => {}
             }
+        } else if event.starts_with("target ")
+            && let Some(BuyAction::Activate(id)) = self.buy_action
+            && let Some(snapshot) = &mut self.latest
+            && let Some(a) = snapshot
+                .actions
+                .activations
+                .iter_mut()
+                .find(|a| a.entity == id)
+        {
+            let valid = token(event, "error=") == Some("NONE") && number(event, "id=").is_some();
+            *a.valid_target.get_or_insert(false) |= valid;
         } else if event.starts_with("target ")
             && let Some(BuyAction::Power { first_target }) = &mut self.buy_action
             && let Some(snapshot) = &mut self.latest
@@ -1228,6 +1304,7 @@ impl RecruitLog {
             snapshot.hero_power = None;
             snapshot.excavation_ready = false;
             snapshot.actions = TurnOptions {
+                growing: std::mem::take(&mut snapshot.actions.growing),
                 hand_minions: std::mem::take(&mut snapshot.actions.hand_minions),
                 hand_size: snapshot.actions.hand_size,
                 ..Default::default()
@@ -1279,6 +1356,9 @@ impl RecruitLog {
         }
 
         let moment = if event.starts_with("BLOCK_START BlockType=PLAY ") {
+            if let Some(snapshot) = &mut self.latest {
+                snapshot.actions.activations.clear();
+            }
             self.decision.take()
         } else {
             None
@@ -1411,8 +1491,14 @@ impl RecruitLog {
     }
 
     fn apply_card_id(&mut self, entity: u32, card_id: Option<&str>) {
-        self.entities.entry(entity).or_default().card_id =
-            card_id.filter(|id| !id.is_empty()).map(str::to_owned);
+        let card = self.entities.entry(entity).or_default();
+        let next = card_id.filter(|id| !id.is_empty());
+        if card.card_id.as_deref() != next {
+            card.has_activate = false;
+            card.interactable = false;
+            card.activate_cost = 0;
+            card.card_id = next.map(str::to_owned);
+        }
         self.current_entity = Some(entity);
     }
 
@@ -1460,6 +1546,12 @@ impl RecruitLog {
     }
 
     fn apply_tag(&mut self, entity: u32, tag: &str, value: &str) {
+        if matches!(tag, "INTERACTABLE_OBJECT" | "HAS_ACTIVATE_POWER")
+            && value == "0"
+            && let Some(s) = &mut self.latest
+        {
+            s.actions.activations.retain(|a| a.entity != entity);
+        }
         if matches!(
             tag,
             "COST"
@@ -1712,6 +1804,9 @@ impl RecruitLog {
             "TEMP_RESOURCES" => card.temp_resources = value.parse().unwrap_or_default(),
             "2442" => card.buy_target = value.parse().ok(),
             "EXHAUSTED" => card.exhausted = value == "1",
+            "HAS_ACTIVATE_POWER" => card.has_activate = value == "1",
+            "INTERACTABLE_OBJECT" => card.interactable = value == "1",
+            "INTERACTABLE_OBJECT_COST" => card.activate_cost = value.parse().unwrap_or_default(),
             "BACON_SELL_VALUE" => card.sell_value = value.parse().ok(),
             "BACON_COSTS_HEALTH_TO_BUY" => card.costs_health = value == "1",
             "COST" => card.cost = value.parse().ok().filter(|cost| *cost >= 0),
@@ -2253,6 +2348,9 @@ impl RecruitLog {
             target.push(card.recruit_card(entity_id));
         }
         board.sort_by_key(|card| card.slot);
+        // Compare Tavern snapshots only. Buffs from the previous shopping phase
+        // are still relevant before the first purchase of this turn.
+        actions.growing = crate::strength::growing(&board, turn, &self.tavern_starts);
         shop.sort_by_key(|card| card.slot);
         hand_triples.sort_unstable();
         actions.hand_minions.sort_by_key(|c| (c.slot, c.entity_id));
@@ -3875,6 +3973,161 @@ mod tests {
         assert!(game.recruit.encounters(6).is_empty());
         assert!(game.recruit.leaderboard.is_empty());
         assert!(game.recruit.lobby_races().is_empty());
+    }
+
+    #[test]
+    fn activate_requires_a_second_legal_option_and_a_valid_target_when_targeted() {
+        let mut log = RecruitLog::default();
+        for event in [
+            "Player EntityID=5 PlayerID=2",
+            "tag=TURN value=8",
+            "tag=RESOURCES value=1",
+            "Player EntityID=6 PlayerID=13",
+            "tag=BACON_DUMMY_PLAYER value=1",
+            "FULL_ENTITY - Creating ID=31 CardID=BG37_231",
+            "tag=CONTROLLER value=2",
+            "tag=CARDTYPE value=MINION",
+            "tag=ZONE value=PLAY",
+            "tag=ZONE_POSITION value=2",
+            "tag=HAS_ACTIVATE_POWER value=1",
+            "tag=INTERACTABLE_OBJECT value=1",
+            "tag=INTERACTABLE_OBJECT_COST value=1",
+            "FULL_ENTITY - Creating ID=32 CardID=BG28_582",
+            "tag=CONTROLLER value=2",
+            "tag=CARDTYPE value=MINION",
+            "tag=ZONE value=PLAY",
+            "tag=ZONE_POSITION value=1",
+            "tag=HAS_ACTIVATE_POWER value=1",
+            "tag=INTERACTABLE_OBJECT value=1",
+        ] {
+            log.power(event);
+        }
+        let ready = |log: &RecruitLog| {
+            log.latest
+                .as_ref()
+                .unwrap()
+                .activations()
+                .map(|(c, cost)| (c.slot, cost))
+                .collect::<Vec<_>>()
+        };
+        let banker = "option 1 type=POWER mainEntity=[entityName=Banker id=31 zone=PLAY zonePos=2 cardId=BG37_231 player=2] error=NONE";
+        let bandit = "option 3 type=POWER mainEntity=[entityName=Bandit id=32 zone=PLAY zonePos=1 cardId=BG28_582 player=2] error=NONE";
+        log.options("id=1");
+        log.options(banker);
+        log.options(banker);
+        log.options(
+            &banker
+                .replace("option 1", "option 2")
+                .replace("NONE", "REQ_ENOUGH_MANA"),
+        );
+        assert!(ready(&log).is_empty());
+        log.options("id=2");
+        log.options(banker);
+        log.options(&banker.replace("option 1", "option 2"));
+        log.options(bandit);
+        log.options("target 0 entity=[entityName=Card id=33 zone=HAND] error=REQ_INVALID_TARGET");
+        log.options(&bandit.replace("option 3", "option 4"));
+        assert_eq!(ready(&log), [(2, 1)]);
+        log.options("id=3");
+        log.options(bandit);
+        log.options("target 0 entity=[entityName=Card id=33 zone=HAND] error=NONE");
+        log.options(&bandit.replace("option 3", "option 4"));
+        log.options(banker);
+        log.options(&banker.replace("option 1", "option 2"));
+        assert_eq!(ready(&log), [(1, 0), (2, 1)]);
+        log.latest.as_mut().unwrap().gold = Some(0);
+        assert_eq!(ready(&log), [(1, 0)]);
+        log.power("TAG_CHANGE Entity=32 tag=INTERACTABLE_OBJECT value=0");
+        assert!(ready(&log).is_empty());
+        log.options("id=4");
+        log.options(bandit);
+        log.options(&bandit.replace("option 3", "option 4"));
+        assert!(ready(&log).is_empty());
+        log.power("TAG_CHANGE Entity=32 tag=INTERACTABLE_OBJECT value=1");
+        log.options("id=5");
+        log.options(bandit);
+        log.options(&bandit.replace("option 3", "option 4"));
+        assert_eq!(ready(&log), [(1, 0)]);
+        log.power("BLOCK_START BlockType=PLAY Entity=[entityName=Bandit id=32 zone=PLAY cardId=BG28_582 player=2]");
+        assert!(ready(&log).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a Solo Power.log with minion activations"]
+    fn replay_minion_activations() -> Result<(), Box<dyn std::error::Error>> {
+        let path = env::var_os("HS_BG_TEST_POWER_LOG").ok_or("Set HS_BG_TEST_POWER_LOG")?;
+        let mut game = MatchLog::default();
+        let mut seen = 0;
+        for line in BufReader::new(File::open(path)?).lines() {
+            let line = line?;
+            if let Some((_, source)) =
+                line.split_once("GameState.DebugPrintPower() - BLOCK_START BlockType=PLAY Entity=[")
+                && let Some((source, _)) = source.split_once(']')
+                && token(source, "zone=") == Some("PLAY")
+                && let Some(id) = number(source, "id=")
+                && let Some(RecruitView::Tavern(s)) = game.recruit_view()
+                && s.board.iter().any(|c| c.entity_id == id)
+                && game
+                    .recruit
+                    .entities
+                    .get(&id)
+                    .is_some_and(|e| e.has_activate)
+            {
+                assert!(
+                    s.activations().any(|(c, _)| c.entity_id == id),
+                    "Missed {:?} on turn {} with {:?} gold, options {:?}",
+                    token(source, "cardId="),
+                    s.turn,
+                    s.gold,
+                    s.actions.activations
+                );
+                seen += 1;
+            }
+            game.line(&line);
+        }
+        eprintln!("Confirmed {seen} minion activations");
+        assert!(seen > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn tracks_stat_gains_between_tavern_options_and_expires_them() {
+        let mut game = MatchLog::default();
+        feed(
+            &mut game,
+            "DebugPrintPower",
+            &[
+                "CREATE_GAME",
+                "GameEntity EntityID=1",
+                "Player EntityID=5 PlayerID=2",
+                "tag=TURN value=8",
+                "Player EntityID=6 PlayerID=13",
+                "tag=BACON_DUMMY_PLAYER value=1",
+                "FULL_ENTITY - Creating ID=100 CardID=TEST_MINION",
+                "tag=CONTROLLER value=2",
+                "tag=CARDTYPE value=MINION",
+                "tag=ZONE value=PLAY",
+                "tag=ZONE_POSITION value=1",
+                "tag=ATK value=2",
+                "tag=HEALTH value=3",
+            ],
+        );
+        feed(
+            &mut game,
+            "DebugPrintGame",
+            &["GameType=GT_BATTLEGROUNDS", "PlayerID=2, PlayerName=Local"],
+        );
+        feed(&mut game, "DebugPrintOptions", &["id=1"]);
+        for (event, option, expected) in [
+            ("TAG_CHANGE Entity=100 tag=ATK value=12", "id=2", true),
+            ("TAG_CHANGE Entity=Local tag=TURN value=9", "id=3", true),
+            ("TAG_CHANGE Entity=Local tag=TURN value=10", "id=4", false),
+        ] {
+            feed(&mut game, "DebugPrintPower", &[event]);
+            feed(&mut game, "DebugPrintOptions", &[option]);
+            let snapshot = game.recruit.latest.as_ref().unwrap();
+            assert_eq!(snapshot.actions.growing.contains(&100), expected, "{event}");
+        }
     }
 
     #[test]

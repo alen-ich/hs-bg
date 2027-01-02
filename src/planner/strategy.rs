@@ -45,6 +45,7 @@ impl Plan {
         // Infer the played composition independently of the user-selected target.
         let mut builds: Vec<_> = rows
             .iter()
+            .filter(|b| self.focus.board.fits(b, &s.board, &name))
             .map(|&b| (owned(s, b, &name), b))
             .filter(|(n, _)| *n >= 2)
             .collect();
@@ -106,6 +107,13 @@ impl Plan {
             evidence.push(tf!("На столе · {}", "On board · {}", crate::hud::tribe(r)));
         } else if builds.len() > 1 {
             evidence.push(tr!("Подходят несколько сборок", "Several builds fit").into());
+        }
+        let improved = self.focus.board.growing;
+        if improved >= 2 {
+            evidence.push(tf!(
+                "Усилено существ за последнее время · {improved}",
+                "Minions with recent stat gains · {improved}"
+            ));
         }
         if growth != [0, 0] {
             evidence.push(tf!(
@@ -196,7 +204,7 @@ impl Plan {
                 "Ищи усиление без долгих роллов",
                 "Look for upgrades without many refreshes"
             )
-        } else if engines > 0 || growth != [0, 0] {
+        } else if engines > 0 || growth != [0, 0] || improved >= 2 {
             tr!("Развивай текущий стол", "Develop your current board")
         } else if self.focus.established {
             tr!("Добирай основу сборки", "Complete your build’s core")
@@ -244,6 +252,7 @@ impl super::Focus {
             PurchaseHint::Upgrade { .. }
                 if s.board.len() >= 5
                     && o.growth == [0, 0]
+                    && self.board.growing < 2
                     && o.engines == 0
                     && s.tier.is_some_and(|t| t < 5) =>
             {
@@ -288,7 +297,9 @@ impl super::Focus {
                     return 0.;
                 }
                 let gain = strength::two_turn_gain(&s.board, sold, card);
-                let scaler = direction::is_engine(card) && self.role(card) >= Role::Support;
+                let scaler = direction::is_engine(card)
+                    && (self.role(card) >= Role::Support
+                        || (self.board.invested && self.role(card) == Role::Tribe));
                 branch + (gain as f64 / 14.).clamp(-1.2, 1.2) + if scaler { 0.7 } else { 0. }
             }
             _ => 0.,
