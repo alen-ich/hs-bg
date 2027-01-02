@@ -4,6 +4,7 @@ use crate::{strength, tribes};
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Board {
     pub race: Option<&'static str>,
+    pub count: usize,
     pub invested: bool,
     pub growing: usize,
     pub scaling: bool,
@@ -52,6 +53,7 @@ impl Board {
         };
         Self {
             race: dominant,
+            count,
             invested,
             growing,
             scaling,
