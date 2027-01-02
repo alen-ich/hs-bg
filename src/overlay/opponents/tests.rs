@@ -275,6 +275,7 @@ fn export_opponent_advice() {
                             running: false,
                         },
                         true,
+                        &[],
                     )
                     .unwrap();
                     let mut specs = widgets::Scene {

@@ -2686,13 +2686,7 @@ impl Overlay {
                         _ => None,
                     };
                     if let Some((x, title, detail)) = action {
-                        let rect = Rect::from_center_size(
-                            Pos2::new(
-                                game.center().x + x * crate::spatial::field_height(game),
-                                game.center().y - 0.463 * crate::spatial::field_height(game),
-                            ),
-                            Vec2::new(120., 36.),
-                        );
+                        let rect = crate::spatial::tavern_action(game, x);
                         if game.contains_rect(rect) {
                             regions.push((
                                 rect,
@@ -3660,7 +3654,8 @@ impl eframe::App for Overlay {
                 && show_bar
                 && !self.odds_failed
                 && let Some(odds) = last_odds
-                && let Some(bar) = crate::widgets::combat_bar(game, panel, odds, previous)
+                && let Some(bar) =
+                    crate::widgets::combat_bar(game, panel, odds, previous, &marker_specs)
             {
                 marker_specs.push(bar);
             }
