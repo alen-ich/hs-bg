@@ -1,4 +1,4 @@
-use crate::recruit::RecruitCard;
+use crate::{manacost::CardSource, recruit::RecruitCard};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy)]
@@ -31,22 +31,24 @@ impl Delta {
 #[derive(Clone, Copy)]
 pub(crate) enum MinionSignal {
     Community(Delta),
-    Manacost(Delta),
-    Both(Delta, Delta),
+    External(CardSource, Delta),
+    Both(Delta, CardSource, Delta),
 }
 
 impl MinionSignal {
     pub(crate) fn label(self) -> String {
         match self {
             Self::Community(d) => d.label("TavernCompass"),
-            Self::Manacost(d) => d.label("Manacost"),
-            Self::Both(tc, mc) => format!("{} · {}", tc.label("TC"), mc.label("MC")),
+            Self::External(source, d) => d.label(source.label(false)),
+            Self::Both(tc, source, mc) => {
+                format!("{} · {}", tc.label("TC"), mc.label(source.label(true)))
+            }
         }
     }
     pub(crate) fn weight(self) -> f64 {
         match self {
-            Self::Community(d) | Self::Manacost(d) => d.weight(),
-            Self::Both(tc, mc) => (tc.weight() + mc.weight()) / 2.,
+            Self::Community(d) | Self::External(_, d) => d.weight(),
+            Self::Both(tc, _, mc) => (tc.weight() + mc.weight()) / 2.,
         }
     }
 }
@@ -57,7 +59,7 @@ pub(crate) type ByTurn = HashMap<String, (u8, HashMap<u32, Delta>)>;
 pub(crate) struct MinionMeta {
     pub(crate) through: Option<time::Date>,
     pub(crate) by_card: HashMap<String, (u8, Delta)>,
-    pub(crate) manacost: Option<(time::Date, Arc<ByTurn>)>,
+    pub(crate) manacost: Option<(time::Date, CardSource, Arc<ByTurn>)>,
 }
 impl MinionMeta {
     pub(crate) fn source_label(&self) -> String {
@@ -67,7 +69,7 @@ impl MinionMeta {
             .chain(
                 self.manacost
                     .as_ref()
-                    .map(|(day, _)| format!("Manacost · {day}")),
+                    .map(|(day, source, _)| format!("{} · {day}", source.label(false))),
             )
             .collect::<Vec<_>>()
             .join(" / ")
@@ -80,14 +82,18 @@ impl MinionMeta {
             .get(id)
             .filter(|(tier, _)| matches(*tier))
             .map(|(_, d)| *d);
-        let mc = self.manacost.as_ref().and_then(|(_, rows)| {
+        let mc = self.manacost.as_ref().and_then(|(_, source, rows)| {
             let (tier, turns) = rows.get(id)?;
-            turns.get(&turn).copied().filter(|_| matches(*tier))
+            turns
+                .get(&turn)
+                .copied()
+                .filter(|_| matches(*tier))
+                .map(|d| (*source, d))
         });
         match (tc, mc) {
-            (Some(a), Some(b)) => Some(MinionSignal::Both(a, b)),
+            (Some(a), Some((source, b))) => Some(MinionSignal::Both(a, source, b)),
             (Some(d), None) => Some(MinionSignal::Community(d)),
-            (None, Some(d)) => Some(MinionSignal::Manacost(d)),
+            (None, Some((source, d))) => Some(MinionSignal::External(source, d)),
             _ => None,
         }
     }

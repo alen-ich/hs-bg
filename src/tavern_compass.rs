@@ -939,7 +939,7 @@ mod tests {
             .filter(|id| mc.rows.contains_key(*id))
             .count();
         let meta = feed.minions.as_ref().ok_or("missing minions")?;
-        let (_, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
+        let (_, _, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
         let minions = tc
             .minions
             .by_card
@@ -947,11 +947,8 @@ mod tests {
             .filter(|id| turns.contains_key(*id))
             .count();
         let warp = feed.timewarp.as_ref().ok_or("missing Timewarp")?;
-        let both = warp
-            .values()
-            .filter(|s| s.label().contains("TC") && s.label().contains("MC"))
-            .count();
-        println!("TC + MC: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
+        let both = warp.values().filter(|s| s.has_both_sources()).count();
+        println!("Combined: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
         assert!(heroes > 0 && minions > 0 && both > 0);
         feed.poll(Some(258742), Some(&patch), None, None);
         assert!(

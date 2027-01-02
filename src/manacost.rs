@@ -1,5 +1,6 @@
 //! Solo, all ratings. Requests are identical for every player and contain no match data.
 mod builds;
+mod direct;
 use crate::compositions::Builds;
 use crate::{
     hero_stats::Aliases,
@@ -82,6 +83,22 @@ impl Client {
 }
 
 const MAX_AGE: time::Duration = time::Duration::days(2);
+const CARD_AGE: time::Duration = time::Duration::hours(24);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CardSource {
+    Manacost,
+    Direct,
+}
+impl CardSource {
+    pub(crate) fn label(self, short: bool) -> &'static str {
+        match self {
+            Self::Manacost if short => "MC",
+            Self::Manacost => "Manacost",
+            Self::Direct => tr!("Напрямую", "Direct"),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct Page<T> {
@@ -104,6 +121,7 @@ struct Meta {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
+    source: CardSource,
     fetched: OffsetDateTime,
     updated: OffsetDateTime,
     count: usize,
@@ -130,6 +148,7 @@ impl Meta {
             || !(1..=5000).contains(&self.count)
             || updated < patch.start(now)?
             || now - updated > MAX_AGE
+            || (matches!(feed, "cards" | "timewarped-cards") && now - updated > CARD_AGE)
             || updated > fetched + CLOCK_TOLERANCE
             || fetched > now + CLOCK_TOLERANCE
             || updated > now + CLOCK_TOLERANCE
@@ -137,6 +156,7 @@ impl Meta {
             return Err(format!("Unusable Manacost {feed} snapshot").into());
         }
         Ok(Stamp {
+            source: CardSource::Manacost,
             fetched,
             updated,
             count: self.count,
@@ -328,6 +348,8 @@ struct Cards {
 #[serde(rename_all = "camelCase")]
 struct Card {
     card_id: String,
+    total_played: Option<u32>,
+    average_placement: Option<f64>,
     turn_stats: Vec<Turn>,
 }
 #[derive(Deserialize)]
@@ -343,23 +365,23 @@ fn placement(v: Option<f64>) -> Option<f64> {
     v.filter(|x| (1.0..=8.).contains(x))
 }
 impl Cards {
-    fn parse(self, stamp: Stamp, aliases: &Aliases) -> Result<Arc<ByTurn>, Failure> {
+    fn parse(&self, stamp: Stamp, aliases: &Aliases) -> Result<Arc<ByTurn>, Failure> {
         let pool: HashSet<_> = aliases.pool.iter().map(|p| p.id.as_str()).collect();
         let mut seen = HashSet::new();
         let mut rows = HashMap::new();
-        for card in self.rows {
-            let id = card.card_id;
-            if id.is_empty() || !seen.insert(id.clone()) {
+        for card in &self.rows {
+            let id = &card.card_id;
+            if id.is_empty() || !seen.insert(id.as_str()) {
                 return Err("Invalid Manacost card ID".into());
             }
             if !pool.contains(id.as_str()) {
                 continue;
             }
-            let Some(face) = aliases.faces.get(&id) else {
+            let Some(face) = aliases.faces.get(id) else {
                 continue;
             };
             let mut turns = HashMap::new();
-            for t in card.turn_stats {
+            for t in &card.turn_stats {
                 let Some(turn) = t.turn.filter(|&n| n > 0) else {
                     continue;
                 };
@@ -379,7 +401,7 @@ impl Cards {
                 }
             }
             if !turns.is_empty() {
-                rows.insert(id, (face.tier, turns));
+                rows.insert(id.clone(), (face.tier, turns));
             }
         }
         if seen.len() != stamp.count || rows.is_empty() {
@@ -441,6 +463,39 @@ fn warps(client: &Client, patch: &LivePatch) -> Result<(Stamp, Warps), Failure> 
 }
 
 type Snapshot<T> = Option<(Stamp, T)>;
+struct CardFeeds {
+    minions: Result<Snapshot<Arc<ByTurn>>, Failure>,
+    warp: Result<Snapshot<Warps>, Failure>,
+}
+
+fn card_feeds(
+    client: Option<&Client>,
+    patch: &LivePatch,
+    build: u32,
+    aliases: &Aliases,
+    previous: Option<Stamp>,
+) -> CardFeeds {
+    let primary = match client {
+        Some(c) => CardFeeds {
+            minions: dataset::<Cards>(c, "cards", patch, previous).and_then(|v| {
+                v.map(|(s, m)| m.parse(s, aliases).map(|m| (s, m)))
+                    .transpose()
+            }),
+            warp: warps(c, patch).map(Some),
+        },
+        None => CardFeeds {
+            minions: Err("Catalogue unavailable".into()),
+            warp: Err("Catalogue unavailable".into()),
+        },
+    };
+    direct::resolve(
+        primary,
+        aliases,
+        || direct::load(patch),
+        || direct::catalogue(build, patch),
+    )
+}
+
 enum Update {
     Unavailable,
     Heroes(Result<Snapshot<HeroTable>, Failure>),
@@ -504,7 +559,12 @@ impl Feed {
         let count = |v: Option<(Stamp, usize)>| {
             v.map_or_else(
                 || "—".into(),
-                |(s, n)| format!("{n} ({})", s.updated.date()),
+                |(s, n)| match s.source {
+                    CardSource::Manacost => format!("{n} ({})", s.updated.date()),
+                    CardSource::Direct => {
+                        format!("{n} ({} · {})", s.source.label(false), s.updated.date())
+                    }
+                },
             )
         };
         let heroes = count(self.heroes.as_ref().map(|(s, h)| (*s, h.rows.len())));
@@ -523,16 +583,18 @@ impl Feed {
         minions.manacost = self
             .cards
             .as_ref()
-            .map(|(s, rows)| (s.updated.date(), rows.clone()));
+            .map(|(s, rows)| (s.updated.date(), s.source, rows.clone()));
         self.minions =
             (minions.manacost.is_some() || !minions.by_card.is_empty()).then_some(minions);
         let mut timewarp = tc.map(|r| r.timewarp.clone()).unwrap_or_default();
-        if let Some((_, w)) = &self.warp {
+        if let Some((stamp, w)) = &self.warp {
             for (id, &(avg, n)) in &w.rows {
-                timewarp
-                    .entry(id.clone())
-                    .or_default()
-                    .add_manacost(avg, n, w.baseline);
+                timewarp.entry(id.clone()).or_default().add_external(
+                    stamp.source,
+                    avg,
+                    n,
+                    w.baseline,
+                );
             }
         }
         self.timewarp = (!timewarp.is_empty()).then_some(timewarp);
@@ -561,10 +623,7 @@ impl Feed {
             match rx.try_recv() {
                 Ok(Update::Unavailable) => {
                     self.heroes = None;
-                    self.cards = None;
-                    self.warp = None;
                     self.builds = None;
-                    changed = true;
                 }
                 Ok(Update::Heroes(r)) => {
                     receive(&mut self.heroes, r);
@@ -583,11 +642,11 @@ impl Feed {
         self.builds.take_if(|(s, _)| now - s.updated > MAX_AGE);
         changed |= self
             .cards
-            .take_if(|(s, _)| now - s.updated > MAX_AGE)
+            .take_if(|(s, _)| now - s.updated > CARD_AGE)
             .is_some();
         changed |= self
             .warp
-            .take_if(|(s, _)| now - s.updated > MAX_AGE)
+            .take_if(|(s, _)| now - s.updated > CARD_AGE)
             .is_some();
         if changed {
             self.merge(tc);
@@ -611,35 +670,28 @@ impl Feed {
         if thread::Builder::new()
             .name("manacost".into())
             .spawn(move || {
-                let client = match Client::connect() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        log_error!("Manacost catalogue: {e}");
-                        let _ = tx.send(Update::Unavailable);
-                        return;
-                    }
+                let client = Client::connect()
+                    .map_err(|e| log_error!("Manacost catalogue: {e}"))
+                    .ok();
+                let update = if let Some(c) = &client {
+                    let result = dataset::<Heroes>(c, "heroes", &patch, heroes)
+                        .and_then(|v| v.map(|(s, h)| h.parse(s).map(|h| (s, h))).transpose());
+                    Update::Heroes(result)
+                } else {
+                    Update::Unavailable
                 };
-                let h = dataset::<Heroes>(&client, "heroes", &patch, heroes)
-                    .and_then(|v| v.map(|(s, h)| h.parse(s).map(|h| (s, h))).transpose());
-                if tx.send(Update::Heroes(h)).is_err() {
+                if tx.send(update).is_err() {
                     return;
                 }
-                let m = dataset::<Cards>(&client, "cards", &patch, cards).and_then(|v| {
-                    v.map(|(s, m)| m.parse(s, &aliases).map(|m| (s, m)))
-                        .transpose()
-                });
-                if tx.send(Update::Minions(m)).is_err() {
-                    return;
-                }
-                if tx
-                    .send(Update::Timewarp(warps(&client, &patch).map(Some)))
-                    .is_err()
+                let data = card_feeds(client.as_ref(), &patch, build, &aliases, cards);
+                if tx.send(Update::Minions(data.minions)).is_err()
+                    || tx.send(Update::Timewarp(data.warp)).is_err()
                 {
                     return;
                 }
-                let _ = tx.send(Update::Builds(
-                    builds::load(&client, &patch, &aliases).map(Some),
-                ));
+                if let Some(c) = client {
+                    let _ = tx.send(Update::Builds(builds::load(&c, &patch, &aliases).map(Some)));
+                }
             })
             .is_ok()
         {
@@ -664,6 +716,7 @@ mod tests {
     fn stamp() -> Stamp {
         let updated = OffsetDateTime::from_unix_timestamp(10).unwrap();
         Stamp {
+            source: CardSource::Manacost,
             updated,
             fetched: updated,
             count: 1,
@@ -785,6 +838,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires public Solo statistics, live patch and the local card catalogue"]
+    fn live_card_feeds_without_manacost() -> Result<(), Failure> {
+        let patch = LivePatch::fetch(&agent())?;
+        let aliases: Aliases = read_cache(Some(Path::new("target/release/bg-names-258741.json")))
+            .ok_or("missing catalogue")?;
+        let data = card_feeds(None, &patch, 258741, &aliases, None);
+        let (cards, m) = data.minions?.ok_or("missing minions")?;
+        let (warp, w) = data.warp?.ok_or("missing Timewarp")?;
+        println!(
+            "Direct: {} minions, {} Timewarp, updated {}",
+            m.len(),
+            w.rows.len(),
+            cards.updated
+        );
+        assert_eq!(cards.source, CardSource::Direct);
+        assert!(cards == warp && m.len() > 100 && w.rows.len() > 50);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires Manacost, live patch and the local card catalogue"]
     fn live_manacost() -> Result<(), Failure> {
         let client = Client::connect()?;
@@ -794,11 +867,16 @@ mod tests {
         let (stamp, h) = dataset::<Heroes>(&client, "heroes", &patch, None)?.unwrap();
         let h = h.parse(stamp)?;
         println!("{} heroes, mean {:.2}", h.rows.len(), h.baseline);
-        let (stamp, m) = dataset::<Cards>(&client, "cards", &patch, None)?.unwrap();
-        let m = m.parse(stamp, &aliases)?;
-        println!("{} minions with turn data", m.len());
-        let (_, w) = warps(&client, &patch)?;
-        println!("{} Timewarp, mean {:.2}", w.rows.len(), w.baseline);
+        let feeds = card_feeds(Some(&client), &patch, 258741, &aliases, None);
+        let (cards, m) = feeds.minions?.ok_or("missing minions")?;
+        let (warp, w) = feeds.warp?.ok_or("missing Timewarp")?;
+        println!("{:?} {} minions with turn data", cards.source, m.len());
+        println!(
+            "{:?} {} Timewarp, mean {:.2}",
+            warp.source,
+            w.rows.len(),
+            w.baseline
+        );
         let (_, builds) = builds::load(&client, &patch, &aliases)?;
         println!("{} compatible Manacost builds", builds.rows.len());
         assert!(builds.rows.iter().any(|b| b.tier.is_some()));

@@ -906,6 +906,7 @@ version = "0.4.1"
 dependencies = [
  "base64",
  "eframe",
+ "flate2",
  "global-hotkey",
  "image",
  "lzma-rust2",
