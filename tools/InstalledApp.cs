@@ -134,7 +134,7 @@ static class InstalledApp {
                         {"Publisher", "Rollbert"}, {"InstallLocation", home},
                         {"DisplayIcon", "\"" + exe + "\",0"}, {"UninstallString", Command(home)},
                         {"NoModify", 1}, {"NoRepair", 1}, {"Direct", direct ? 1 : 0},
-                        {"URLInfoAbout", "https://alen-ich.github.io/rollbert/"},
+                        {"URLInfoAbout", "https://imdemur.github.io/rollbert/"},
                         {"EstimatedSize", (int)((new FileInfo(exe).Length + new FileInfo(path).Length + 1023) / 1024)}
                     };
                     if (configurePowerLog.HasValue)

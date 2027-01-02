@@ -41,7 +41,8 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'alen-ich/rollbert'
+    # Pin the Rollbert repository, even when the owner changes their username.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.id == 1517738484
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -89,7 +90,7 @@ jobs:
         run: |
           python3 tools/sync_landing.py
           cd landing
-          git add -- index.html en/index.html assets/overlay-preview.jpg assets/overlay-preview-en.jpg
+          git add -- index.html en/index.html site.js assets/overlay-preview.jpg assets/overlay-preview-en.jpg
           if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Refresh fallback downloads and overlay previews"
             git push origin HEAD:gh-pages

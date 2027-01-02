@@ -11,7 +11,7 @@ Open **Настройки → Общие → Язык интерфейса** or 
 ## Start
 
 1. Close any previous overlay with `Ctrl+Shift+Q` (otherwise the global shortcuts conflict).
-2. Run [rollbert-setup.exe](https://github.com/alen-ich/rollbert/releases/latest/download/rollbert-setup.exe). Choose the installation folder and shortcuts. The [Windows download page](https://alen-ich.github.io/rollbert/en/#install) includes the SHA-256 checksum.
+2. Run [rollbert-setup.exe](https://github.com/imdemur/rollbert/releases/latest/download/rollbert-setup.exe). Choose the installation folder and shortcuts. The [Windows download page](https://imdemur.github.io/rollbert/en/#install) includes the SHA-256 checksum.
 3. Leave **Enable Hearthstone Power.log and remove the size limit** checked and click **Next → Install → Finish**. Setup configures logging even if **Launch Rollbert** is unchecked. Clear the logging checkbox to skip both changes. If Hearthstone is open, finish your match and restart the game. Start a Solo Battlegrounds match.
 
    Setup enables verbose logging in the `[Power]` section of `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config`. It sets `FileSizeLimit.Int=-1` under `[Log]` in `client.config` next to `Hearthstone.exe`. The size setting applies to that game installation and logs can grow over long sessions. Setup saves a `.rollbert-*.bak` copy beside each existing file it changes. Reinstalling with the same settings creates no extra backups.
@@ -54,7 +54,7 @@ Leave it off if you need the raw files for another tracker or replay analysis. C
 
 ### Error log
 
-Rollbert writes startup, network, file and crash errors to `%LOCALAPPDATA%\hs-bg-overlay\rollbert.log`. Open the folder with **Настройки → Диагностика → Открыть папку с логом ошибок** (**Settings → Diagnostics → Open error log folder**) and attach the file to a [bug report](https://github.com/alen-ich/rollbert/issues/new). The log stays on your PC and leaves out Power.log lines, but error messages may contain file paths with your Windows username. At 512 KB it is renamed to `rollbert.old.log`, replacing the previous copy. Identical errors are recorded once an hour.
+Rollbert writes startup, network, file and crash errors to `%LOCALAPPDATA%\hs-bg-overlay\rollbert.log`. Open the folder with **Настройки → Диагностика → Открыть папку с логом ошибок** (**Settings → Diagnostics → Open error log folder**) and attach the file to a [bug report](https://github.com/imdemur/rollbert/issues/new). The log stays on your PC and leaves out Power.log lines, but error messages may contain file paths with your Windows username. At 512 KB it is renamed to `rollbert.old.log`, replacing the previous copy. Identical errors are recorded once an hour.
 
 ### Uninstall Rollbert
 

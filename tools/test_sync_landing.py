@@ -15,11 +15,15 @@ class LandingTest(unittest.TestCase):
         (self.root / "assets").mkdir()
         self.ru = self.root / "index.html"
         self.en = self.root / "en/index.html"
+        self.script = self.root / "site.js"
+        self.script.write_text("https://api.github.com/repos/alen-ich/rollbert/releases/latest\n"
+                               "https://github.com/alen-ich/rollbert/releases/download/")
         self.release = dict(tag_name="v0.4.50", draft=False, prerelease=False, body="", assets=[])
         self.add_asset(INSTALLER.name, b"x" * 1_200_000)
         for lang, page in (("ru", self.ru), ("en", self.en)):
             page.write_text(
-                '/releases/download/v0.4.49/rollbert-setup.exe"' * 3
+                'https://github.com/alen-ich/rollbert/releases/download/v0.4.49/rollbert-setup.exe"' * 3
+                + 'https://alen-ich.github.io/rollbert/ https%3A%2F%2Falen-ich.github.io%2Frollbert%2F'
                 + '<span data-release-version>v0.4.49</span><span data-release-size>1</span>' * 2
                 + '<code id="hash">' + 'A' * 64 + '</code>'
                 + """<section data-layout='{}'><span id="preview-version">v0.4.49</span>"""
@@ -39,6 +43,17 @@ class LandingTest(unittest.TestCase):
         self.assertEqual(first.count(b"v0.4.50"), 5)
         sync(self.root, self.release, self.root)
         self.assertEqual(first, self.ru.read_bytes())
+
+    def test_move_static_downloads_and_live_release_lookup_together(self):
+        sync(self.root, self.release, self.root)
+        for page in (self.ru, self.en):
+            text = page.read_text(encoding="utf-8")
+            self.assertEqual(text.count(self.release["assets"][0]["browser_download_url"]), 3)
+            self.assertEqual(text.count("imdemur.github.io"), 2)
+        self.assertEqual(self.script.read_text().splitlines(), [
+            "https://api.github.com/repos/imdemur/rollbert/releases/latest",
+            "https://github.com/imdemur/rollbert/releases/download/",
+        ])
 
     def test_validate_both_previews_before_writing(self):
         layout = dict(size=[20, 20], build=[1, 1, 5, 5], shop=[2, 2, 6, 6], combat=[0, 0, 7, 7])

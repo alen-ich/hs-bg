@@ -7,6 +7,16 @@ from unittest.mock import patch
 import windows_release as release
 
 
+class ReleaseTargetTests(unittest.TestCase):
+    def test_clients_use_the_publisher_repository(self):
+        root = Path(__file__).resolve().parents[1]
+        for source in ("src/updates.rs", "tools/GitHubUpdate.cs"):
+            with self.subTest(source=source):
+                self.assertIn(f'"{release.REPO}"', (root / source).read_text(encoding="utf-8"))
+        if os.environ.get("GITHUB_REPOSITORY_ID") == "1517738484":
+            self.assertEqual(os.environ["GITHUB_REPOSITORY"], release.REPO)
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

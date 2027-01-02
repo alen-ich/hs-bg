@@ -11,7 +11,7 @@ import sys
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-REPO = "alen-ich/rollbert"
+REPO = "imdemur/rollbert"
 INSTALLER = Path("target/rollbert-setup.exe")
 CATALOGUE_SOURCE = f"https://github.com/{REPO}/releases/download/v0.4.1/HS-BG-Overlay-Windows-x64.zip"
 PREVIEWS = {"ru": Path("target/overlay-preview.jpg"), "en": Path("target/overlay-preview-en.jpg")}
@@ -143,13 +143,11 @@ def publish(tag, commit, digest, previews=""):
         existing = api("releases", tag_name=tag, target_commitish=commit, draft=True,
                        name=f"Rollbert {tag[1:]}",
                        body=f"Windows x64 · [Скачать / Download rollbert-setup.exe](https://github.com/{REPO}/releases/download/{tag}/{INSTALLER.name}) · "
-                            "[Установка / Installation](https://alen-ich.github.io/rollbert/#install)\n\n"
-                            "Установщик и приложение при первом запуске выбирают язык по языку Windows. Сохранённый язык не меняется. "
-                            "Старые Power.log теперь удаляются, только если включить это в настройках. После обновления очистка выключена, даже если раньше работала. "
-                            "Ошибки пишутся в rollbert.log на вашем ПК. Папку с ним можно открыть в настройках.\n\n"
-                            "Setup and the app now pick their first-run language from Windows. Your saved language stays the same. "
-                            "Old Power.log files are deleted only if you turn that on in Settings. Cleanup is off after this update, even if it was on before. "
-                            "Errors are written to rollbert.log on your PC. Open its folder from Settings.\n\n"
+                            "[Установка / Installation](https://imdemur.github.io/rollbert/#install)\n\n"
+                            "В настройках теперь восемь разделов, предпросмотр оверлея и отдельная вкладка виджетов. "
+                            "При обновлении ваши профили сохранятся.\n\n"
+                            "Settings now has eight sections, a live overlay preview and a dedicated Widgets tab. "
+                            "Your existing profiles carry over.\n\n"
                             f"Commit: {commit}")
     subprocess.run(["gh", "release", "upload", tag, *map(str, files), "--repo", REPO, "--clobber"], check=True)
     endpoint = f"releases/{existing['id']}"

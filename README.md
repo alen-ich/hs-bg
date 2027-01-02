@@ -1,6 +1,6 @@
 # Rollbert
 
-[Rollbert website](https://alen-ich.github.io/rollbert/)
+[Rollbert website](https://imdemur.github.io/rollbert/)
 
 <img src="branding/rollbert/rollbert.png" alt="" width="112" align="right">
 
@@ -10,7 +10,7 @@ After the match, open **History** to review your decisions turn by turn.
 
 ## Quick start
 
-1. [Download Rollbert for Windows](https://alen-ich.github.io/rollbert/en/#install) and run `rollbert-setup.exe`. Windows may warn you because the installer is unsigned.
+1. [Download Rollbert for Windows](https://imdemur.github.io/rollbert/en/#install) and run `rollbert-setup.exe`. Windows may warn you because the installer is unsigned.
 2. Leave **Enable Hearthstone Power.log and remove the size limit** checked so tips keep working through long matches. Windows may ask for permission to update the game folder. If Hearthstone is open, restart it after your match.
 3. Start a Solo Battlegrounds match. The overlay appears when Hearthstone has focus.
 
