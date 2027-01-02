@@ -3087,6 +3087,7 @@ impl Overlay {
                 &mut self.settings.nav_collapsed,
                 connected,
                 self.settings.enabled,
+                &mut self.updates,
             );
             egui::CentralPanel::default()
                 .frame(
@@ -3097,7 +3098,6 @@ impl Overlay {
                 .show(ctx, |ui| {
                     hud::style(ui, &self.settings, 1.);
                     ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
-                    self.updates.show(ui, self.main_tab == MainTab::Settings);
                     if self.main_tab == MainTab::Builds {
                         self.companion_meta(ui);
                         return;

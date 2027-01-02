@@ -268,78 +268,150 @@ impl Updates {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, settings: bool) {
-        if !settings
-            && (self.deferred
-                || !matches!(
-                    self.state,
-                    State::Checking | State::Downloading | State::Ready(_) | State::DownloadFailed
-                ))
-        {
-            return;
+    #[cfg(test)]
+    pub(crate) fn current() -> Self {
+        Self {
+            state: State::Current,
+            worker: None,
+            next: Instant::now() + CHECK_INTERVAL,
+            deferred: false,
+            restart: false,
         }
-        ui.horizontal_wrapped(|ui| {
-            if settings {
-                ui.strong(tr!("Обновления", "Updates"));
-                ui.label(format!("v{VERSION}"));
-            }
-            match &self.state {
-                State::Checking => {
-                    ui.spinner();
-                    ui.label(tr!("Проверяем обновления…", "Checking for updates…"));
-                }
-                State::Downloading | State::Available(_) => {
-                    ui.spinner();
-                    ui.label(tr!("Загрузка и проверка…", "Downloading and verifying…"));
-                }
-                State::Ready(stage) => {
-                    ui.strong(tf!("Обновление {} готово", "Update {} is ready", stage.tag));
-                    if ui
-                        .button(tr!("Перезапустить Rollbert", "Restart Rollbert"))
-                        .clicked()
-                    {
-                        match std::env::current_exe().and_then(|exe| {
-                            Command::new(&stage.path)
-                                .arg("--restart-update")
-                                .arg(std::process::id().to_string())
-                                .arg(exe)
-                                .current_dir(stage.path.parent().unwrap())
-                                .spawn()
-                        }) {
-                            Ok(_) => self.restart = true,
-                            Err(e) => {
-                                log_error!("Installer: {e}");
-                                self.state = State::DownloadFailed;
-                            }
-                        }
-                    } else if !self.deferred && ui.button(tr!("Позже", "Later")).clicked() {
-                        self.deferred = true;
-                    }
-                }
-                State::Current | State::Failed | State::DownloadFailed => {
-                    if matches!(self.state, State::DownloadFailed) {
-                        ui.label(tr!(
-                            "Не удалось подготовить обновление",
-                            "Could not prepare the update"
-                        ));
-                    } else if matches!(self.state, State::Failed) {
-                        ui.label(tr!("Обновление недоступно", "Update unavailable"));
-                    } else {
-                        ui.label(tr!("Новых версий нет", "Up to date"));
-                    }
-                    if ui.button(tr!("Проверить", "Check now")).clicked() {
-                        *self = Self::start();
-                    }
-                }
-            }
-            if settings {
+    }
+
+    pub(crate) fn sidebar(&mut self, ui: &mut egui::Ui, rail: bool) {
+        use crate::hud::{GOLD, GREEN, MUTED, TEXT};
+        use egui::{Align, Layout, RichText, vec2};
+        let width = ui.available_width();
+        let size = vec2(width, if rail { 54. } else { 82. });
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing = vec2(4., 3.);
+            ui.spacing_mut().button_padding = vec2(6., 4.);
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(13.));
+            let version = |ui: &mut egui::Ui| {
+                let label = format!("v{VERSION}");
+                let mut font = egui::FontId::proportional(if rail { 12. } else { 13. });
+                let measured = ui
+                    .painter()
+                    .layout_no_wrap(label.clone(), font.clone(), TEXT)
+                    .size()
+                    .x;
+                font.size *= ((ui.available_width() - 2.) / measured).min(1.);
                 ui.hyperlink_to(
-                    "GitHub Releases",
+                    RichText::new(label).font(font),
                     format!("https://github.com/{REPO}/releases"),
-                );
+                )
+                .on_hover_text("GitHub Releases");
+            };
+            if rail {
+                version(ui);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr!("Обновления", "Updates"))
+                            .font(crate::hud::semibold(14.))
+                            .color(TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), version);
+                });
+            }
+            let (status, color) = match &self.state {
+                State::Checking => (tr!("Проверяем…", "Checking…"), MUTED),
+                State::Downloading | State::Available(_) => {
+                    (tr!("Загружаем…", "Downloading…"), MUTED)
+                }
+                State::Current => (tr!("Новых версий нет", "Up to date"), MUTED),
+                State::Failed => (tr!("Ошибка проверки", "Check failed"), GOLD),
+                State::DownloadFailed => (tr!("Ошибка загрузки", "Download failed"), GOLD),
+                State::Ready(stage) => {
+                    let text = tf!("Готово · {}", "Ready · {}", stage.tag);
+                    if rail {
+                        ui.spacing_mut().button_padding.x = 15.;
+                        ui.menu_button(RichText::new("↑").size(17.).color(GREEN), |ui| {
+                            ui.spacing_mut().button_padding.x = 6.;
+                            ui.set_width(172.);
+                            ui.label(&text);
+                            self.restart_controls(ui);
+                        })
+                        .response
+                        .on_hover_text(text);
+                    } else {
+                        ui.label(RichText::new(text).size(13.).color(GREEN));
+                        self.restart_controls(ui);
+                    }
+                    return;
+                }
+            };
+            if !rail {
+                ui.label(RichText::new(status).size(13.).color(color));
+            }
+            if matches!(
+                self.state,
+                State::Checking | State::Downloading | State::Available(_)
+            ) {
+                ui.spinner().on_hover_text(status);
+            } else {
+                let check = tr!("Проверить", "Check now");
+                let label = if rail {
+                    RichText::new("⟳").size(16.).color(color)
+                } else {
+                    RichText::new(check).color(TEXT)
+                };
+                if ui
+                    .add_sized([width, 28.], egui::Button::new(label))
+                    .on_hover_text(format!("{status} · {check}"))
+                    .clicked()
+                {
+                    *self = Self::start();
+                }
             }
         });
-        ui.separator();
+    }
+
+    fn restart_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let State::Ready(stage) = &self.state else {
+                return;
+            };
+            let later = 62.;
+            let width = ui.available_width()
+                - if self.deferred {
+                    0.
+                } else {
+                    later + ui.spacing().item_spacing.x
+                };
+            if ui
+                .add_sized(
+                    [width, 28.],
+                    egui::Button::new(tr!("Перезапуск", "Restart")),
+                )
+                .on_hover_text(tr!("Перезапустить Rollbert", "Restart Rollbert"))
+                .clicked()
+            {
+                match std::env::current_exe().and_then(|exe| {
+                    Command::new(&stage.path)
+                        .arg("--restart-update")
+                        .arg(std::process::id().to_string())
+                        .arg(exe)
+                        .current_dir(stage.path.parent().unwrap())
+                        .spawn()
+                }) {
+                    Ok(_) => self.restart = true,
+                    Err(e) => {
+                        log_error!("Installer: {e}");
+                        self.state = State::DownloadFailed;
+                    }
+                }
+            } else if !self.deferred
+                && ui
+                    .add_sized([later, 28.], egui::Button::new(tr!("Позже", "Later")))
+                    .clicked()
+            {
+                self.deferred = true;
+            }
+        });
     }
 }
 
@@ -419,6 +491,67 @@ mod tests {
             updates.poll_with(prepare.clone());
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn sidebar_keeps_version_and_restart_controls_above_connection_status() {
+        use crate::{
+            companion,
+            i18n::{self, Language},
+        };
+        for language in [Language::Russian, Language::English] {
+            i18n::set(language);
+            for mut collapsed in [false, true] {
+                let ctx = egui::Context::default();
+                crate::hud::install(&ctx);
+                let mut updates = Updates::current();
+                updates.state = State::Ready(Staged {
+                    tag: "v0.4.123".into(),
+                    path: PathBuf::new(),
+                    _lock: File::open("Cargo.toml").unwrap(),
+                });
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820., 420.));
+                let mut tab = companion::MainTab::Settings;
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        companion::sidebar(ctx, &mut tab, &mut collapsed, true, true, &mut updates);
+                    },
+                );
+                let mut labels = std::collections::HashMap::new();
+                for shape in out.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        let bounds = t.visual_bounding_rect();
+                        assert!(
+                            rect.contains_rect(bounds) && shape.clip_rect.contains_rect(bounds)
+                        );
+                        assert!(!t.galley.elided);
+                        labels.insert(t.galley.text().to_owned(), bounds);
+                    }
+                }
+                let version = labels[&format!("v{VERSION}")];
+                if collapsed {
+                    assert!(version.bottom() < labels["↑"].top());
+                } else {
+                    let restart = labels[tr!("Перезапуск", "Restart")];
+                    let later = labels[tr!("Позже", "Later")];
+                    assert!(
+                        restart.left() >= 10.
+                            && restart.right() < later.left()
+                            && later.right() <= 182.
+                    );
+                    assert!(version.bottom() < restart.top());
+                    assert!(
+                        restart.bottom() < labels[tr!("Игра подключена", "Game connected")].top()
+                    );
+                }
+                assert!(!updates.restart);
+            }
+        }
+        i18n::set(Language::Russian);
     }
 
     #[test]

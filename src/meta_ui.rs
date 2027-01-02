@@ -447,15 +447,28 @@ impl Browser {
                 ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
             ui.painter().rect_filled(row, 8, tint(SURFACE, GOLD, 8));
             draw_star(ui, row.left_center() + vec2(21., 0.), true, false);
-            let button =
-                Rect::from_center_size(row.right_center() - vec2(60., 0.), vec2(108., 32.));
-            let text = Rect::from_min_max(row.min + vec2(42., 0.), row.max - vec2(120., 0.));
+            let unpin = tr!("Открепить", "Unpin");
+            let width = (ui
+                .painter()
+                .layout_no_wrap(
+                    unpin.into(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    TEXT,
+                )
+                .size()
+                .x
+                + 2. * ui.spacing().button_padding.x
+                + 4.)
+                .ceil()
+                .max(108.);
+            let button = Rect::from_center_size(
+                row.right_center() - vec2(6. + width / 2., 0.),
+                vec2(width, 32.),
+            );
+            let text = Rect::from_min_max(row.min + vec2(42., 0.), row.max - vec2(width + 12., 0.));
             text_line(ui, text, &label, semibold(15.), TEXT, false);
             response.on_hover_text(label);
-            if ui
-                .put(button, egui::Button::new(tr!("Открепить", "Unpin")))
-                .clicked()
-            {
+            if ui.put(button, egui::Button::new(unpin)).clicked() {
                 pin = Some(title.to_owned());
             }
         }
@@ -544,12 +557,32 @@ impl Browser {
             self.tier = None;
         }
         let before = (self.query.clone(), self.tier.clone(), v.grid);
-        let wide = ui.available_width() > 640.;
+        let modes = [(true, tr!("Сетка", "Grid")), (false, tr!("Список", "List"))];
+        let font = FontId::proportional(14.);
+        let label_width = modes
+            .iter()
+            .map(|(_, name)| {
+                ui.painter()
+                    .layout_no_wrap((*name).into(), font.clone(), TEXT)
+                    .size()
+                    .x
+                    .ceil()
+            })
+            .fold(0., f32::max);
+        let height = (ui.text_style_height(&egui::TextStyle::Body) + 14.)
+            .ceil()
+            .max(34.);
+        let gap = ui.spacing().item_spacing.x;
+        let clear = height.max(ui.spacing().interact_size.x);
+        // The icon occupies the first 26 points. Reserve a right inset as well.
+        let full_width = 26. + label_width + 12.;
+        let wide = ui.available_width() >= 180. + clear + 2. * full_width + 4. * gap;
+        let mode_width = if wide { full_width } else { height };
         ui.horizontal(|ui| {
-            let field = (ui.available_width() - if wide { 208. } else { 116. }).max(110.);
+            let field = (ui.available_width() - clear - 2. * mode_width - 4. * gap).max(80.);
             let field_left = ui.cursor().left();
             let search = ui.add_sized(
-                [field, 34.],
+                [field, height],
                 egui::TextEdit::singleline(&mut self.query)
                     .background_color(RAISED)
                     .margin(egui::Margin {
@@ -577,22 +610,19 @@ impl Browser {
                 .line_segment([lens + vec2(3.6, 3.6), lens + vec2(8., 8.)], ink);
             if !self.query.is_empty() {
                 if ui
-                    .add_sized([26., 32.], egui::Button::new("×"))
+                    .add_sized([clear, height], egui::Button::new("×"))
                     .on_hover_text(tr!("Очистить поиск", "Clear search"))
                     .clicked()
                 {
                     self.query.clear();
                 }
             } else {
-                ui.allocate_space(vec2(26., 32.));
+                ui.allocate_space(vec2(clear, height));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (grid, name) in [(true, tr!("Сетка", "Grid")), (false, tr!("Список", "List"))]
-                {
-                    let (r, resp) = ui.allocate_exact_size(
-                        vec2(if wide { 76. } else { 30. }, 34.),
-                        Sense::click(),
-                    );
+                for (grid, name) in modes {
+                    let (r, resp) =
+                        ui.allocate_exact_size(vec2(mode_width, height), Sense::click());
                     if resp.clicked() {
                         v.grid = grid;
                     }
@@ -609,7 +639,12 @@ impl Browser {
                             SURFACE
                         },
                     );
-                    let c = r.left_center() + vec2(15., 0.);
+                    let label = ui.painter().layout_no_wrap(name.into(), font.clone(), fg);
+                    let c = if wide {
+                        r.center() - vec2((label.size().x + 5.) / 2., 0.)
+                    } else {
+                        r.center()
+                    };
                     if grid {
                         for x in [-3., 3.] {
                             for y in [-3., 3.] {
@@ -629,13 +664,8 @@ impl Browser {
                         }
                     }
                     if wide {
-                        ui.painter().text(
-                            c + vec2(11., 0.),
-                            Align2::LEFT_CENTER,
-                            name,
-                            FontId::proportional(14.),
-                            fg,
-                        );
+                        let pos = c + vec2(11., -label.mesh_bounds.center().y);
+                        ui.painter().galley(pos, label, fg);
                     }
                     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(name);
@@ -674,7 +704,7 @@ impl Browser {
                     },
                 ));
                 if ui
-                    .add_sized([if t.is_none() { 56. } else { 36. }, 27.], btn)
+                    .add(btn.min_size(vec2(if t.is_none() { 56. } else { 36. }, 27.)))
                     .clicked()
                 {
                     self.tier = t.map(str::to_owned);
@@ -1180,6 +1210,111 @@ mod tests {
     }
 
     #[test]
+    fn companion_buttons_keep_text_inside_their_controls() {
+        use crate::i18n::{self, Language};
+        let art = Art::new(None);
+        let feed = BuildsFeed::sample(vec![sample_build()]);
+        for language in [Language::Russian, Language::English] {
+            i18n::set(language);
+            for (width, height, mut collapsed) in [
+                (520., 420., false),
+                (820., 420., false),
+                (1080., 740., false),
+                (1080., 420., true),
+            ] {
+                let ctx = egui::Context::default();
+                hud::install(&ctx);
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+                let mut tab = companion::MainTab::Builds;
+                let mut updates = crate::updates::Updates::current();
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        companion::sidebar(ctx, &mut tab, &mut collapsed, true, true, &mut updates);
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(22, 18)))
+                            .show(ctx, |ui| {
+                                hud::style(
+                                    ui,
+                                    &crate::settings::Settings {
+                                        font_size: 19,
+                                        ..Default::default()
+                                    },
+                                    1.,
+                                );
+                                ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                let mut v = View {
+                                    feed: &feed,
+                                    hero: None,
+                                    shop: None,
+                                    lobby: None,
+                                    art: &art,
+                                    pin: Some("Magnetic engine"),
+                                    grid: false,
+                                };
+                                let mut browser = Browser {
+                                    query: "Magnetic".into(),
+                                    ..Default::default()
+                                };
+                                let available = ui.available_width();
+                                browser.show(ui, &mut v);
+                                assert!(
+                                    ui.min_rect().width() <= available + 1.,
+                                    "{width} {} > {available}",
+                                    ui.min_rect().width()
+                                );
+                            });
+                    },
+                );
+                let find = |name: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == name => {
+                                let rect = t.visual_bounding_rect();
+                                assert!(
+                                    !t.galley.elided
+                                        && screen.contains_rect(rect)
+                                        && s.clip_rect.contains_rect(rect),
+                                    "{name} {rect:?} {:?}",
+                                    s.clip_rect
+                                );
+                                Some(rect)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {name} at {width}"))
+                };
+                let version = find(concat!("v", env!("CARGO_PKG_VERSION")));
+                if width >= 820. && !collapsed {
+                    let check = find(tr!("Проверить", "Check now"));
+                    assert!(version.bottom() < check.top());
+                    assert!(check.bottom() < find(tr!("Игра подключена", "Game connected")).top());
+                    assert!(find(tr!("Настройки", "Settings")).bottom() < version.top());
+                }
+                if width >= 820. {
+                    for mode in [tr!("Список", "List"), tr!("Сетка", "Grid")] {
+                        let label = find(mode);
+                        assert!(
+                            out.shapes.iter().any(|s| {
+                                matches!(&s.shape, egui::Shape::Rect(r)
+                                if r.rect.width() < 120. && r.rect.shrink(4.).contains_rect(label)
+                                && (r.rect.center().y - label.center().y).abs() <= 1.)
+                            }),
+                            "{mode} {label:?}"
+                        );
+                    }
+                }
+                find(tr!("Открепить", "Unpin"));
+            }
+        }
+        i18n::set(Language::Russian);
+    }
+
+    #[test]
     fn sidebar_and_expanded_comps_fit_both_window_sizes() {
         let art = Art::new(None);
         let feed = BuildsFeed::sample(vec![sample_build()]);
@@ -1208,7 +1343,7 @@ mod tests {
                         ..Default::default()
                     };
                     let _ = ctx.run(input, |ctx| {
-                        companion::sidebar(ctx, &mut tab, &mut collapsed, false, true);
+                        companion::sidebar(ctx, &mut tab, &mut collapsed, false, true, &mut crate::updates::Updates::current());
                         egui::CentralPanel::default()
                             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(22, 18)))
                             .show(ctx, |ui| {

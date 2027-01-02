@@ -42,14 +42,15 @@ impl Choice {
     }
 
     pub(super) fn display_reason(&self) -> String {
-        if !crate::i18n::english() {
-            return self.reason.clone();
-        }
-        // Historical episodes store the exact observation, including the balance.
-        let Some((why, left)) = self.reason.split_once(" Останется ") else {
+        // The comparison displays the balance separately. Keep older free-form
+        // observations intact when they don't have the recorded suffix.
+        let Some((why, _)) = self.reason.split_once(" Останется ") else {
             return self.reason.clone();
         };
-        let why = match why {
+        if !crate::i18n::english() {
+            return why.into();
+        }
+        match why {
             "Заклинание попадёт в руку." => "The spell goes to hand.",
             "Собирает триплет." => "Completes a triple.",
             "Собирает пару." => "Makes a pair.",
@@ -62,9 +63,9 @@ impl Choice {
                 "The next refresh unlocks the new Tier."
             }
             "Сила героя без выбора цели." => "Untargeted Hero Power.",
-            _ => return self.reason.clone(),
-        };
-        format!("{why} {} gold left.", left.trim_end_matches(" зол."))
+            _ => why,
+        }
+        .into()
     }
 }
 

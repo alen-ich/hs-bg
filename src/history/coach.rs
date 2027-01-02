@@ -5,6 +5,9 @@ use crate::{
 };
 use eframe::egui;
 
+mod exercise;
+pub(super) use exercise::exercise;
+
 pub(super) const VERSION: u8 = 1;
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Decision {
@@ -459,97 +462,6 @@ pub(super) fn playable(e: &super::episode::Episode) -> bool {
     e.rules == VERSION && e.choices.len() >= 2 && e.picked < e.choices.len()
 }
 
-pub(super) fn exercise(
-    ui: &mut Ui,
-    r: &Record,
-    t: &Turn,
-    e: &super::episode::Episode,
-    answer: &mut Option<usize>,
-) {
-    ui.strong(tf!(
-        "{} · ход {} · {} зол.",
-        "{} · turn {} · {} gold",
-        crate::i18n::card(&r.hero_id, &r.hero),
-        t.turn,
-        e.gold
-    ));
-    hud::small(
-        ui,
-        tf!(
-            "По журналу · версия игры {} · правила разбора {}",
-            "From log · game build {} · review rules {}",
-            r.build.unwrap_or_default(),
-            e.rules
-        ),
-    );
-    ui.label(if e.board.is_empty() {
-        tr!("Стол пуст", "Empty board").into()
-    } else {
-        e.board
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let id = e
-                    .board_ids
-                    .get(i)
-                    .and_then(Option::as_deref)
-                    .unwrap_or_default();
-                let v = v.trim();
-                if let Some((name, stats)) = v.rsplit_once(' ')
-                    && stats.contains('/')
-                {
-                    format!("{} {stats}", crate::i18n::card(id, name))
-                } else {
-                    crate::i18n::card(id, v)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" · ")
-    });
-    ui.label(tr!(
-        "Что выбрать из доступных вариантов?",
-        "Which option would you choose?"
-    ));
-    for (j, c) in e.choices.iter().enumerate() {
-        let prefix = c.slot.map_or(String::new(), |s| format!("№{s} · "));
-        if ui
-            .add_enabled(
-                answer.is_none(),
-                egui::Button::new(tf!(
-                    "{prefix}{} · {} зол.",
-                    "{prefix}{} · {} gold",
-                    c.display_name(),
-                    c.cost
-                )),
-            )
-            .clicked()
-        {
-            *answer = Some(j);
-        }
-    }
-    if let Some(answer) = *answer {
-        for (j, c) in e.choices.iter().enumerate() {
-            let label = match (j == e.picked, j == answer) {
-                (true, true) => tr!("Совпало с игрой", "Same as in game"),
-                (true, false) => tr!("В игре", "In game"),
-                (false, true) => tr!("Сейчас", "Now"),
-                _ => tr!("Альтернатива", "Alternative"),
-            };
-            ui.label(format!(
-                "{label} · {}. {}",
-                c.display_name(),
-                c.display_reason()
-            ));
-        }
-        hud::small(
-            ui,
-            tr!(
-                "Это сравнение доступных действий. Итог боя не учитывается.",
-                "This compares available actions. Combat outcome is excluded."
-            ),
-        );
-    }
-}
 fn review_links(
     ui: &mut Ui,
     key: &str,
@@ -585,6 +497,7 @@ impl Trainer {
     pub(super) fn panel(
         &mut self,
         ui: &mut Ui,
+        art: &crate::art::Art,
         games: &super::Games<'_>,
         goal: &mut Option<usize>,
         review: &mut Option<super::browser::Review>,
@@ -686,7 +599,7 @@ impl Trainer {
             if self.exercise {
                 surface().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    exercise(ui, r, t, e, &mut self.answer);
+                    exercise(ui, art, r, t, e, &mut self.answer);
                     if self.answer.is_some()
                         && cases.len() > 1
                         && ui.button(tr!("Следующий эпизод", "Next example")).clicked()
