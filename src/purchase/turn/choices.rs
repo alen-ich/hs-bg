@@ -278,15 +278,32 @@ impl Advice<'_> {
                 .short_power
                 .as_ref()
                 .is_some_and(|p| p.card_id == power::EMBRACE_YOUR_RAGE))
-            && let Some(h @ SellForPower { sell, second, .. }) =
-                power::sell_for_power(s, self.focus)
+            && let Some(
+                h @ SellForPower {
+                    sell,
+                    second,
+                    cost,
+                    left,
+                    ..
+                },
+            ) = power::sell_for_power(s, self.focus)
         {
             let mut value = if second.is_some() { 1.6 } else { 2.3 };
+            // Keep the same power valuation when the planned play has
+            // reached the board and the game confirms the sale option.
+            if second.is_none() && crate::purchase::sale::token(sell).is_some() {
+                let mut funded = s.clone();
+                funded.board.retain(|c| c.entity_id != sell.entity_id);
+                super::economy::refresh(&mut funded, cost + left);
+                if let Some((_, score)) = self.activation(&funded) {
+                    value = score;
+                }
+            }
             let total = crate::strength::total(&s.board).unwrap_or_default().max(1.);
             for c in std::iter::once(sell).chain(second) {
                 if let Ok(sale) = crate::purchase::sale::assess(s, c, self.focus) {
-                    if sale.droplet {
-                        value += 1.4;
+                    if let Some(token) = sale.token {
+                        value += (token.strength() * 0.55).min(1.4);
                     }
                     value -= (sale.cost(self.focus) / total * 3.).clamp(-0.3, 1.0);
                 }

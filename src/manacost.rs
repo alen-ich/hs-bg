@@ -385,7 +385,10 @@ impl Cards {
                     continue;
                 };
                 if turns
-                    .insert(turn, Delta::new(other - avg, t.total_played, t.total_other))
+                    .insert(
+                        turn,
+                        Delta::new(avg, other - avg, t.total_played, t.total_other),
+                    )
                     .is_some()
                 {
                     return Err("Duplicate Manacost card turn".into());
@@ -533,29 +536,17 @@ impl Feed {
         self.pending.is_some() && self.heroes.is_none()
     }
 
-    pub(crate) fn status(&self) -> Option<String> {
-        let mut sources = Vec::new();
-        if self.community.is_some() {
-            sources.push("TavernCompass");
-        }
-        let cards = [
-            self.cards.as_ref().map(|(s, _)| s.source),
-            self.warp.as_ref().map(|(s, _)| s.source),
-        ];
-        if self.heroes.is_some()
+    pub(crate) fn status(&self) -> Option<&'static str> {
+        if self.community.is_some()
+            || self.heroes.is_some()
             || self.builds.is_some()
-            || cards.contains(&Some(CardSource::Manacost))
+            || self.cards.is_some()
+            || self.warp.is_some()
         {
-            sources.push("Manacost");
+            return Some(tr!("Статистика загружена", "Stats loaded"));
         }
-        if cards.contains(&Some(CardSource::Direct)) {
-            sources.push(tr!("Напрямую", "Direct"));
-        }
-        if sources.is_empty() {
-            return (self.request.is_some() && self.pending.is_none())
-                .then(|| tr!("Статистика недоступна", "Stats unavailable").into());
-        }
-        Some(tf!("Статистика · {}", "Stats · {}", sources.join(", ")))
+        (self.request.is_some() && self.pending.is_none())
+            .then(|| tr!("Статистика недоступна", "Stats unavailable"))
     }
 
     fn merge(&mut self, tc: Option<&Report>) {
@@ -779,21 +770,16 @@ mod tests {
     }
 
     #[test]
-    fn waiting_status_lists_sources_once_including_direct_fallback() {
+    fn waiting_status_reports_availability_without_provider_names() {
         let mut feed = Feed::default();
         assert_eq!(feed.status(), None);
         feed.community = Some(stamp().updated);
-        assert_eq!(feed.status().as_deref(), Some("Статистика · TavernCompass"));
+        assert_eq!(feed.status(), Some("Статистика загружена"));
+        feed.community = None;
         feed.cards = Some((stamp(), Default::default()));
-        assert_eq!(
-            feed.status().as_deref(),
-            Some("Статистика · TavernCompass, Manacost")
-        );
+        assert_eq!(feed.status(), Some("Статистика загружена"));
         feed.cards.as_mut().unwrap().0.source = CardSource::Direct;
-        assert_eq!(
-            feed.status().as_deref(),
-            Some("Статистика · TavernCompass, Напрямую")
-        );
+        assert_eq!(feed.status(), Some("Статистика загружена"));
     }
 
     #[test]
@@ -820,15 +806,13 @@ mod tests {
             ..Default::default()
         };
         assert!(meta.signal(&card, 3).unwrap().weight() < 0.);
-        assert_eq!(
-            meta.signal(&card, 3).unwrap().label(),
-            "Результаты ниже среднего"
-        );
+        assert_eq!(meta.signal(&card, 3).unwrap().label(), "Среднее место 4,50");
         assert!(meta.signal(&card, 4).is_none());
         meta.by_card
-            .insert("M".into(), (2, Delta::new(0.5, 500, 500)));
+            .insert("M".into(), (2, Delta::new(3.8, 0.5, 500, 500)));
         assert_eq!(meta.signal(&card, 3).unwrap().weight(), 0.);
-        assert_eq!(meta.signal(&card, 3).unwrap().label(), "Средние результаты");
+        assert_eq!(meta.signal(&card, 3).unwrap().label(), "Среднее место 4,15");
+        assert_eq!(meta.signal(&card, 4).unwrap().label(), "Среднее место 3,80");
         assert!(meta.signal(&card, 4).unwrap().weight() > 0.);
         card.tavern_tier = Some(1);
         assert!(meta.signal(&card, 3).is_none());

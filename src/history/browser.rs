@@ -202,7 +202,7 @@ impl History {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     self.trainer
-                        .panel(ui, &games, &mut goal, &mut browser.review)
+                        .panel(ui, art, &games, &mut goal, &mut browser.review)
                 })
                 .inner;
             if !practicing {

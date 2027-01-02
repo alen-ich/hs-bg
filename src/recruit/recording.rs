@@ -1,6 +1,6 @@
 //! Local Solo combat corpus. Only typed simulation inputs and combat events cross
 //! the writer boundary. Log lines, names and the game seed stay in the parser.
-use super::{CardKind, RecruitLog, ReplayOutcome, number};
+use super::{CardKind, RecruitLog, ReplayOutcome, block_entity, number};
 use crate::{battle::Opening, hero_log::MatchLog};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -195,7 +195,7 @@ impl Recorder {
             else {
                 return;
             };
-            let Some(id) = number(event, "id=").or_else(|| number(event, "Entity=")) else {
+            let Some(id) = block_entity(event) else {
                 return;
             };
             if self
@@ -241,7 +241,7 @@ impl Recorder {
         {
             last.target = number(event, "value=").unwrap_or(0);
         } else if event.starts_with("BLOCK_START BlockType=TRIGGER ")
-            && let Some(id) = number(event, "id=").or_else(|| number(event, "Entity="))
+            && let Some(id) = block_entity(event)
             && let Some(card) = log.entities.get(&id).and_then(|c| c.card_id.as_ref())
             && !card.starts_with("PET_")
             && !card.starts_with("TB_BaconShop_8P_PlayerE")

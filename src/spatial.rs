@@ -33,6 +33,11 @@ pub(crate) fn field_height(game: Rect) -> f32 {
     game.height().min(game.width() * 0.75)
 }
 
+pub(crate) fn tavern_action(game: Rect, offset: f32) -> Rect {
+    let center = game.center() + Vec2::new(offset, -0.463) * field_height(game);
+    Rect::from_center_size(center, Vec2::new(120., 36.))
+}
+
 /// Keep panels outside the leaderboard, tavern controls, card rows, timer
 /// and resource tray. Prefer the requested side, then the wider gutter.
 pub(crate) fn gutter(game: Rect, right: bool, min_width: f32) -> Option<Rect> {

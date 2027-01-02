@@ -174,12 +174,19 @@ fn icon(ui: &Ui, tab: MainTab, c: Pos2, col: Color32) {
         }
     }
 }
+fn nav_label(ui: &Ui, row: Rect, inset: f32, name: &str, font: FontId, color: Color32) {
+    let text = ui.painter().layout_no_wrap(name.into(), font, color);
+    let pos = row.left_center() + vec2(inset, -text.mesh_bounds.center().y);
+    ui.painter().galley(pos, text, color);
+}
+
 pub(crate) fn sidebar(
     ctx: &egui::Context,
     tab: &mut MainTab,
     collapsed: &mut bool,
     connected: bool,
     enabled: bool,
+    updates: &mut crate::updates::Updates,
 ) {
     let narrow = ctx.screen_rect().width() < 820.;
     let rail = narrow || *collapsed;
@@ -193,12 +200,12 @@ pub(crate) fn sidebar(
                 .inner_margin(10),
         )
         .show(ctx, |ui| {
-            let short = ui.available_height() < 510.;
+            let short = ui.available_height() < 540.;
             if short {
                 ui.spacing_mut().item_spacing.y = 2.;
             }
             let (head, _) = ui.allocate_exact_size(
-                vec2(ui.available_width(), if short { 48. } else { 63. }),
+                vec2(ui.available_width(), if short { 38. } else { 63. }),
                 Sense::hover(),
             );
             brand(ui, head, rail);
@@ -210,12 +217,12 @@ pub(crate) fn sidebar(
                 MainTab::Settings,
             ] {
                 if item == MainTab::Settings {
-                    ui.add_space(6.);
+                    ui.add_space(if short { 1. } else { 6. });
                     ui.separator();
-                    ui.add_space(6.);
+                    ui.add_space(if short { 1. } else { 6. });
                 }
                 let (r, resp) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), if short { 36. } else { 44. }),
+                    vec2(ui.available_width(), if short { 32. } else { 44. }),
                     Sense::click(),
                 );
                 if resp.clicked() {
@@ -233,9 +240,10 @@ pub(crate) fn sidebar(
                 }
                 icon(ui, item, r.left_center() + vec2(23., 0.), col);
                 if !rail {
-                    ui.painter().text(
-                        r.left_center() + vec2(45., 0.),
-                        Align2::LEFT_CENTER,
+                    nav_label(
+                        ui,
+                        r,
+                        45.,
                         item.title(),
                         if selected {
                             semibold(15.)
@@ -253,8 +261,10 @@ pub(crate) fn sidebar(
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 if !narrow {
-                    let (r, b) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+                    let (r, b) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), if short { 28. } else { 34. }),
+                        Sense::click(),
+                    );
                     if b.clicked() {
                         *collapsed = !*collapsed;
                     }
@@ -268,9 +278,10 @@ pub(crate) fn sidebar(
                         );
                     }
                     if !rail {
-                        ui.painter().text(
-                            c + vec2(22., 0.),
-                            Align2::LEFT_CENTER,
+                        nav_label(
+                            ui,
+                            r,
+                            45.,
                             tr!("Свернуть", "Collapse"),
                             FontId::proportional(14.),
                             color,
@@ -284,8 +295,10 @@ pub(crate) fn sidebar(
                         });
                 }
                 ui.separator();
-                let (r, b) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
+                let (r, b) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), if short { 32. } else { 42. }),
+                    Sense::click(),
+                );
                 if b.clicked() {
                     *tab = MainTab::Match;
                 }
@@ -301,16 +314,12 @@ pub(crate) fn sidebar(
                     .circle_filled(c, 8., tint(BACKGROUND, color, 14));
                 ui.painter().circle_filled(c, 4., color);
                 if !rail {
-                    ui.painter().text(
-                        c + vec2(16., 0.),
-                        Align2::LEFT_CENTER,
-                        msg,
-                        FontId::proportional(14.),
-                        TEXT,
-                    );
+                    nav_label(ui, r, 39., msg, FontId::proportional(14.), TEXT);
                 }
                 b.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(tr!("Открыть вкладку «Матч»", "Open the Match tab"));
+                updates.sidebar(ui, rail);
+                ui.separator();
             });
         });
 }

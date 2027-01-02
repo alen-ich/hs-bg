@@ -220,6 +220,7 @@ impl Overlay {
                     self.plan.pinned.is_some() && matches!(role, Role::MissingCore | Role::Core);
                 brief_purchase(&mut card, item.slot, *needs_slot, title, pinned);
                 if !needs_slot
+                    && self.turn.resale_gain(item).is_none()
                     && !focus.counters_enemy(item)
                     && let Some(why) = self
                         .art
@@ -377,6 +378,8 @@ impl Overlay {
                 .or_else(|| main.same_budget(path))
         } else if main.partial {
             Some(hud::plan::first_steps().into())
+        } else if let Some(note) = main.token_note() {
+            Some(note)
         } else if matches!(hint, Roll { .. }) {
             let card = self.brief_action(s, hint);
             Some(format!(

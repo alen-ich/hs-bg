@@ -419,6 +419,7 @@ impl Boards {
                 continue;
             };
             let mut delta = 0.;
+            let mut place_sum = 0_u64;
             let mut games = 0;
             let mut min_controls = u32::MAX;
             for (turn, exposure) in turns {
@@ -429,6 +430,7 @@ impl Boards {
                     min_controls = min_controls.min(others);
                     let baseline = (total.sum - exposure.present.sum) as f64 / others as f64;
                     delta += (baseline - with.avg()) * with.games as f64;
+                    place_sum += u64::from(with.sum);
                     games += with.games;
                 }
             }
@@ -439,7 +441,12 @@ impl Boards {
                     card.id.clone(),
                     (
                         face.tier,
-                        Delta::new(delta / games as f64, games, min_controls),
+                        Delta::new(
+                            place_sum as f64 / games as f64,
+                            delta / games as f64,
+                            games,
+                            min_controls,
+                        ),
                     ),
                 );
             }
@@ -837,7 +844,7 @@ mod tests {
             boards.add(&HashMap::from([(1, vec!["OTHER".into()])]), 8, false);
         }
         let (_, signal) = boards.signals(&aliases)["M"];
-        assert_eq!((signal.games, signal.impact), (100, 2.));
+        assert_eq!((signal.games, signal.impact, signal.avg), (100, 2., 3.));
     }
 
     fn live_feeds() -> Result<(LivePatch, Report, crate::manacost::Feed), Failure> {

@@ -6,12 +6,46 @@ use crate::recruit::{EXCAVATION, PowerTargets};
 use IncomeSource::*;
 use PurchaseHint::*;
 
+// An immediate play and sale is different from selling a minion already on
+// the board. The latter must always be backed by a real SELL option.
+fn cycle_gain(c: &RecruitCard) -> Option<i32> {
+    if c.spell || c.entity_id == 0 || c.slot == 0 || c.triple_id.is_none() || sale::proceeds(c) <= 0
+    {
+        return None;
+    }
+    let coin = match c.card_id.as_deref()? {
+        "BG34_230" | "BG23_002" => 1,
+        "BGS_049" => 0,
+        "BG24_018" | "BG25_033" | "BG31_357" if c.sell_value? > 1 => 0,
+        _ if sale::token(c).is_some() => 0,
+        _ => return None,
+    };
+    sale::proceeds(c).checked_add(coin)
+}
+
+fn can_cycle(s: &RecruitSnapshot, c: &RecruitCard, advice: Advice<'_>) -> bool {
+    let Some(id) = c.triple_id else { return false };
+    let extra = sale::token(c).map_or(0, sale::Token::summons);
+    s.board.len() + extra < BOARD_CAPACITY
+        && (1..=10).contains(&s.actions.hand_size)
+        && !s.actions.threatened
+        && !advice.focus.reserved(c)
+        && !advice.focus.counters_enemy(c)
+        && !s.board.iter().any(|b| b.triple_id == Some(id))
+        && s.hand_triples.iter().filter(|&&v| v == id).count() <= 1
+        && c.combat == Default::default()
+        && crate::strength::stats(c).is_some_and(|(a, h)| i64::from(a) + i64::from(h) <= 10)
+}
+
 // Only immediate, deterministic effects. A collector and its generated coins
 // are one play step, so a generated card never needs an invented entity ID.
 pub(super) fn hand_gain(card: &RecruitCard) -> i32 {
     match (card.spell, card.card_id.as_deref()) {
         (false, Some("BG23_002")) | (true, Some(EXCAVATION)) => 1,
         (false, Some("BG23_002_G")) => 2,
+        (true, Some("BG36_303")) => 2,
+        (true, Some("BG34_Treasure_932")) => 4,
+        (true, Some("BGS_Treasures_025")) => 12,
         _ => currency(card),
     }
 }
@@ -25,7 +59,7 @@ pub(super) fn remove_sale(s: &mut RecruitSnapshot, c: &RecruitCard, use_coin: bo
     // A second sale needs fresh options and a new board valuation.
     s.actions.sell.clear();
     let minted = c.card_id.as_deref() == Some("BG34_230");
-    if minted || c.card_id.as_deref() == Some(sale::SELLEMENTAL) {
+    if minted || sale::returned(c).is_some() {
         if s.actions.hand_size >= 10 {
             return None;
         }
@@ -43,7 +77,7 @@ pub(super) fn collect(
     gain: i32,
 ) -> Option<()> {
     match source {
-        Hand => {
+        Hand | PlaySell => {
             let id = card.entity_id;
             if !s.actions.playable.iter().any(|c| c.entity_id == id) {
                 return None;
@@ -66,9 +100,17 @@ pub(super) fn collect(
                 {
                     s.hand_triples.remove(i);
                 }
-                // An unused generated coin occupies a slot until the next real options frame.
-                s.actions.hand_size += usize::try_from(hand_gain(card) - gain).ok()?;
-                s.board.push(card.clone());
+                if source == PlaySell {
+                    if cycle_gain(card)? != gain {
+                        return None;
+                    }
+                    // Reserve the returned card until the actual hand update.
+                    s.actions.hand_size += usize::from(sale::returned(card).is_some());
+                } else {
+                    // An unused generated coin occupies a slot until the next real options frame.
+                    s.actions.hand_size += usize::try_from(hand_gain(card) - gain).ok()?;
+                    s.board.push(card.clone());
+                }
             }
         }
         Sale => remove_sale(s, card, gain > sale::proceeds(card))?,
@@ -89,6 +131,44 @@ pub(super) fn health_price(hp: i32) -> f64 {
 }
 
 impl Advice<'_> {
+    pub(super) fn cycle<'s>(
+        self,
+        s: &RecruitSnapshot,
+        card: &'s RecruitCard,
+    ) -> Option<Candidate<'s>> {
+        let gain = cycle_gain(card)?;
+        let gold = s.gold?;
+        let left = gold.checked_add(gain)?;
+        // Don't sell a Collector when playing its Coin alone covers the gap.
+        let without_sale = gold.checked_add(hand_gain(card))?;
+        let needed = [
+            s.actions.short_power.as_ref().and_then(|p| p.cost),
+            s.actions.short_upgrade.or(s.upgrade).map(|u| u.cost),
+        ]
+        .into_iter()
+        .chain(s.shop.iter().map(|c| c.short_cost))
+        .flatten()
+        .any(|price| price > without_sale && price <= left);
+        if !needed || !can_cycle(s, card, self) {
+            return None;
+        }
+        let penalty = if sale::token(card).is_some() {
+            0.15
+        } else {
+            1.0
+        };
+        Some((
+            Pick::Income(PlaySell, card.entity_id, gain),
+            Income {
+                card,
+                source: PlaySell,
+                gain,
+                left,
+            },
+            -penalty,
+        ))
+    }
+
     pub(super) fn income<'s>(self, s: &'s RecruitSnapshot) -> Vec<Candidate<'s>> {
         let mut out = Vec::new();
         let Some(gold) = s.gold.filter(|&g| g >= 0) else {
@@ -108,6 +188,7 @@ impl Advice<'_> {
             return out;
         }
 
+        out.extend(s.actions.playable.iter().filter_map(|c| self.cycle(s, c)));
         let mut add = |card: &'s RecruitCard, source, gain, penalty: f64| {
             if card.entity_id != 0
                 && let Some(left) = gold.checked_add(gain)

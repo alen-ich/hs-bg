@@ -197,8 +197,9 @@ fn search(f: &Fight, cancel: &AtomicBool) -> Option<Comparison> {
     let pct = |r: &Report| 100.0 * f64::from(r.outcomes[0]) / f64::from(r.trials);
     if after.score() <= before.score() + 0.04
         || pct(&after) <= pct(&before) + 5.0
-        || after.lethal[0]
-            .zip(before.lethal[0])
+        || after
+            .exact_lethal(0)
+            .zip(before.exact_lethal(0))
             .is_some_and(|(a, b)| a > b + 40)
     {
         return Some(Comparison::note(tf!(
@@ -211,8 +212,8 @@ fn search(f: &Fight, cancel: &AtomicBool) -> Option<Comparison> {
         let a = Report::run(&grown, RUNS, SEED + 37)?;
         let b = Report::run(&reordered, RUNS, SEED + 37)?;
         if b.score() + 0.02 < a.score()
-            || b.lethal[0]
-                .zip(a.lethal[0])
+            || b.exact_lethal(0)
+                .zip(a.exact_lethal(0))
                 .is_some_and(|(x, y)| x > y + 20)
         {
             return Some(Comparison::note(

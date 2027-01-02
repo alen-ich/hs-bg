@@ -18,6 +18,7 @@ const BOARD_CAPACITY: usize = 7;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IncomeSource {
     Hand,
+    PlaySell,
     Sale,
     Health(i32),
 }
@@ -312,7 +313,7 @@ fn currency(c: &RecruitCard) -> i32 {
         return 0;
     }
     match c.card_id.as_deref() {
-        Some("BG28_810") => 1,
+        Some("BG28_810" | "BGS_Treasures_014") => 1,
         Some("BG33_815") => 2,
         _ => 0,
     }

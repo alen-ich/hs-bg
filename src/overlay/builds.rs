@@ -9,6 +9,62 @@ fn is_core(build: Option<&Build>, card: &RecruitCard, name: &str) -> bool {
     !card.spell && build.is_some_and(|b| b.has_core(card.card_id.as_deref(), name))
 }
 
+fn finishing_cards(
+    s: &RecruitSnapshot,
+    b: &Build,
+    db: &crate::hero_stats::Aliases,
+    races: &std::collections::BTreeMap<String, bool>,
+) -> Vec<String> {
+    let mut cards = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for key in b.core.iter().chain(&b.synergy) {
+        let Some(id) = b.id(key).filter(|&id| seen.insert(id)) else {
+            continue;
+        };
+        let Some(item) = db.pool.iter().find(|m| m.id == id) else {
+            continue;
+        };
+        if !crate::tavern::available(item, Some(races)) {
+            continue;
+        }
+        let state = meta_ui::guide_state(s, |c| {
+            !c.spell
+                && c.card_id.as_deref().is_some_and(|card| {
+                    item.golden.as_deref() == Some(card) || b.matches_card(key, Some(card), "")
+                })
+        });
+        let slot = match state {
+            State::Shop(slot) => Some(slot),
+            State::Missing => None,
+            _ => continue,
+        };
+        let Some(tier) = db.faces.get(id).map(|f| f.tier).filter(|t| *t > 0) else {
+            continue;
+        };
+        let later = s.tier.is_some_and(|t| i32::from(tier) > t);
+        let rank = (
+            slot.is_none(),
+            later,
+            !b.core.contains(key),
+            if later { tier } else { 0 },
+        );
+        cards.push((rank, id, slot, tier, key));
+    }
+    cards.sort_by_key(|c| c.0);
+    cards
+        .into_iter()
+        .take(2)
+        .map(|(_, id, slot, tier, key)| {
+            let name = db.localized_name(id).unwrap_or(key);
+            if let Some(slot) = slot {
+                tf!("Лавка №{slot} · {name}", "Shop #{slot} · {name}")
+            } else {
+                tf!("Ищи · Т{tier} {name}", "Look for · T{tier} {name}")
+            }
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct BuildUi {
     cursor: Option<Pos2>,
@@ -396,18 +452,29 @@ impl Overlay {
         if self.minimal() {
             return;
         }
-        let Some(s) = self.build_tavern() else { return };
+        let mut input = std::mem::take(&mut self.build_ui);
+        let clicked = self.draw_match_footer(ui, &mut input);
+        self.build_ui = input;
+        self.toggle_build(ui, clicked);
+    }
+    fn draw_match_footer(&self, ui: &mut Ui, input: &mut BuildUi) -> Option<String> {
+        let s = self.build_tavern()?;
         let board = s.board.len();
         let enabled = if self.pinned_build.title().is_some() {
             self.settings.widgets.build_enabled()
         } else {
             self.settings.widgets.direction_enabled()
         };
-        let mut input = std::mem::take(&mut self.build_ui);
-        let clicked = if let Some(b) = self.highlighted_build().filter(|_| enabled) {
-            self.build_row(b)
-                .match_footer(ui, &mut input, board)
-                .then(|| b.title.clone())
+        if let Some(b) = self.highlighted_build().filter(|_| enabled) {
+            let clicked = self.build_row(b).match_footer(ui, input, board);
+            if board >= 4
+                && let Some(db) = self.art.catalogue.as_deref()
+            {
+                for line in finishing_cards(s, b, db, self.log.game.recruit.lobby_races()) {
+                    ui.add(egui::Label::new(egui::RichText::new(line).small().color(MUTED)).wrap());
+                }
+            }
+            clicked.then(|| b.title.clone())
         } else if enabled
             && self.pinned_build.title().is_none()
             && let Some(line) = self.plan.focus.development()
@@ -417,9 +484,7 @@ impl Overlay {
         } else {
             hud::small(ui, tf!("На столе {board} из 7", "Board {board}/7"));
             None
-        };
-        self.build_ui = input;
-        self.toggle_build(ui, clicked);
+        }
     }
     pub(super) fn hud_meta(&mut self, ui: &mut Ui) {
         let mut input = std::mem::take(&mut self.build_ui);
@@ -573,6 +638,70 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_cards_prefer_shop_slots_and_skip_owned_and_unavailable_minions() {
+        let mut b = sample();
+        b.core = vec!["Admiral".into(), "Captain".into(), "Corsair".into()];
+        b.synergy = vec!["Blade".into(), "Admiral".into()];
+        let mut db: crate::hero_stats::Aliases =
+            serde_json::from_str(r#"{"names":{},"skins":{}}"#).unwrap();
+        for (key, tier) in [("Admiral", 6), ("Captain", 6), ("Corsair", 5), ("Blade", 4)] {
+            b.card_ids.insert(key.into(), key.into());
+            db.pool.push(crate::hero_stats::PoolMinion {
+                id: key.into(),
+                golden: Some(format!("gold-{key}")),
+                races: vec![if key == "Captain" { "UNDEAD" } else { "PIRATE" }.into()],
+            });
+            db.faces.insert(
+                key.into(),
+                crate::hero_stats::CardFace {
+                    tier,
+                    name: key.into(),
+                    tribe: String::new(),
+                    text: String::new(),
+                    stats: None,
+                    price: None,
+                    health_price: false,
+                },
+            );
+        }
+        let card = |id: &str| RecruitCard {
+            card_id: Some(id.into()),
+            slot: 3,
+            ..Default::default()
+        };
+        let mut s = RecruitSnapshot {
+            turn: 7,
+            tier: Some(4),
+            gold: Some(0),
+            effective_health: Some(20),
+            upgrade: None,
+            roll_cost: None,
+            hero_power: None,
+            board: vec![],
+            shop: vec![],
+            excavation_ready: false,
+            hand_triples: vec![],
+            actions: Default::default(),
+        };
+        let races = [("UNDEAD".into(), false)].into();
+        assert_eq!(
+            finishing_cards(&s, &b, &db, &races),
+            ["Ищи · Т4 Blade", "Ищи · Т5 Corsair"]
+        );
+        s.tier = Some(6);
+        s.shop.push(card("Blade"));
+        assert_eq!(
+            finishing_cards(&s, &b, &db, &races),
+            ["Лавка №3 · Blade", "Ищи · Т6 Admiral"]
+        );
+        s.board.push(card("gold-Blade"));
+        s.actions.hand_minions.push(card("Corsair"));
+        assert_eq!(finishing_cards(&s, &b, &db, &races), ["Ищи · Т6 Admiral"]);
+        s.board.push(card("Admiral_G"));
+        assert!(finishing_cards(&s, &b, &db, &races).is_empty());
+    }
 
     #[test]
     fn match_footer_keeps_long_build_names_and_board_count_inside_the_panel() {

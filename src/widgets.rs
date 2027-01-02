@@ -200,12 +200,17 @@ impl Layout {
 fn rect([x, y]: [i32; 2], [w, h]: [i32; 2]) -> Rect {
     Rect::from_min_size(Pos2::new(x as f32, y as f32), vec2(w as f32, h as f32))
 }
+fn bounds(m: &MarkerSpec) -> Rect {
+    rect([m.x, m.y], [m.width, m.height])
+}
+
 // A live combat result belongs to the game window, independent of the selected HUD tab.
 pub fn combat_bar(
     game: ClientBounds,
     panel: ClientBounds,
     odds: crate::battle::CombatOdds,
     previous: bool,
+    labels: &[MarkerSpec],
 ) -> Option<MarkerSpec> {
     let mut spec = odds_rect(
         rect(game.origin(), game.size()),
@@ -213,6 +218,7 @@ pub fn combat_bar(
         odds.values,
         odds.partial,
         (!previous).then_some(odds.impact),
+        if previous { labels } else { &[] },
     )?;
     spec.marker.title = tf!("Бой {}", "Fight {}", odds.turn);
     Some(spec)
@@ -223,6 +229,7 @@ fn odds_rect(
     values: [u32; 3],
     partial: bool,
     impact: Option<[crate::battle::Impact; 2]>,
+    labels: &[MarkerSpec],
 ) -> Option<MarkerSpec> {
     let y = game.top() + (game.height() * 0.006).round();
     let (height, target, minimum) = if impact.is_some() {
@@ -238,24 +245,47 @@ fn odds_rect(
             260.,
         )
     };
-    let left = game.left() + 6.;
-    let right = game.right() - 6.;
-    let top = if y + height > game.bottom() {
-        return None;
-    } else {
-        y
+    // Leave action tags over their buttons. Fit the forecast in the nearest
+    // free span, using a second row only when a narrow client needs it.
+    let gap = 6.;
+    let fits_row = |r: &Rect, top: f32| r.bottom() + gap > top && r.top() - gap < top + height;
+    let row = |top| {
+        if top + height > game.bottom() {
+            return None;
+        }
+        let mut blocked: Vec<_> = std::iter::once(panel)
+            .chain(labels.iter().map(bounds))
+            .filter(|r| fits_row(r, top))
+            .collect();
+        blocked.sort_unstable_by_key(|r| r.left() as i32);
+        let mut left = game.left() + gap;
+        blocked
+            .iter()
+            .map(|r| (r.left() - gap, r.right() + gap))
+            .chain(std::iter::once((game.right() - gap, game.right())))
+            .filter_map(|(right, next)| {
+                let start = left;
+                left = left.max(next);
+                let width = target.min(right - start).floor();
+                if width < minimum {
+                    return None;
+                }
+                let x = (game.center().x - width / 2.)
+                    .clamp(start, right - width)
+                    .round();
+                Some((x, top, width))
+            })
+            .min_by_key(|(x, _, w)| (-(*w as i32), (x + w / 2. - game.center().x).abs() as i32))
     };
-    let options = if panel.bottom() + 6. > y && panel.top() - 6. < y + height {
-        [(left, panel.left() - 6.), (panel.right() + 6., right)]
-    } else {
-        [(left, right), (left, right)]
-    };
-    let (a, b) = options.into_iter().max_by_key(|(l, r)| (r - l) as i32)?;
-    let width = target.min(b - a).floor();
-    if width < minimum {
-        return None;
-    }
-    let x = (game.center().x - width / 2.).clamp(a, b - width).round();
+    let (x, top, width) = row(y).or_else(|| {
+        let below = labels
+            .iter()
+            .map(bounds)
+            .filter(|r| fits_row(r, y))
+            .map(|r| r.bottom() + gap)
+            .max_by(f32::total_cmp)?;
+        row(below)
+    })?;
     let spec = MarkerSpec {
         kind: Kind::Odds {
             values,
@@ -843,7 +873,6 @@ impl Scene<'_> {
             blocked.extend([hand, chat, controls]);
         }
         let required_count = blocked.len();
-        let bounds = |m: &MarkerSpec| rect([m.x, m.y], [m.width, m.height]);
         let odds = |m: &&MarkerSpec| matches!(m.kind, Kind::Odds { .. });
         blocked.extend(labels.iter().filter(odds).map(bounds));
         let reserved = blocked.len();
@@ -1144,8 +1173,8 @@ mod tests {
                 impact: Default::default(),
                 running,
             };
-            let combat = combat_bar(game, panel, odds, false).unwrap();
-            let shop = combat_bar(game, panel, odds, true).unwrap();
+            let combat = combat_bar(game, panel, odds, false, &[]).unwrap();
+            let shop = combat_bar(game, panel, odds, true, &[]).unwrap();
             assert_eq!((combat.width, combat.height), (480, 82));
             assert_eq!((shop.width, shop.height), (320, 46));
             assert!(matches!(
@@ -1171,14 +1200,83 @@ mod tests {
     }
 
     #[test]
+    fn previous_odds_leave_upgrade_and_refresh_above_their_buttons() {
+        for [w, h] in [
+            [800, 600],
+            [1280, 720],
+            [1536, 864],
+            [1920, 1080],
+            [2560, 1440],
+            [3840, 2160],
+        ] {
+            let game = ClientBounds::for_test([-w, 27], [w, h]);
+            let area = rect(game.origin(), game.size());
+            for right in [false, true] {
+                let panel = game.place_hud([16, 16], [332, 460], right);
+                let hud = rect(panel.origin(), panel.size());
+                for (offset, title) in [(-0.158, "УРОВЕНЬ 2"), (0.155, "РОЛЛ")] {
+                    let tag = crate::spatial::tavern_action(area, offset);
+                    if tag.intersects(hud) {
+                        continue; // The overlay already filters these out.
+                    }
+                    let [left, top, right, bottom] =
+                        crate::spatial::pixel_region(tag, area, 1., [w, h]).unwrap();
+                    let label = MarkerSpec {
+                        kind: Kind::Standard,
+                        x: -w + left,
+                        y: 27 + top,
+                        width: right - left,
+                        height: bottom - top,
+                        icons: vec![],
+                        marker: Marker {
+                            title: title.into(),
+                            detail: "1 зол.".into(),
+                            accent: Accent::Buy,
+                        },
+                    };
+                    let odds = crate::battle::CombatOdds {
+                        turn: 1,
+                        values: [0, 0, 100],
+                        partial: true,
+                        impact: Default::default(),
+                        running: false,
+                    };
+                    let bar =
+                        combat_bar(game, panel, odds, true, std::slice::from_ref(&label)).unwrap();
+                    let slot = bounds(&bar);
+                    assert!(area.contains_rect(slot));
+                    assert!(!slot.expand(5.).intersects(hud));
+                    assert!(
+                        !slot.expand(5.).intersects(bounds(&label)),
+                        "{w} {title} {slot:?}"
+                    );
+                    if w >= 1280 {
+                        assert_eq!(bar.y, 27 + (h as f32 * 0.006).round() as i32);
+                    }
+                    if w == 3840 {
+                        assert_eq!(slot.center().x, area.center().x);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn odds_avoid_hud_and_stay_within_game() {
         for w in [800, 1280, 1920, 3440] {
             let area = rect([-800, 22], [w, 810]);
             for x in [-800, -800 + w - 332] {
                 let panel = rect([x, 22], [332, 520]);
-                let previous = odds_rect(area, panel, [51, 3, 46], true, None).unwrap();
-                let spec =
-                    odds_rect(area, panel, [51, 3, 46], true, Some(Default::default())).unwrap();
+                let previous = odds_rect(area, panel, [51, 3, 46], true, None, &[]).unwrap();
+                let spec = odds_rect(
+                    area,
+                    panel,
+                    [51, 3, 46],
+                    true,
+                    Some(Default::default()),
+                    &[],
+                )
+                .unwrap();
                 assert!(previous.width < spec.width && previous.height <= spec.height);
                 assert!(matches!(previous.kind, Kind::Odds { impact: None, .. }));
                 let bar = rect([spec.x, spec.y], [spec.width, spec.height]);
@@ -1194,7 +1292,8 @@ mod tests {
                 rect([10, 0], [620, 240]),
                 [100, 0, 0],
                 false,
-                Some(Default::default())
+                Some(Default::default()),
+                &[],
             )
             .is_none()
         );
@@ -1301,6 +1400,7 @@ mod tests {
                                 running: false,
                             },
                             previous,
+                            &[],
                         )
                         .unwrap()
                     });

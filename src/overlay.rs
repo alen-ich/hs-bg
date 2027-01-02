@@ -1722,6 +1722,9 @@ impl Overlay {
                 } => {
                     let verb = match source {
                         crate::purchase::IncomeSource::Sale => tr!("Продай", "Sell"),
+                        crate::purchase::IncomeSource::PlaySell => {
+                            tr!("Сыграй и продай", "Play and sell")
+                        }
                         crate::purchase::IncomeSource::Health(_) => {
                             tr!("Купи за ОЗ", "Buy with HP")
                         }
@@ -1818,8 +1821,8 @@ impl Overlay {
                     "Разовый боевой клич · вне основы",
                     "One-time Battlecry · outside core"
                 )
-            } else if c.card_id.as_deref() == Some("BGS_115") {
-                tr!("Вернёт каплю 3/3 в руку", "Returns a 3/3 Droplet to hand")
+            } else if let Some(token) = crate::purchase::sale::returned(c) {
+                token.label()
             } else if crate::purchase::sale::proceeds(c) > 1 {
                 tr!("Повышенная цена продажи", "Higher sale price")
             } else if self.plan.focus.role(c) == crate::planner::Role::Tribe {
@@ -1957,13 +1960,14 @@ impl Overlay {
                 if *left > 0 {
                     why.push_str(&tf!(" · остаток {left}", " · {left} left"));
                 }
-                if std::iter::once(*sell)
+                if let Some(token) = std::iter::once(*sell)
                     .chain(*second)
-                    .any(|c| c.card_id.as_deref() == Some("BGS_115"))
+                    .find_map(crate::purchase::sale::returned)
                 {
-                    why.push_str(tr!(
-                        " | После силы героя выставь каплю 3/3",
-                        " | Play the 3/3 Droplet after your Hero Power"
+                    why.push_str(&tf!(
+                        " | После продажи сыграй · {}",
+                        " | Play after selling · {}",
+                        token.label()
                     ));
                 } else if second.is_none() {
                     why.push_str(" | ");
@@ -2092,6 +2096,10 @@ impl Overlay {
                 card, source, gain, ..
             } => (
                 match source {
+                    IncomeSource::PlaySell if *gain > crate::purchase::sale::proceeds(card) => {
+                        tr!("Сыграй, продай и потрать монету", "Play, sell and use Coin").into()
+                    }
+                    IncomeSource::PlaySell => tr!("Сыграй и продай", "Play and sell").into(),
                     IncomeSource::Hand if !card.spell && *gain == 1 => {
                         tr!("Сыграй и потрать 1 монету", "Play and spend 1 Coin").into()
                     }
@@ -2678,13 +2686,7 @@ impl Overlay {
                         _ => None,
                     };
                     if let Some((x, title, detail)) = action {
-                        let rect = Rect::from_center_size(
-                            Pos2::new(
-                                game.center().x + x * crate::spatial::field_height(game),
-                                game.center().y - 0.463 * crate::spatial::field_height(game),
-                            ),
-                            Vec2::new(120., 36.),
-                        );
+                        let rect = crate::spatial::tavern_action(game, x);
                         if game.contains_rect(rect) {
                             regions.push((
                                 rect,
@@ -3085,6 +3087,7 @@ impl Overlay {
                 &mut self.settings.nav_collapsed,
                 connected,
                 self.settings.enabled,
+                &mut self.updates,
             );
             egui::CentralPanel::default()
                 .frame(
@@ -3095,7 +3098,6 @@ impl Overlay {
                 .show(ctx, |ui| {
                     hud::style(ui, &self.settings, 1.);
                     ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
-                    self.updates.show(ui, self.main_tab == MainTab::Settings);
                     if self.main_tab == MainTab::Builds {
                         self.companion_meta(ui);
                         return;
@@ -3652,7 +3654,8 @@ impl eframe::App for Overlay {
                 && show_bar
                 && !self.odds_failed
                 && let Some(odds) = last_odds
-                && let Some(bar) = crate::widgets::combat_bar(game, panel, odds, previous)
+                && let Some(bar) =
+                    crate::widgets::combat_bar(game, panel, odds, previous, &marker_specs)
             {
                 marker_specs.push(bar);
             }

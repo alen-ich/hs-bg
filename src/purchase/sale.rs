@@ -4,16 +4,90 @@ use crate::strength;
 
 pub(crate) const SELLEMENTAL: &str = "BGS_115";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Token {
+    Tentacle,
+    Droplet,
+    Smolderwing,
+    Cat,
+    Scout,
+    Skeleton,
+    Skeletons,
+}
+
+impl Token {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Tentacle => tr!("Щупальце 1/1", "1/1 Tentacle"),
+            Self::Droplet => tr!("Капля 3/3", "3/3 Droplet"),
+            Self::Smolderwing => tr!("Дымное Крыло 2/1", "2/1 Smolderwing"),
+            Self::Cat => tr!("Кот 1/1", "1/1 Cat"),
+            Self::Scout => tr!("Разведчик 1/1", "1/1 Scout"),
+            Self::Skeleton => tr!("Скелет 1/1", "1/1 Skeleton"),
+            Self::Skeletons => tr!("2 скелета 1/1", "Two 1/1 Skeletons"),
+        }
+    }
+
+    pub(crate) fn to_hand(self) -> bool {
+        matches!(self, Self::Tentacle | Self::Droplet | Self::Smolderwing)
+    }
+
+    pub(super) fn summons(self) -> usize {
+        match self {
+            Self::Skeletons => 2,
+            Self::Cat | Self::Scout | Self::Skeleton => 1,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn on_board(self, board: &[RecruitCard]) -> bool {
+        let id = match self {
+            Self::Cat => "BG_CFM_315t",
+            Self::Scout => "EX1_506a",
+            Self::Skeleton | Self::Skeletons => "BG_ICC_026t",
+            _ => return false,
+        };
+        board
+            .iter()
+            .filter(|c| c.card_id.as_deref() == Some(id))
+            .count()
+            >= self.summons()
+    }
+
+    pub(super) fn strength(self) -> f64 {
+        match self {
+            Self::Droplet => 6.,
+            Self::Smolderwing => 1.5 + 2_f64.sqrt(),
+            Self::Skeletons => 4.,
+            _ => 2.,
+        }
+    }
+}
+
+// Only deterministic recruit-phase bodies. A combat summon cannot fund a turn.
+pub(crate) fn token(c: &RecruitCard) -> Option<Token> {
+    Some(match c.card_id.as_deref()? {
+        "BG36_098" => Token::Tentacle,
+        SELLEMENTAL => Token::Droplet,
+        "BG30_009" => Token::Smolderwing,
+        "BG_CFM_315" => Token::Cat,
+        "EX1_506" => Token::Scout,
+        "BG30_850" => Token::Skeleton,
+        "BG26_ICC_026" => Token::Skeletons,
+        _ => return None,
+    })
+}
+
+pub(crate) fn returned(c: &RecruitCard) -> Option<Token> {
+    token(c).filter(|t| t.to_hand())
+}
+
 pub(crate) fn proceeds(c: &RecruitCard) -> i32 {
     c.sell_value.unwrap_or(match c.card_id.as_deref() {
         Some("BGS_049") => 3,
         Some("TB_BaconUps_127") => 6,
         _ => 1,
     })
-}
-
-fn has_return(c: &RecruitCard) -> bool {
-    c.card_id.as_deref() == Some(SELLEMENTAL)
 }
 
 fn protection(
@@ -71,7 +145,7 @@ fn protection(
         return Some(tr!("Боевой эффект", "Combat effect"));
     }
     // Only known sale mechanics may bypass the persistent effect guard.
-    let economic = has_return(c)
+    let economic = token(c).is_some()
         || matches!(card, "BGS_049" | "BG34_230")
         || (card == "BG24_018" && c.sell_value.is_some_and(|v| v > 1));
     if !economic && focus.protected_effect(c) {
@@ -80,8 +154,8 @@ fn protection(
             "Important or unknown effect"
         ));
     }
-    if has_return(c) && s.actions.hand_size >= 10 {
-        return Some(tr!("Нет места для капли", "No room for Droplet"));
+    if returned(c).is_some() && s.actions.hand_size >= 10 {
+        return Some(tr!("Нет места в руке", "No room in hand"));
     }
     let Some((a, h)) = strength::stats(c) else {
         return Some(tr!("Нет характеристик", "Missing stats"));
@@ -97,7 +171,7 @@ fn protection(
         // A former tempo minion can outgrow the early stat cap yet contribute
         // very little to a full late board. Never infer this from partial stats.
         let small_share = s.board.len() == super::BOARD_CAPACITY
-            && !has_return(c)
+            && returned(c).is_none()
             && strength::power(c)
                 .zip(strength::total(&s.board))
                 .is_some_and(|(body, total)| {
@@ -120,7 +194,7 @@ fn protection(
 pub(super) struct Sale<'a> {
     pub card: &'a RecruitCard,
     pub gold: i32,
-    pub droplet: bool,
+    pub token: Option<Token>,
     // Combat loss after replaying an eligible token, without future buffs.
     pub loss: f64,
     pub growth: i32,
@@ -154,14 +228,14 @@ fn assess_for<'a>(
         return Err(why);
     }
     let body = strength::power(c).ok_or(tr!("Нет характеристик", "Missing stats"))?;
-    let droplet = has_return(c);
-    let play_drop = droplet && replacement.is_none();
+    let token = returned(c);
+    let replay = token.filter(|_| replacement.is_none());
     Ok(Sale {
         card: c,
         gold: proceeds(c),
-        droplet,
-        loss: if play_drop { (body - 6.).max(0.) } else { body },
-        growth: if play_drop {
+        token,
+        loss: (body - replay.map_or(0., Token::strength)).max(0.),
+        growth: if replay.is_some() {
             0
         } else {
             strength::lost_growth(&s.board, c, replacement)
@@ -170,7 +244,7 @@ fn assess_for<'a>(
 }
 
 // When buying into a full board the replacement consumes the only slot.
-// The Droplet can go to hand but cannot be credited as another body.
+// Returned cards can go to hand but cannot be credited as another body.
 pub(super) fn for_target<'a>(
     s: &'a RecruitSnapshot,
     target: &RecruitCard,
@@ -184,7 +258,7 @@ pub(super) fn for_target<'a>(
         .filter_map(|c| {
             let sale = assess_for(s, c, focus, require_gain.then_some(target)).ok()?;
             if sale.gold < gap
-                || (sale.droplet
+                || (sale.token.is_some()
                     && s.actions.hand_size >= 9
                     && !s
                         .actions
@@ -211,7 +285,7 @@ pub(crate) fn replaceable<'a>(s: &'a RecruitSnapshot, focus: &Focus) -> Option<&
     s.board
         .iter()
         .filter_map(|c| assess(s, c, focus).ok())
-        .filter(|v| !v.droplet && v.growth == 0 && v.loss <= total * limit)
+        .filter(|v| v.token.is_none() && v.growth == 0 && v.loss <= total * limit)
         .min_by(|a, b| a.cost(focus).total_cmp(&b.cost(focus)))
         .map(|v| v.card)
 }
@@ -280,7 +354,12 @@ pub(crate) fn review(
             tr!("Снизит усиление в конце хода", "Reduces end-of-turn buff")
         }
         (_, Some(why)) => why,
-        (Ok(v), _) if v.droplet => tr!("Вернёт каплю 3/3", "Returns a 3/3 Droplet"),
+        (
+            Ok(Sale {
+                token: Some(token), ..
+            }),
+            _,
+        ) => token.label(),
         (Ok(v), _) if v.growth > 0 => {
             tr!("Снизит усиление в конце хода", "Reduces end-of-turn buff")
         }

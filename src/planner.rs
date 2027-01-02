@@ -742,6 +742,9 @@ pub(crate) fn evaluate_for_hero<'a>(
     let mut tied = false;
     let mut active = None;
     let mut alternatives = Vec::new();
+    let tribe = read
+        .race
+        .filter(|_| read.invested && read.count >= 4 && pin.is_none() && !mixed);
     for &b in rows {
         let selected = pin == Some(b.title.as_str());
         // A pair of the same dual-type scaler isn't a reason to pivot.
@@ -780,7 +783,11 @@ pub(crate) fn evaluate_for_hero<'a>(
                 pieces,
             });
             active = Some(ev);
-        } else if ev.have > 0 || !ev.hand.is_empty() || !ev.offers.is_empty() {
+        } else if ev.have > 0
+            || !ev.hand.is_empty()
+            || !ev.offers.is_empty()
+            || tribe.is_some_and(|race| b.race == Some(race))
+        {
             alternatives.push(ev);
         }
     }
@@ -824,6 +831,34 @@ pub(crate) fn evaluate_for_hero<'a>(
     // planner to it. Preserve hero-aware feed order for equally good fits.
     if pin.is_none() && build.is_none() {
         if read.invested && !mixed {
+            // Offer a same-tribe destination without treating its core as
+            // owned or committing the purchase planner to a new build.
+            if let Some(race) = tribe
+                && !tied
+            {
+                plan.pivot = alternatives
+                    .iter()
+                    .filter(|ev| {
+                        let b = ev.build;
+                        b.race == Some(race)
+                            && b.guide
+                                .as_ref()
+                                .is_none_or(|g| g.races.iter().all(|&r| r == race))
+                            && !b.core.is_empty()
+                            && b.core.iter().all(|key| b.id(key).is_none_or(&available))
+                    })
+                    .min_by_key(|ev| std::cmp::Reverse(ev.rank()))
+                    .map(|ev| {
+                        let mut suggestion = ev.suggestion();
+                        if suggestion.reason.is_empty() {
+                            let count = read.count;
+                            let label = crate::hud::tribe(race);
+                            suggestion.reason =
+                                tf!("На столе · {label} ×{count}", "On board · {label} ×{count}");
+                        }
+                        suggestion
+                    });
+            }
             return plan;
         }
         plan.pivot = alternatives
@@ -2160,6 +2195,57 @@ mod tests {
         );
     }
     #[test]
+    fn established_pirates_can_look_for_a_final_core_before_owning_it() {
+        let mut s = snapshot();
+        s.gold = Some(0);
+        s.board = [
+            "BG37_314_G",
+            "BG32_235",
+            "BG32_235",
+            "BG37_033",
+            "BG26_810",
+            "BG25_032",
+            "BG37_314",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| RecruitCard {
+            entity_id: i as u32 + 1,
+            race: Some("PIRATE".into()),
+            health: Some(10),
+            ..card(i as u32 + 1, id)
+        })
+        .collect();
+        let mut b = build("Pirate Bounties", &["BG33_823", "BG33_825", "BG33_826"]);
+        b.race = Some("PIRATE");
+        let mut hybrid = b.clone();
+        hybrid.title = "Hybrid".into();
+        hybrid.guide = Some(crate::tavern_compass::guides::Info {
+            races: vec!["PIRATE", "UNDEAD"],
+            ..Default::default()
+        });
+        let rows = [&hybrid, &b];
+        let p = evaluate(&s, &rows, None, |_| "");
+        assert_eq!(p.pivot.unwrap().title, b.title);
+        assert!(p.pinned.is_none());
+        assert_eq!(p.focus.title.as_deref(), Some("Пираты"));
+        assert!(
+            evaluate_offers(&s, &rows, None, None, |id| id != "BG33_823", |_| "")
+                .pivot
+                .is_none()
+        );
+        assert!(evaluate(&s, &rows, Some(&b.title), |_| "").pivot.is_none());
+        s.board.truncate(4);
+        s.actions.growing = vec![1, 2];
+        assert_eq!(
+            evaluate(&s, &rows, None, |_| "").pivot.unwrap().title,
+            b.title
+        );
+        s.board.truncate(3);
+        assert!(evaluate(&s, &rows, None, |_| "").pivot.is_none());
+    }
+
+    #[test]
     fn rogers_does_not_redirect_a_scaled_pirate_board_to_undead() {
         let mut s = snapshot();
         s.turn = 14;
@@ -2195,7 +2281,7 @@ mod tests {
         let rows = [&undead, &pirates];
         assert!(build_fit(&s, &pirates, |_| "") > build_fit(&s, &undead, |_| ""));
         let p = evaluate(&s, &rows, None, |_| "");
-        assert!(p.pivot.is_none());
+        assert_eq!(p.pivot.unwrap().title, "Bounties");
         assert_eq!(
             p.focus.development().as_deref(),
             Some("Пираты · продолжай разгон")

@@ -12,12 +12,12 @@ pub(super) fn example_odds() -> MarkerSpec {
             partial: true,
             impact: Some([
                 crate::battle::Impact {
-                    damage_tenths: Some(84),
-                    lethal_tenths: Some(143),
+                    damage_tenths: Some([84; 2]),
+                    lethal_tenths: Some([143; 2]),
                 },
                 crate::battle::Impact {
-                    damage_tenths: Some(22),
-                    lethal_tenths: Some(12),
+                    damage_tenths: Some([22; 2]),
+                    lethal_tenths: Some([12; 2]),
                 },
             ]),
         },

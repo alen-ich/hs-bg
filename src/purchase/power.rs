@@ -125,10 +125,10 @@ fn funding<'a>(
             }
             let count = 1 + usize::from(second.is_some());
             let remaining = s.board.len() - count;
-            let drops = usize::from(first.droplet) + usize::from(second.is_some_and(|b| b.droplet));
-            let droplet = drops > 0;
-            if !hand_fits(&power.card_id, s.actions.hand_size + drops)
-                || remaining + drops + usize::from(summon) > BOARD_CAPACITY
+            let tokens = usize::from(first.token.is_some())
+                + usize::from(second.is_some_and(|b| b.token.is_some()));
+            if !hand_fits(&power.card_id, s.actions.hand_size + tokens)
+                || remaining + tokens + usize::from(summon) > BOARD_CAPACITY
             {
                 continue;
             }
@@ -148,7 +148,12 @@ fn funding<'a>(
             let loss = first.loss + second.map_or(0.0, |b| b.loss);
             // A returning token keeps its slot. For other sales cap the
             // cost in visible strength, more tightly for a two-sale plan.
-            if !droplet || count > 1 {
+            let leaves_summon = count == 1
+                && !s.actions.threatened
+                && power.card_id == "BG32_HERO_001p"
+                && s.turn <= 3
+                && sale::token(first.card).is_some_and(|t| t.on_board(&s.board));
+            if !leaves_summon && (tokens == 0 || count > 1 || (loss > 0. && s.actions.threatened)) {
                 let limit = if count == 2 || s.actions.threatened {
                     0.12
                 } else {
@@ -163,7 +168,7 @@ fn funding<'a>(
                 _ => (first.card, second.map(|b| b.card)),
             };
             let price = first.cost(focus) + second.map_or(0., |v| v.cost(focus));
-            let key = (count, price, loss, !droplet, sell.slot);
+            let key = (count, price, loss, tokens == 0, sell.slot);
             if best.as_ref().is_none_or(|(k, _)| key < *k) {
                 best = Some((
                     key,

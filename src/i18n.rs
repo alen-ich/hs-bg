@@ -56,12 +56,8 @@ macro_rules! tr {
     };
 }
 
-pub(crate) fn relative_result(delta: f64) -> &'static str {
-    match (delta * 100.).round() as i32 {
-        1.. => tr!("Результаты выше среднего", "Above-average results"),
-        ..=-1 => tr!("Результаты ниже среднего", "Below-average results"),
-        0 => tr!("Средние результаты", "Average results"),
-    }
+pub(crate) fn average_place(value: f64) -> String {
+    format!("{} {}", tr!("Среднее место", "Average place"), place(value))
 }
 
 use crate::hero_stats::Aliases;

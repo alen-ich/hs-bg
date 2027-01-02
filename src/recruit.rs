@@ -4,6 +4,17 @@ use crate::hero_log::{number, token};
 
 pub(crate) mod recording;
 
+// A summoned attacker can have only a numeric Entity. Never borrow the
+// target's id when both references are on the same BLOCK_START line.
+fn block_entity(event: &str) -> Option<u32> {
+    let (_, reference) = event.split_once(" Entity=")?;
+    if let Some(details) = reference.strip_prefix('[') {
+        number(details.split_once(']')?.0, "id=")
+    } else {
+        reference.split_ascii_whitespace().next()?.parse().ok()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecruitSnapshot {
     pub(crate) turn: u32,
@@ -1244,7 +1255,16 @@ impl RecruitLog {
                 && token(reference, "zone=") == Some("HAND")
                 && (matches!(entity.kind, CardKind::Minion | CardKind::TavernSpell)
                     || (entity.kind == CardKind::Spell
-                        && matches!(card_id, "BG28_810" | "BG33_815" | EXCAVATION)))
+                        && matches!(
+                            card_id,
+                            "BG28_810"
+                                | "BG33_815"
+                                | "BGS_Treasures_014"
+                                | "BG36_303"
+                                | "BGS_Treasures_025"
+                                | "BG34_Treasure_932"
+                                | EXCAVATION
+                        )))
                 && let Some(id) = number(reference, "id=")
                 && let Some(snapshot) = &mut self.latest
             {
@@ -1474,7 +1494,7 @@ impl RecruitLog {
             }
         }
         if event.starts_with("BLOCK_START BlockType=ATTACK ") {
-            self.capture_opponent(number(event, "id="));
+            self.capture_opponent(block_entity(event));
         }
 
         if event.starts_with("GameEntity ") {
@@ -2549,7 +2569,7 @@ impl ReplayOutcome {
         } else if line.contains("TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1") {
             return (self.empty_at_end.take() == Some(key)).then_some((key, 2));
         } else if line.contains("BLOCK_START BlockType=ATTACK ") && log.in_combat {
-            let attacker = log.entities.get(&number(line, "id=")?)?;
+            let attacker = log.entities.get(&block_entity(line)?)?;
             if attacker.kind == CardKind::Hero {
                 let controller = attacker.controller?;
                 let local = log.local_id()?;
@@ -3009,7 +3029,7 @@ mod tests {
                         assert_eq!(budget.unwrap() + gain, *left);
                         match source {
                             IncomeSource::Sale => assert!(s.actions.sell.contains(&card.entity_id)),
-                            IncomeSource::Hand => assert!(
+                            IncomeSource::Hand | IncomeSource::PlaySell => assert!(
                                 s.actions.playable.contains(card)
                                     || bought.contains(&card.entity_id)
                             ),
@@ -3776,6 +3796,19 @@ mod tests {
     }
 
     #[test]
+    fn attack_uses_the_source_entity_in_both_log_formats() {
+        for source in ["3856", "[entityName=Summoned minion id=3856 zone=PLAY]"] {
+            let event =
+                format!("BLOCK_START BlockType=ATTACK Entity={source} Target=[id=2535 zone=PLAY]");
+            assert_eq!(block_entity(&event), Some(3856));
+        }
+        assert_eq!(
+            block_entity("BLOCK_START BlockType=ATTACK Entity=[unknown] Target=[id=1 zone=PLAY]"),
+            None
+        );
+    }
+
+    #[test]
     fn client_combat_keeps_the_first_attack_until_the_board_switches() {
         let mut game = MatchLog::default();
         feed(
@@ -3824,6 +3857,7 @@ mod tests {
         assert!(game.recruit.hud_battle().is_none());
         assert!(game.recruit.hud_opponent().is_none());
         assert_eq!(game.recruit.strip_opening().unwrap().turn, 1);
+        assert_eq!(game.recruit.strip_opening().unwrap().attacker, Some(100));
         feed(
             &mut game,
             "DebugPrintPower",

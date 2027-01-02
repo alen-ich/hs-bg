@@ -138,7 +138,7 @@ impl Review {
                 .into_iter()
                 .find(|e| Some(e.moment) == self.practice)
             {
-                coach::exercise(ui, r, t, e, &mut self.answer);
+                coach::exercise(ui, art, r, t, e, &mut self.answer);
                 return;
             }
             turn_summary(ui, t);

@@ -150,12 +150,12 @@ mod tests {
     fn damage_and_lethal_align_with_win_and_loss_at_all_sizes() {
         let impact = [
             Impact {
-                damage_tenths: Some(84),
-                lethal_tenths: Some(143),
+                damage_tenths: Some([84; 2]),
+                lethal_tenths: Some([143; 2]),
             },
             Impact {
-                damage_tenths: Some(22),
-                lethal_tenths: Some(12),
+                damage_tenths: Some([22; 2]),
+                lethal_tenths: Some([12; 2]),
             },
         ];
         for (width, height) in [(325., 72.), (545., 88.), (631., 94.)] {
@@ -190,7 +190,7 @@ mod tests {
         let impact = [
             Impact::default(),
             Impact {
-                lethal_tenths: Some(0),
+                lethal_tenths: Some([0; 2]),
                 ..Default::default()
             },
         ];
