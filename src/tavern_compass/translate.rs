@@ -17,7 +17,13 @@ use ureq::Agent;
 #[derive(Default)]
 struct Localized {
     title: OnceLock<String>,
-    advice: OnceLock<String>,
+    advice: OnceLock<Advice>,
+}
+
+struct Advice {
+    timing: String,
+    tips: String,
+    full: String,
 }
 
 pub(crate) struct Prose {
@@ -49,6 +55,11 @@ impl Prose {
         self.locale(english).title.get().map(String::as_str)
     }
 
+    pub(crate) fn steps(&self, english: bool) -> Option<(&str, &str)> {
+        let advice = self.locale(english).advice.get()?;
+        Some((&advice.timing, &advice.tips))
+    }
+
     pub(crate) fn advice(&self, english: bool) -> Option<&str> {
         if self.timing.is_empty() && self.tips.is_empty() {
             return None;
@@ -57,7 +68,7 @@ impl Prose {
             self.locale(english)
                 .advice
                 .get()
-                .map(String::as_str)
+                .map(|a| a.full.as_str())
                 .unwrap_or(if english {
                     "Strategy translation unavailable."
                 } else {
@@ -297,9 +308,13 @@ fn fill(
                 lines.push(format!("{label} · {timing}"));
             }
             if !tips.is_empty() {
-                lines.push(tips);
+                lines.push(tips.clone());
             }
-            let _ = result.advice.set(lines.join("\n"));
+            let _ = result.advice.set(Advice {
+                timing,
+                tips,
+                full: lines.join("\n"),
+            });
         }
     }
 }
@@ -410,6 +425,11 @@ mod tests {
                 Some("Когда собирать · Ход 6\nОставьте Бронзовый дракон.")
             );
             assert_eq!(p.advice(true), Some("Timing · Turn 6\nKeep Bronze Dragon."));
+            assert_eq!(p.steps(true), Some(("Turn 6", "Keep Bronze Dragon.")));
+            assert_eq!(
+                p.steps(false),
+                Some(("Ход 6", "Оставьте Бронзовый дракон."))
+            );
         }
     }
 

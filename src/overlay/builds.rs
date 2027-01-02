@@ -127,29 +127,7 @@ impl BuildRow<'_> {
                     egui::StrokeKind::Inside,
                 );
             }
-            let (tag, color) = match self.states[i] {
-                State::Shop(slot) => (format!("№{slot}"), GOLD),
-                State::Board => (String::new(), GREEN),
-                State::Hand => (tr!("Р", "H").to_owned(), BLUE),
-                _ => continue,
-            };
-            let band = Rect::from_min_size(rect.right_bottom() - vec2(24., 15.), vec2(24., 15.));
-            p.rect_filled(band, 4, color);
-            if self.states[i] == State::Board {
-                let c = band.center();
-                p.add(egui::Shape::line(
-                    vec![c + vec2(-5., 0.), c + vec2(-1.5, 3.5), c + vec2(5., -3.5)],
-                    egui::Stroke::new(2.2_f32, hud::BACKGROUND),
-                ));
-                continue;
-            }
-            p.text(
-                band.center(),
-                egui::Align2::CENTER_CENTER,
-                tag,
-                hud::semibold(11.),
-                hud::BACKGROUND,
-            );
+            meta_ui::status_badge(ui, rect, self.states[i]);
         }
         if input.over(r) {
             input.detail = Some((b.title.clone(), hovered));
@@ -190,6 +168,14 @@ impl BuildRow<'_> {
                 text(ui, r, &face.text, egui::FontId::proportional(14.), TEXT, 4);
             }
         } else {
+            if let Some(plan) = b.guide.as_ref().and_then(|g| g.plan.as_ref()) {
+                ui.label(
+                    egui::RichText::new(tr!("Когда переходить", "When to commit"))
+                        .size(13.)
+                        .color(GOLD),
+                );
+                ui.label(egui::RichText::new(&plan.steps()[0]).size(14.).color(TEXT));
+            }
             if let Some(tip) = meta_ui::strategy(b, patch) {
                 ui.label(egui::RichText::new(tip).size(14.).color(GREEN));
             }
@@ -297,18 +283,9 @@ impl Overlay {
                 let Some(s) = tavern else {
                     return State::Missing;
                 };
-                let matches = |c: &RecruitCard| {
-                    !c.spell && b.matches_card(key, c.card_id.as_deref(), self.match_name(c))
-                };
-                if s.board.iter().any(matches) {
-                    State::Board
-                } else if s.actions.hand_minions.iter().any(matches) {
-                    State::Hand
-                } else if let Some(c) = s.shop.iter().find(|c| matches(c)) {
-                    State::Shop(c.slot)
-                } else {
-                    State::Missing
-                }
+                meta_ui::guide_state(s, |c| {
+                    b.matches_card(key, c.card_id.as_deref(), self.match_name(c))
+                })
             })
             .collect();
         BuildRow {
