@@ -18,7 +18,7 @@ const crop = preview.querySelector('.crop');
 const walkthrough = document.querySelector('#features');
 const views = document.querySelectorAll('.views button');
 const examples = document.querySelectorAll('.examples > div');
-const releaseBase = 'https://github.com/alen-ich/rollbert/releases/download/';
+const releaseBase = 'https://github.com/imdemur/rollbert/releases/download/';
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let previewLayout = JSON.parse(walkthrough.dataset.layout || '{}');
 renderCrop();
@@ -101,7 +101,7 @@ async function updatePreview(data) {
 
 async function refreshRelease() {
   try {
-    const response = await fetch('https://api.github.com/repos/alen-ich/rollbert/releases/latest', {
+    const response = await fetch('https://api.github.com/repos/imdemur/rollbert/releases/latest', {
       credentials: 'omit', cache: 'no-cache', signal: AbortSignal.timeout(6000)
     });
     if (!response.ok) return;
