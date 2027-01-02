@@ -597,61 +597,6 @@ impl Overlay {
             );
         }
     }
-    fn best_slot(&self) -> Option<u32> {
-        let p = &self.log.game.pick;
-        if self.stats.patch_unverified() || p.offers.len() < 2 {
-            return None;
-        }
-        let mut best = None;
-        for (&slot, id) in &p.offers {
-            let rating = self.placement(self.stats.verified_hero(p.build, id)?);
-            let avg = rating.avg.filter(|v| (1.0..=8.).contains(v))?;
-            if best.is_none_or(|(_, v)| avg < v) {
-                best = Some((slot, avg));
-            }
-        }
-        best.map(|(slot, _)| slot)
-    }
-    fn hero_markers(&self, game: Rect) -> Vec<(Rect, Marker)> {
-        let pick = &self.log.game.pick;
-        if !self.settings.hero_labels || self.stats.patch_unverified() {
-            return vec![];
-        }
-        let slots: Vec<_> = pick.offers.keys().copied().collect();
-        let Some(rects) = hud::hero_rects(game, &slots) else {
-            return vec![];
-        };
-        let best = self.best_slot();
-        pick.offers
-            .iter()
-            .zip(rects)
-            .map(|((&slot, id), rect)| {
-                let s = self.stats.verified_hero(pick.build, id)?;
-                let rating = self.placement(s);
-                let avg = rating.avg.filter(|v| (1.0..=8.).contains(v))?;
-                let strong = best == Some(slot);
-                let title = format!(
-                    "{}  ·  {:.2}{}",
-                    rating.badge,
-                    avg,
-                    if strong {
-                        tr!("  ЛУЧШИЙ", "  BEST")
-                    } else {
-                        ""
-                    }
-                );
-                Some((
-                    rect,
-                    Marker {
-                        title,
-                        detail: tf!("Топ-4  {}", "Top 4  {}", hud::rate(rating.top4)),
-                        accent: if strong { Accent::Buy } else { Accent::Neutral },
-                    },
-                ))
-            })
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default()
-    }
     fn draw_hero_stats(&self, ui: &mut egui::Ui, compact: bool) {
         if compact && self.hud.tab == Tab::Match {
             self.hero_comparison(ui);
@@ -3406,7 +3351,7 @@ impl Overlay {
             ui.heading(tr!("Метки", "Markers"));
             ui.checkbox(
                 &mut cfg.hero_labels,
-                tr!("Статистика под героями", "Stats under heroes"),
+                tr!("Статистика над героями", "Stats above heroes"),
             );
             ui.checkbox(
                 &mut cfg.spatial_labels,
@@ -3842,6 +3787,7 @@ impl eframe::App for Overlay {
                 // Native labels and cursor coordinates use client pixels. Applying the
                 // desktop scale twice makes their minimum height obscure the cards.
                 let game = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
+                let mut hero_rail = None;
                 if !self.hidden()
                     && self.usable()
                     && !self.editing
@@ -3871,7 +3817,12 @@ impl eframe::App for Overlay {
                                 Pos2::new((cx - x) as f32, (cy - y) as f32),
                             );
                         }
-                        self.hero_markers(game)
+                        let plates = self.hero_markers(game);
+                        if !self.editing && self.hud.tab == Tab::Match {
+                            hero_rail =
+                                heroes::panel_rail(game, &plates, self.settings.dock_right, scale);
+                        }
+                        plates
                     } else if self.hidden() {
                         vec![]
                     } else if let Some((offers, context)) = self.log.game.recruit.hud_choices() {
@@ -3902,7 +3853,11 @@ impl eframe::App for Overlay {
                 // The egui panel uses logical points.
                 let game = Rect::from_min_size(Pos2::ZERO, game.size() / scale);
                 let [max_width, max_height] = b.fit_hud([0, 0], [w, h]).size();
-                let ui_scale = panel_scale(self.settings.hud_scale, max_width as f32 / scale);
+                let mut available_width = max_width as f32 / scale;
+                if let Some(rail) = hero_rail {
+                    available_width = available_width.min(rail.width());
+                }
+                let ui_scale = panel_scale(self.settings.hud_scale, available_width);
                 let available = max_height as f32 / scale;
                 let too_small = ui_scale < 0.65 || available < 160.;
                 let has_pick = marker_specs.iter().any(|m| m.marker.accent == Accent::Buy);
@@ -3936,8 +3891,10 @@ impl eframe::App for Overlay {
                 let panel = self.draw_panel(ctx, ctx.screen_rect().min, ui_scale);
                 let offset = Vec2::from(self.settings.panel_offset) * scale;
                 let size = panel.size() * scale;
-                let rail = crate::spatial::gutter(game, self.settings.dock_right, panel.width())
-                    .filter(|_| adaptive);
+                let rail = hero_rail.or_else(|| {
+                    crate::spatial::gutter(game, self.settings.dock_right, panel.width())
+                        .filter(|_| adaptive)
+                });
                 let bounds = if let Some(rail) = rail {
                     let left = (rail.left() * scale).ceil() as i32;
                     let right = (rail.right() * scale).floor() as i32;
