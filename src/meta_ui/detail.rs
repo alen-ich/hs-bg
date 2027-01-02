@@ -372,8 +372,15 @@ pub(super) fn show(
         }
     }
     if let Some(info) = info {
-        if let Some(tier) = info.compass_tier {
-            if info.sample >= 50 {
+        if let Some(tier) = info.provisional_tier {
+            ui.small(tf!(
+                "TavernCompass · {} · предварительная оценка · n={}",
+                "TavernCompass · {} · provisional rating · n={}",
+                tier,
+                info.sample
+            ));
+        } else if let Some(tier) = info.compass_tier {
+            if info.sample >= crate::tavern_compass::guides::RATING_SAMPLE {
                 ui.small(format!("TavernCompass · {tier} · n={}", info.sample));
             } else {
                 ui.small(tf!(
@@ -383,10 +390,9 @@ pub(super) fn show(
                 ));
             }
         } else if info.manacost.is_none() {
-            ui.small(tf!(
-                "TavernCompass · для оценки нужно 50 игр · n={}",
-                "TavernCompass · 50 effective games needed · n={}",
-                info.sample
+            ui.small(tr!(
+                "TavernCompass · пока нет наблюдений",
+                "TavernCompass · no observations yet"
             ));
         }
         if let Some(mc) = &info.manacost {

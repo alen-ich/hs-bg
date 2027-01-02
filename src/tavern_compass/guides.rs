@@ -52,10 +52,13 @@ static TRANSLATIONS: LazyLock<Vec<Translation>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("guides.json")).expect("TavernCompass translations")
 });
 
+pub(crate) const RATING_SAMPLE: u32 = 50;
+
 #[derive(Clone, Default)]
 pub(crate) struct Info {
     pub(crate) manacost: Option<crate::manacost::Rating>,
     pub(crate) compass_tier: Option<&'static str>,
+    pub(crate) provisional_tier: Option<&'static str>,
     pub(crate) plan: Option<Plan>,
     pub(crate) prose: Option<Arc<Prose>>,
     pub(crate) races: Vec<&'static str>,
@@ -490,16 +493,20 @@ pub(super) fn rate(rows: &mut [Build], games: &[Game], aliases: &Aliases, throug
         }
     }
     for (b, (score, sum, squares)) in rows.iter_mut().zip(scores) {
-        if squares == 0. {
-            continue;
-        }
-        let n = (sum * sum / squares).floor() as u32;
+        let n = if squares > 0. {
+            (sum * sum / squares).floor() as u32
+        } else {
+            0
+        };
+        let estimate = tier(score / (sum + 40.));
         if let Some(info) = &mut b.guide {
             info.sample = n;
+            // Keep small samples out of the two-source vote and preserve author grades.
+            info.provisional_tier =
+                ((1..RATING_SAMPLE).contains(&n) && b.tier.is_none()).then_some(estimate);
         }
-        if n >= 50 {
-            let d = score / (sum + 40.);
-            b.tier = Some(tier(d).into());
+        if n >= RATING_SAMPLE {
+            b.tier = Some(estimate.into());
         }
     }
     rows.sort_by_key(|b| {

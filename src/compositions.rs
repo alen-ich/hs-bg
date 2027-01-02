@@ -372,6 +372,16 @@ fn combine(compass: &[Build], manacost: &[Build]) -> Vec<Build> {
             rows.push((*build).clone());
         }
     }
+    // Only fill empty grades after both catalogues have been matched.
+    for row in &mut rows {
+        if let Some(info) = &mut row.guide {
+            if row.tier.is_none() {
+                row.tier = info.provisional_tier.map(str::to_owned);
+            } else {
+                info.provisional_tier = None;
+            }
+        }
+    }
     rows.sort_by_key(|b| tier_rank(b.tier.as_deref()));
     rows
 }
@@ -482,6 +492,30 @@ mod tests {
             anchors,
         });
         row
+    }
+
+    #[test]
+    fn provisional_grade_fills_only_missing_ratings_and_sorts_with_them() {
+        let mut guide = build("Guide", &["x", "y"], "");
+        let info = guide.guide.as_mut().unwrap();
+        info.sample = 17;
+        info.provisional_tier = Some("A");
+        let tc = [build("Other", &["z", "w"], "B"), guide];
+        let rows = combine(&tc, &[]);
+        assert_eq!(rows[0].title, "Guide");
+        assert_eq!(rows[0].tier.as_deref(), Some("A"));
+        assert_eq!(rows[0].guide.as_ref().unwrap().provisional_tier, Some("A"));
+
+        let mc = with_stats(build("Same", &["x", "y"], "D"), None);
+        let rows = combine(&tc, &[mc]);
+        assert_eq!(rows[1].title, "Guide");
+        assert_eq!(rows[1].tier.as_deref(), Some("D"));
+        assert_eq!(rows[1].guide.as_ref().unwrap().provisional_tier, None);
+
+        let unrated = with_stats(build("Same", &["x", "y"], ""), None);
+        let rows = combine(&tc, &[unrated]);
+        assert_eq!(rows[0].tier.as_deref(), Some("A"));
+        assert!(tc[1].tier.is_none());
     }
 
     #[test]
