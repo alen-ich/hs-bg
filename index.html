@@ -25,10 +25,10 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Прогноз боя, закреплённая сборка и совет по покупке в Rollbert">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="style.css?v=hud-48">
+  <link rel="stylesheet" href="style.css?v=scouting-1">
   <link rel="stylesheet" href="decisions.css?v=2">
   <script defer src="decisions.js?v=2"></script>
-  <script defer src="site.js?v=motion-48"></script>
+  <script defer src="site.js?v=scouting-1"></script>
   <script defer src="rollbert-wink.js?v=wink-2"></script>
   <script defer src="tavern.js?v=wink-2"></script>
 </head>
@@ -44,6 +44,7 @@
     <div class="wrap bar">
       <a class="brand" href="#home"><img src="assets/rollbert.png" width="187" height="55" alt="Rollbert"></a>
       <nav id="nav">
+        <a href="#scouting">Оверлей</a>
         <a href="#decisions">Демо хода</a>
         <a href="#coach">Разбор партий</a>
         <a href="#compare">Сравнение</a>
@@ -75,7 +76,7 @@
       </button>
       <div class="wrap">
         <h1><span>Твой напарник</span><br><em>в таверне</em></h1>
-        <p>Rollbert — бесплатный оверлей для одиночных Полей сражений. Покажет, какие сборки подходят твоему столу, кого купить и сколько золота останется.</p>
+        <p>Rollbert — бесплатный оверлей для одиночных Полей сражений. Сравни героев, подбери сборку и посмотри стол соперника перед боем.</p>
         <a class="button primary desktop-download" href="https://github.com/imdemur/rollbert/releases/download/v0.4.84/rollbert-setup.exe" download data-download data-goatcounter-click="download-hero-ru" data-goatcounter-title="Download"><svg aria-hidden="true"><use href="#windows"/></svg><span>Скачать для Windows</span></a>
         <a class="button primary mobile-share" data-goatcounter-click="send-to-pc-hero-ru" data-goatcounter-title="Send link to PC" data-share="https://imdemur.github.io/rollbert/" href="mailto:?subject=Rollbert&amp;body=https%3A%2F%2Fimdemur.github.io%2Frollbert%2F"><svg aria-hidden="true"><use href="#share"/></svg><span>Отправить ссылку на ПК</span></a>
         <p class="download-trust"><a href="https://github.com/imdemur/rollbert">Код на GitHub</a><span>Не читает память игры · Без аккаунта</span></p>
@@ -83,23 +84,38 @@
           <a href="#verify">Проверить EXE (SHA-256)</a>
           <span>Windows x64 · EXE · <span data-release-size>13,2 МБ</span> · <span data-release-version>v0.4.84</span></span>
         </div>
-        <a class="forecast" href="#features">
+        <a class="forecast" href="#scouting">
           <span class="plate">
-            <span class="fight"><i class="item" aria-hidden="true"></i><span>Бой 10</span></span>
+            <span class="fight">Прошлый<br>бой 9</span>
             <span class="odds">
               <span><span>Победа</span><b>68%</b></span>
               <span><span>Ничья</span><b>9%</b></span>
               <span><span>Поражение</span><b>23%</b></span>
             </span>
           </span>
-          <span class="example"><span>Разобрать пример</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></span>
+          <span class="example"><span>Посмотреть стол соперника</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></span>
         </a>
       </div>
+    </section>
+    <section id="scouting" class="wrap section scouting" aria-label="Подсказки в игре">
+      <article>
+        <h2>Стол соперника</h2>
+        <p>Наведи курсор на портрет соперника. Сверху по центру появится его стол с последней встречи, а над ним — компактный прогноз прошлого боя.</p>
+        <a class="board-link" href="assets/opponent-ru.jpg">
+          <img width="812" height="325" src="assets/opponent-ru.jpg" alt="Стол Танцора Дэрила на восьмом ходу. У Коллекционера мечей есть удар по соседям.">
+          <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg>Рассмотреть стол</span>
+        </a>
+      </article>
+      <article>
+        <h2>Выбор героя</h2>
+        <p>Нажми <kbd>3</kbd> при выборе героя. Сравни среднее место, частоту попадания в топ-4 и долю побед.</p>
+        <img width="332" height="343" src="assets/heroes-ru.jpg" alt="У Капитана Др-р-робителя лучшее среднее место (4,08), а у Танцора Дэрила чаще всего топ-4 (57%).">
+      </article>
     </section>
     <section class="wrap section decisions" id="decisions" aria-labelledby="decisions-title">
       <div class="decision-intro">
         <div>
-          <span class="decision-kicker">Новая панель</span>
+          <span class="decision-kicker">Демо хода</span>
           <h2 id="decisions-title">Сколько раз ещё можно роллить?</h2>
           <p>У тебя 8 золота. Блокобот стоит 3, но в лавке его пока нет. Попробуй обновить лавку. Rollbert подскажет, когда остановиться, чтобы хватило на покупку.</p>
         </div>
@@ -149,8 +165,8 @@
     </section>
     <section id="overlay" class="wrap section showcase" aria-labelledby="overlay-title">
       <div class="showcase-heading">
-        <h2 id="overlay-title">Как выглядит оверлей</h2>
-        <p>Демонстрация из клиента. На одном экране видны прогноз боя, закреплённая сборка и совет по покупке.</p>
+        <h2 id="overlay-title">Подсказки в таверне</h2>
+        <p>Закрепи сборку и следи за подсветкой в лавке. Здесь Блокобот стоит на третьем месте и подходит для сборки на механизмах.</p>
       </div>
       <a class="full-preview" href="assets/overlay-preview.jpg?v=v0.4.84" data-preview-link>
         <img width="1052" height="410" src="assets/overlay-preview.jpg?v=v0.4.84" alt="Сборка на механизмах, прогноз боя и совет купить Блокобота">

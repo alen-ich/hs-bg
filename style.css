@@ -223,8 +223,8 @@ p, li { color: var(--muted); line-height: 1.62; text-wrap: pretty }
 .forecast {
   position: absolute;
   bottom: 6%;
-  right: 3%;
-  width: min(36vw,450px);
+  right: 6%;
+  width: min(32vw,375px);
   filter: drop-shadow(0 8px 14px #070411c9);
   font-variant-numeric: tabular-nums;
 }
@@ -234,13 +234,13 @@ p, li { color: var(--muted); line-height: 1.62; text-wrap: pretty }
   position: relative;
   isolation: isolate;
   clip-path: var(--edge);
-  padding: 10px 19px 10px 9px;
+  padding: 6px 12px 6px 7px;
   background: linear-gradient(165deg,#ffde8e,#755436 40%,#edb766 63%,#604322);
 }
 .plate::before {
   content: "";
   position: absolute;
-  inset: 2px;
+  inset: 1px;
   z-index: -1;
   clip-path: var(--edge);
   background: linear-gradient(#242a43,#111324);
@@ -248,36 +248,37 @@ p, li { color: var(--muted); line-height: 1.62; text-wrap: pretty }
 }
 .item { background: url(assets/items.webp) 0 100% / 200% 200%; mix-blend-mode: screen; filter: contrast(1.17) }
 .fight {
-  width: 21%;
-  padding: 0 0 6px;
+  display: grid;
+  place-content: center;
+  width: 24%;
+  padding: 4px 0;
   text-align: center;
   color: #ffdf8a;
-  font-size: .85rem;
+  font-size: .78rem;
   font-weight: 600;
   background: linear-gradient(135deg,#53402e,#291c25);
   clip-path: var(--edge);
 }
-.fight .item { display: block; width: 52px; aspect-ratio: 1; margin: auto }
 .odds {
   flex: 1;
-  margin: 6px 0 6px 4%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  margin: 0 0 0 2%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   text-align: center;
-  font-size: .86rem;
+  font-size: .76rem;
   color: #ebe9f3;
   position: relative;
-  padding-bottom: 9px;
+  padding-bottom: 6px;
 }
+.odds > span + span { border-left: 1px solid #c6d2ff35 }
 .odds::after {
   content: "";
   position: absolute;
   inset: auto 0 0;
-  height: 5px;
+  height: 4px;
   background: linear-gradient(to right,#5de4ba 68%,#b3b5c4 68% 77%,#ff828a 77%);
 }
-.odds b { display: block; font-size: 1.55rem; font-weight: 650; color: #c3c3d2; line-height: 1.22 }
+.odds b { display: block; font-size: 1.05rem; font-weight: 600; color: #c3c3d2; line-height: 1.22 }
 .odds > :first-child b { color: #5de4ba }
 .odds > :last-child b { color: #ff828a }
 .example, .expand {
@@ -291,11 +292,51 @@ p, li { color: var(--muted); line-height: 1.62; text-wrap: pretty }
   color: #f9eaca;
   text-shadow: 0 1px 5px #070411;
 }
-.forecast:hover .example, [data-preview-link]:hover .expand { color: var(--gold) }
+.forecast:hover .example, a:hover .expand { color: var(--gold) }
 .forecast:hover .plate { background: #ffde8e }
 .section { padding-block: clamp(56px,5vw,80px) }
 h2 { font-size: clamp(2rem,2.85vw,2.65rem); line-height: 1.14; text-wrap: balance }
 h3 { font-size: 1.28rem; letter-spacing: -.025em; margin-bottom: 12px }
+.scouting {
+  display: grid;
+  grid-template-columns: minmax(0, 812px) minmax(290px, 28%);
+  justify-content: space-between;
+  column-gap: 4%;
+  border-top: 1px solid #dfaf5b52;
+  background: radial-gradient(ellipse at 36% 54%, #23356266, transparent 65%);
+}
+.scouting article {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+}
+.scouting h2 { font-size: clamp(1.75rem, 2.5vw, 2.25rem) }
+.scouting p { max-width: 44rem; margin: 14px 0 26px }
+.scouting kbd {
+  padding: 1px 6px;
+  font: inherit;
+  color: #ffe198;
+  border: 1px solid #deae5b88;
+  border-radius: 4px;
+  background: #392818;
+}
+.scouting img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-inline: auto;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px #05030a80;
+}
+.scouting article > img { max-width: 332px }
+.board-link { display: block; cursor: zoom-in; align-self: start }
+.board-shot img { min-width: 812px }
+dialog:has(.board-shot) { width: min(880px, 94vw) }
+@media (max-width: 960px) {
+  .scouting { grid-template-columns: minmax(0, 812px); justify-content: center; row-gap: 42px }
+  .scouting article { display: block; text-align: center }
+  .scouting p { margin-inline: auto; max-width: 36rem; text-wrap: balance }
+}
 .showcase {
   padding-top: clamp(24px, 4vw, 52px);
   text-align: center;
@@ -529,7 +570,7 @@ dialog button { float: right; display: grid; padding: 6px; margin: -5px -5px 0 5
   header .brand img { width: 163px }
   .actions { gap: 17px }
   nav { gap: 18px; font-size: .9rem }
-  .forecast { width: 40vw; right: 2% }
+  .forecast { width: 360px; right: 4% }
   .hero p { max-width: 43vw }
   .examples { min-height: 250px }
 }
@@ -552,10 +593,8 @@ dialog button { float: right; display: grid; padding: 6px; margin: -5px -5px 0 5
   h1 { font-size: 5.5vw }
   .hero p { max-width: 44vw; font-size: 1rem }
   .hero .download-trust, .notes { font-size: .83rem }
-  .forecast { width: 42vw; right: 0; bottom: 5% }
-  .odds, .fight { font-size: .76rem }
-  .odds b { font-size: 1.3rem }
-  .fight .item { width: 43px }
+  .forecast { width: min(42vw, 360px); right: 0; bottom: 5% }
+  .odds, .fight { font-size: .7rem }
   .split { grid-template-columns: 1fr; gap: 30px }
   .walkthrough { grid-template-columns: 42% 54% }
   .examples p { font-size: 1rem }
@@ -587,12 +626,6 @@ dialog button { float: right; display: grid; padding: 6px; margin: -5px -5px 0 5
   }
   .forecast { position: static; width: min(100%,380px); order: -1; margin-bottom: 21px }
   .example { font-size: .8rem; margin-top: 7px }
-  .plate { padding-block: 7px }
-  .fight { display: grid; align-content: center; padding-bottom: 0 }
-  .fight .item { width: 34px }
-  .odds { margin-block: 3px; font-size: .72rem }
-  .odds::after { height: 4px }
-  .odds b { font-size: 1.13rem }
   h1 { font-size: min(10.3vw,3.6rem); margin-bottom: 14px }
   .hero p { max-width: 460px; text-wrap: balance }
   .hero .primary { margin-top: 22px }

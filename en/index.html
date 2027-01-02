@@ -25,10 +25,10 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Rollbert’s combat forecast, pinned build and purchase advice">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="../style.css?v=hud-48">
+  <link rel="stylesheet" href="../style.css?v=scouting-1">
   <link rel="stylesheet" href="../decisions.css?v=2">
   <script defer src="../decisions.js?v=2"></script>
-  <script defer src="../site.js?v=motion-48"></script>
+  <script defer src="../site.js?v=scouting-1"></script>
   <script defer src="../rollbert-wink.js?v=wink-2"></script>
   <script defer src="../tavern.js?v=wink-2"></script>
 </head>
@@ -44,6 +44,7 @@
     <div class="wrap bar">
       <a class="brand" href="#home"><img src="../assets/rollbert.png" width="187" height="55" alt="Rollbert"></a>
       <nav id="nav">
+        <a href="#scouting">Overlay</a>
         <a href="#decisions">Try a turn</a>
         <a href="#coach">Match review</a>
         <a href="#compare">Comparison</a>
@@ -75,7 +76,7 @@
       </button>
       <div class="wrap">
         <h1><span>Your partner</span><br><em>in the Tavern</em></h1>
-        <p>Rollbert is a free overlay for Solo Battlegrounds. See which builds fit your board, what to buy and how much gold you’ll have left.</p>
+        <p>Rollbert is a free overlay for Solo Battlegrounds. Compare heroes, find a build that fits and check your opponent’s board before combat.</p>
         <a class="button primary desktop-download" href="https://github.com/imdemur/rollbert/releases/download/v0.4.84/rollbert-setup.exe" download data-download data-goatcounter-click="download-hero-en" data-goatcounter-title="Download"><svg aria-hidden="true"><use href="#windows"/></svg><span>Download for Windows</span></a>
         <a class="button primary mobile-share" data-goatcounter-click="send-to-pc-hero-en" data-goatcounter-title="Send link to PC" data-share="https://imdemur.github.io/rollbert/en/" href="mailto:?subject=Rollbert&amp;body=https%3A%2F%2Fimdemur.github.io%2Frollbert%2Fen%2F"><svg aria-hidden="true"><use href="#share"/></svg><span>Send link to PC</span></a>
         <p class="download-trust"><a href="https://github.com/imdemur/rollbert">Source code on GitHub</a><span>Doesn’t read game memory · No account required</span></p>
@@ -83,23 +84,38 @@
           <a href="#verify">Verify EXE (SHA-256)</a>
           <span>Windows x64 · EXE · <span data-release-size>13.2 MB</span> · <span data-release-version>v0.4.84</span></span>
         </div>
-        <a class="forecast" href="#features">
+        <a class="forecast" href="#scouting">
           <span class="plate">
-            <span class="fight"><i class="item" aria-hidden="true"></i><span>Fight 10</span></span>
+            <span class="fight">Previous<br>Fight 9</span>
             <span class="odds">
               <span><span>Win</span><b>68%</b></span>
               <span><span>Tie</span><b>9%</b></span>
               <span><span>Loss</span><b>23%</b></span>
             </span>
           </span>
-          <span class="example"><span>Explore this match</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></span>
+          <span class="example"><span>See the opponent’s board</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></svg></span>
         </a>
       </div>
+    </section>
+    <section id="scouting" class="wrap section scouting" aria-label="In-game tips">
+      <article>
+        <h2>Opponent’s board</h2>
+        <p>Hover over an opponent’s portrait to see their board from your last encounter at the top center. The odds from your previous fight stay just above it.</p>
+        <a class="board-link" href="../assets/opponent-en.jpg">
+          <img width="812" height="325" src="../assets/opponent-en.jpg" alt="Dancin’ Deryl’s board on turn eight. Blade Collector has Cleave.">
+          <span class="expand"><svg aria-hidden="true"><use href="#expand"/></svg>Enlarge board</span>
+        </a>
+      </article>
+      <article>
+        <h2>Hero selection</h2>
+        <p>Press <kbd>3</kbd> when picking a hero to compare average placement, top four rate and win rate.</p>
+        <img width="332" height="343" src="../assets/heroes-en.jpg" alt="Cap’n Hoggarr has the best average placement (4.08). Dancin’ Deryl has the highest top four rate (57%).">
+      </article>
     </section>
     <section class="wrap section decisions" id="decisions" aria-labelledby="decisions-title">
       <div class="decision-intro">
         <div>
-          <span class="decision-kicker">New overlay</span>
+          <span class="decision-kicker">Try a turn</span>
           <h2 id="decisions-title">How many refreshes can you afford?</h2>
           <p>You have 8 gold. Deflect-o-Bot costs 3, but it’s missing from the shop. Try a refresh and see when Rollbert warns you to save the last 3 gold.</p>
         </div>
@@ -149,8 +165,8 @@
     </section>
     <section id="overlay" class="wrap section showcase" aria-labelledby="overlay-title">
       <div class="showcase-heading">
-        <h2 id="overlay-title">See the overlay in action</h2>
-        <p>A demo from the client with the combat forecast, pinned build and suggested purchase on one screen.</p>
+        <h2 id="overlay-title">Inside the Tavern</h2>
+        <p>Pin a build and look for highlighted minions in the Tavern. Here, Deflect-o-Bot in the third slot fits your Mech build.</p>
       </div>
       <a class="full-preview" href="../assets/overlay-preview-en.jpg?v=v0.4.84" data-preview-link>
         <img width="1052" height="410" src="../assets/overlay-preview-en.jpg?v=v0.4.84" alt="Mech build, combat forecast and advice to buy Deflect-o-Bot">

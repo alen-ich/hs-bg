@@ -90,7 +90,7 @@ async function updatePreview(data) {
   if (image.naturalWidth !== layout.size[0] || image.naturalHeight !== layout.size[1]) return;
 
   previewLayout = layout;
-  for (const img of document.querySelectorAll('.full-preview img, .crop img, .shot img')) {
+  for (const img of document.querySelectorAll('.full-preview img, .crop img, .shot:not(.board-shot) img')) {
     [img.width, img.height] = layout.size;
     img.src = src;
   }
@@ -151,14 +151,24 @@ function showExample(view) {
 for (const button of views) {
   button.addEventListener('click', () => showExample(button.dataset.view));
 }
-document.querySelector('.forecast').addEventListener('click', () => showExample('combat'));
-for (const link of document.querySelectorAll('[data-preview-link]')) {
+const clientShot = dialog.querySelector('.shot');
+for (const link of document.querySelectorAll('[data-preview-link], .board-link')) {
   link.addEventListener('click', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !dialog.showModal) return;
     event.preventDefault();
+    if (link.matches('.board-link')) {
+      const board = clientShot.cloneNode(false);
+      board.classList.add('board-shot');
+      board.append(link.querySelector('img').cloneNode());
+      clientShot.hidden = true;
+      dialog.append(board);
+      dialog.addEventListener('close', () => {
+        board.remove();
+        clientShot.hidden = false;
+      }, {once: true});
+    }
     dialog.showModal();
-    const shot = dialog.querySelector('.shot');
-    shot.scrollLeft = link === preview && walkthrough.dataset.view === 'shop' ? shot.scrollWidth : 0;
+    clientShot.scrollLeft = link === preview && walkthrough.dataset.view === 'shop' ? clientShot.scrollWidth : 0;
   });
 }
 dialog.addEventListener('click', event => {
@@ -204,7 +214,7 @@ if (navigator.share) {
 function setupEntrances() {
   if (!('IntersectionObserver' in window)) return;
   const blocks = document.querySelectorAll(`
-    .decision-intro > div, .turn-tips article, .showcase-heading, .full-preview,
+    .scouting article, .decision-intro > div, .turn-tips article, .showcase-heading, .full-preview,
     .walkthrough > div, .walkthrough > .preview, .split > div:first-child,
     .feature-card, #compare tr, #install li, #faq > h2, #faq details, footer .wrap > *
   `);
