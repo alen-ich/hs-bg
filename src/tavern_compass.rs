@@ -743,7 +743,7 @@ mod tests {
         }
         assert_eq!(r.tier(), None);
         r.add(1);
-        assert_eq!(r.tier(), Some("T0"));
+        assert_eq!(r.tier(), Some("S"));
     }
 
     #[test]
@@ -769,11 +769,28 @@ mod tests {
             })
             .collect();
         let through = rows[0].date().unwrap();
+        guides::rate(&mut builds, &[], &aliases, through);
+        assert_eq!(builds[0].guide.as_ref().unwrap().provisional_tier, None);
+        guides::rate(&mut builds, &rows[..1], &aliases, through);
+        assert_eq!(
+            builds[0].guide.as_ref().unwrap().provisional_tier,
+            Some("B")
+        );
+        let mut authored = builds.clone();
+        authored[0].tier = Some("S".into());
+        guides::rate(&mut authored, &rows[..49], &aliases, through);
+        assert_eq!(authored[0].tier.as_deref(), Some("S"));
+        assert_eq!(authored[0].guide.as_ref().unwrap().provisional_tier, None);
         guides::rate(&mut builds, &rows[..49], &aliases, through);
+        assert_eq!(
+            builds[0].guide.as_ref().unwrap().provisional_tier,
+            Some("B")
+        );
         assert_eq!(builds[0].guide.as_ref().unwrap().sample, 49);
         assert_eq!(builds[0].tier, None);
         guides::rate(&mut builds, &rows, &aliases, through);
-        assert_eq!(builds[0].tier.as_deref(), Some("T2"));
+        assert_eq!(builds[0].tier.as_deref(), Some("B"));
+        assert_eq!(builds[0].guide.as_ref().unwrap().provisional_tier, None);
     }
 
     #[test]
@@ -824,9 +841,7 @@ mod tests {
         assert_eq!((signal.games, signal.impact), (100, 2.));
     }
 
-    #[test]
-    #[ignore = "requires the public TavernCompass and Manacost feeds and local catalogue"]
-    fn live_combined_solo() -> Result<(), Failure> {
+    fn live_feeds() -> Result<(LivePatch, Report, crate::manacost::Feed), Failure> {
         let http = agent();
         let patch = LivePatch::fetch(&http)?;
         let aliases: Arc<Aliases> = Arc::new(
@@ -840,7 +855,12 @@ mod tests {
             &patch,
             &aliases,
             OffsetDateTime::now_utc(),
-            guides::bundled(&aliases, &patch.patch_version),
+            guides::catalogue(
+                Some(&source.posts()?),
+                &aliases,
+                &patch.patch_version,
+                &HashMap::new(),
+            ),
         )?;
         let mut feed = crate::manacost::Feed::default();
         let start = Instant::now();
@@ -854,6 +874,64 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        Ok((patch, tc, feed))
+    }
+
+    #[test]
+    #[ignore = "requires current build feeds and the local catalogue"]
+    fn live_combined_builds() -> Result<(), Failure> {
+        let (_, tc, feed) = live_feeds()?;
+        let mc_builds = feed.builds().unwrap();
+        let mut combined = crate::compositions::BuildsFeed::default();
+        combined.update(Some(tc.builds.clone()), Some(mc_builds.clone()));
+        let rows = &combined.snapshot().unwrap().rows;
+        println!(
+            "{} TC + {} MC -> {} builds",
+            tc.builds.rows.len(),
+            mc_builds.rows.len(),
+            rows.len()
+        );
+        for b in rows {
+            let guide = b.guide.as_ref().unwrap();
+            println!(
+                "{} · TC {} (n={}) / MC {} -> {}{}",
+                b.title,
+                guide.compass_tier.or(guide.provisional_tier).unwrap_or("-"),
+                guide.sample,
+                guide.manacost.as_ref().and_then(|m| m.tier).unwrap_or("-"),
+                b.tier.as_deref().unwrap_or("-"),
+                if guide.provisional_tier.is_some() {
+                    " (provisional)"
+                } else {
+                    ""
+                }
+            );
+            if guide.sample > 0 {
+                assert!(b.tier.is_some(), "Missing grade for {}", b.title);
+            }
+            if let Some(tier) = guide.provisional_tier {
+                assert!((1..guides::RATING_SAMPLE).contains(&guide.sample));
+                assert_eq!(b.tier.as_deref(), Some(tier));
+                assert!(guide.manacost.as_ref().and_then(|m| m.tier).is_none());
+            }
+            assert!(
+                b.tier
+                    .as_deref()
+                    .is_none_or(|t| crate::compositions::TIERS.contains(&t))
+            );
+        }
+        assert!(rows.iter().any(|b| {
+            b.guide
+                .as_ref()
+                .is_some_and(|g| g.manacost.is_some() && g.compass_tier.is_some())
+        }));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the public TavernCompass and Manacost feeds and local catalogue"]
+    fn live_combined_solo() -> Result<(), Failure> {
+        let (patch, tc, mut feed) = live_feeds()?;
         let (_, mc) = feed.heroes().ok_or("missing heroes")?;
         let heroes = tc
             .heroes
@@ -861,7 +939,7 @@ mod tests {
             .filter(|id| mc.rows.contains_key(*id))
             .count();
         let meta = feed.minions.as_ref().ok_or("missing minions")?;
-        let (_, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
+        let (_, _, turns) = meta.manacost.as_ref().ok_or("missing turn stats")?;
         let minions = tc
             .minions
             .by_card
@@ -869,11 +947,8 @@ mod tests {
             .filter(|id| turns.contains_key(*id))
             .count();
         let warp = feed.timewarp.as_ref().ok_or("missing Timewarp")?;
-        let both = warp
-            .values()
-            .filter(|s| s.label().contains("TC") && s.label().contains("MC"))
-            .count();
-        println!("TC + MC: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
+        let both = warp.values().filter(|s| s.has_both_sources()).count();
+        println!("Combined: {heroes} heroes, {minions} minions, {both} Timewarp cards in common");
         assert!(heroes > 0 && minions > 0 && both > 0);
         feed.poll(Some(258742), Some(&patch), None, None);
         assert!(
@@ -928,7 +1003,10 @@ mod tests {
                 .builds
                 .rows
                 .iter()
-                .filter(|b| b.guide.as_ref().is_some_and(|g| g.sample >= 50))
+                .filter(|b| b
+                    .guide
+                    .as_ref()
+                    .is_some_and(|g| g.sample >= guides::RATING_SAMPLE))
                 .count(),
             traces.len(),
             details.values().filter(|d| !d.curves.is_empty()).count(),
