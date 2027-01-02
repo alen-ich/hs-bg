@@ -16,7 +16,7 @@ pub(super) struct Post {
 #[derive(Deserialize)]
 struct Translation {
     id: String,
-
+    plan: Option<Plan>,
     author: String,
     license: String,
     title: String,
@@ -32,18 +32,35 @@ struct Translation {
     rating: Option<String>,
 }
 
+#[derive(Clone, Deserialize)]
+pub(crate) struct Plan {
+    ru: [String; 3],
+    en: [String; 3],
+}
+
+impl Plan {
+    pub(crate) fn steps(&self) -> &[String; 3] {
+        if crate::i18n::english() {
+            &self.en
+        } else {
+            &self.ru
+        }
+    }
+}
+
 static TRANSLATIONS: LazyLock<Vec<Translation>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("guides.json")).expect("TavernCompass translations")
 });
 
 #[derive(Clone)]
 pub(crate) struct Info {
+    pub(crate) plan: Option<Plan>,
     pub(crate) prose: Option<Arc<Prose>>,
     pub(crate) races: Vec<&'static str>,
     pub(crate) warp: Vec<String>,
     pub(crate) lineup: Vec<String>,
     pub(crate) tip: String,
-    pub(crate) credit: String,
+    pub(crate) credit: Option<String>,
     pub(crate) sample: u32,
 }
 
@@ -96,15 +113,18 @@ impl Translation {
         let lineup = names(&self.lineup);
         Some(Build {
             guide: Some(Info {
+                plan: self.plan.clone(),
                 prose: None,
                 races: races.clone(),
                 warp,
                 lineup,
                 tip: self.tip.clone(),
-                credit: format!(
-                    "TavernCompass · {} · {} · {}",
-                    self.author, self.license, self.id
-                ),
+                credit: (self.license != "CC0 1.0").then(|| {
+                    format!(
+                        "TavernCompass · {} · {} · {}",
+                        self.author, self.license, self.id
+                    )
+                }),
                 sample: 0,
             }),
             title: self.title.clone(),
@@ -313,6 +333,7 @@ fn structured(
         .collect();
     let mut build = Translation {
         id: id.clone(),
+        plan: None,
         title,
         ru: String::new(),
         tip: String::new(),
@@ -510,6 +531,17 @@ mod tests {
         let mut ids = HashSet::new();
         let mut titles = HashSet::new();
         for g in TRANSLATIONS.iter() {
+            let plan = g.plan.as_ref().expect("bundled guide needs a plan");
+            assert!(
+                plan.ru
+                    .iter()
+                    .all(|s| s.contains(|c: char| ('а'..='я').contains(&c)))
+            );
+            assert!(
+                plan.en
+                    .iter()
+                    .all(|s| s.contains(|c: char| c.is_ascii_alphabetic()))
+            );
             assert!(ids.insert(&g.id) && titles.insert(&g.title));
             assert!(g.tip.contains(|c: char| ('а'..='я').contains(&c)));
             assert_eq!(russian(&g.title), Some(g.ru.as_str()));

@@ -4,6 +4,10 @@
     "author": "Anonymous",
     "license": "CC0 1.0",
     "title": "Dragonstorm Lords",
+    "plan": {
+      "ru": ["Есть Чешуйчатый властитель и Сумеречная путешественница.", "Добавьте Кудесника Скверны и Искусного инженера.", "Ищите второго инженера и драккари для повторов в конце хода."],
+      "en": ["You have Scaled Sovereign and Twilight Traverser.", "Add Felfire Conjurer and Efficient Engineer.", "Find a second Engineer and Drakkari to repeat end-of-turn effects."]
+    },
     "ru": "Драконы · Чешуйчатый властитель",
     "tip": "К концу игры соберите Кудесника Скверны, Чешуйчатого властителя и Сумеречную путешественницу. Два Искусных инженера и Чародейка драккари помогут повторять эффекты конца хода.",
     "en": "Pair the three Dragons with two Efficient Engineers and Drakkari Enchanter to repeat end-of-turn effects.",
@@ -48,6 +52,10 @@
     "author": "Anonymous",
     "license": "CC0 1.0",
     "title": "Lightfang Menagerie",
+    "plan": {
+      "ru": ["У вас есть Эклектичный музыкант и существа разных типов.", "Оставляйте по одному существу каждого типа. Ищите Искусных инженеров.", "Добавьте драккари, Коллекционера мечей и Защитный механизм."],
+      "en": ["You have Eclectic Musician and several minion types.", "Keep one minion of each type and look for Efficient Engineers.", "Add Drakkari, Blade Collector and Defense Mechanism."]
+    },
     "ru": "Солянка · состав с музыкантом",
     "tip": "Оставьте по одному существу разных типов. Итоговый состав включает Коллекционера мечей, двух Искусных инженеров, Эклектичного музыканта, Защитный механизм и Чародейку драккари.",
     "en": "Play two Engineers with the Musician and Drakkari. Fill out the board with the Sword Collector and Defense Mechanism.",
@@ -77,6 +85,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Hand Murlocs",
+    "plan": {
+      "ru": ["Есть Мурлок-хакер и способ повторять его боевой клич.", "Ставьте Мрачноглаза между боевыми кличами. Ученик добавит новые эффекты.", "Бранн и драккари увеличат число срабатываний."],
+      "en": ["You have Hackerfin and a way to repeat its Battlecry.", "Put Young Murk-Eye between Battlecries. Add Apprentice of Sefin for more keywords.", "Use Brann and Drakkari for extra triggers."]
+    },
     "ru": "Мурлоки · разгон руки",
     "tip": "Поставьте Юного Мрачноглаза между существами с боевым кличем. Мурлок-хакер даёт ещё +3/+2 за каждый дополнительный вид эффекта на столе. Ученик мурлока-шпиона добавляет по одному за ход. Бранн и Чародейка драккари повторяют срабатывания.",
     "en": "Place Young Murk-Eye between Battlecry minions. Add keywords each turn and repeat the Battlecries with Brann and Drakkari.",
@@ -123,6 +135,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Shield Mechs",
+    "plan": {
+      "ru": ["Есть Светогенератор и несколько механизмов с божественным щитом.", "Магнетизмом добавляйте щиты и перерождение. Ищите Ботомет.", "Используйте усиленные заклинания таверны и пополняйте запас магнитных модулей."],
+      "en": ["You have Light Generator and several Mechs with Divine Shield.", "Magnetize Divine Shield and Reborn onto Mechs. Look for Bot Launcher.", "Use your buffed Tavern spells and keep generating Magnetic Mechs."]
+    },
     "ru": "Механизмы · божественные щиты",
     "tip": "За каждую потерю щита Светогенератор навсегда добавляет заклинаниям таверны 2 атаки. Давайте механизмам щиты и перерождение с помощью магнетизма. После пяти потерь щита Ботомет даёт два механизма с магнетизмом.",
     "en": "Stack Divine Shield and Reborn with Magnetic. Every shield lost improves Tavern spells, and every fifth loss gives two Magnetic Mechs.",
@@ -162,6 +178,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "End of Turn Quilboar",
+    "plan": {
+      "ru": ["Есть Шаман Песни Земли и способ давать ему новые эффекты.", "Соберите двух шаманов. Активируйте Хранителя храма на них.", "Усильте самоцветы и добавьте драккари для повторов."],
+      "en": ["You have Earthsong Shaman and a way to grant it keywords.", "Find a second Shaman and use Temple Keeper on the pair.", "Improve your Blood Gems and add Drakkari for extra triggers."]
+    },
     "ru": "Свинобразы · конец хода",
     "tip": "Дайте двум Шаманам Песни Земли дополнительные эффекты Хранителем храма. За каждый эффект шаман разыгрывает ещё один самоцвет. Добавьте Искусного инженера, Чародейку драккари, Кровавого очистителя и Кровавого защитника.",
     "en": "Give two Earthsong Shamans extra keywords for more Gems. Repeat end-of-turn effects and improve Gem quality.",
@@ -206,6 +226,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Discard Ooze",
+    "plan": {
+      "ru": ["Есть Гур’ша и постоянный источник сброса карт.", "Добавьте Неуклюжее исчадие Тьмы, чтобы возвращать монеты.", "Соедините Зловещего слизнюка с Безликим некромантом и Титом."],
+      "en": ["You have Ghur’sha and a repeatable way to discard cards.", "Add Shambling Shadowfiend to earn gold back.", "Pair Ominous Ooze with Faceless Necromancer and Titus."]
+    },
     "ru": "Аберрации · сброс карт",
     "tip": "Каждый сброс даёт остальным существам +4/+4 благодаря Гур’ше. Неуклюжее исчадие Тьмы ещё и возвращает монеты. Дополните стол Зловещим слизнюком, Безликим некромантом, Титом и Заразителем из Подгнилья.",
     "en": "Discard for team buffs and gold. Pair the Ooze with the Necromancer, Titus and the Infester.",
@@ -250,6 +274,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Undead Bounties",
+    "plan": {
+      "ru": ["Есть Отрекшаяся-ткачиха и источник наград — Роджерс или Бедствующий плут.", "Удваивайте награды Гордым корсаром и разыгрывайте их для усиления нежити.", "Соберите двух Безруких Отрекшихся и дайте нежити перерождение."],
+      "en": ["You have Forsaken Weaver and either Rogers or Shipwrecked Rascal for Bounties.", "Double Bounties with Proud Privateer and cast them to grow Undead Attack.", "Find two Handless Forsaken and give your Undead Reborn."]
+    },
     "ru": "Нежить и пираты · награды",
     "tip": "Роджерс и Бедствующий плут дают награды, а Гордый корсар удваивает их. С Ткачихой каждое заклинание таверны навсегда добавляет нежити 3 атаки. Соберите двух Безруких Отрекшихся и примагнитьте Руку-протез к нежити для перерождения.",
     "en": "Generate Bounties with Rogers and the pirate, then double them. Scale Undead Attack with spells and magnetize the hand for Reborn.",
@@ -290,6 +318,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Goldrinn Beasts",
+    "plan": {
+      "ru": ["Есть Голдринн и звери, которые призывают других зверей.", "Поставьте Голдринна первым среди существ с хрипом, чтобы его активировал ара.", "Добавьте Тита, двух Владык стоков и Бананового буяна."],
+      "en": ["You have Goldrinn and Beasts that summon more Beasts.", "Make Goldrinn the leftmost Deathrattle for Macaw to trigger.", "Add Titus, two Sewer Lords and Banana Slamma."]
+    },
     "ru": "Звери · Голдринн",
     "tip": "Поставьте Голдринна левее остальных существ с предсмертным хрипом. Страшный ара при атаке запустит его хрип, а Тит повторит усиление зверей на +6/+6. Добавьте двух Владык стоков и Бананового буяна.",
     "en": "Make Goldrinn the leftmost Deathrattle so Macaw triggers it. Double the buff with Titus and add two rat summoners and Banana Slamma.",
@@ -329,6 +361,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Pain Demons",
+    "plan": {
+      "ru": ["Есть Тихондрий, возврат здоровья и способ регулярно тратить здоровье.", "Сначала выставьте Дирижёра душ или Осквернителя. Затем используйте Инквизитора и Малчезара.", "К 10-му ходу ищите второго Тихондрия, второго Инквизитора и драккари."],
+      "en": ["You have Tichondrius, a health refund and a repeatable way to spend health.", "Play Soul Rewinder or Ashen Corruptor before using Dream Inquisitor and Malchezaar.", "By turn 10 aim for two Tichondrius, two Inquisitors and Drakkari."]
+    },
     "ru": "Демоны · урон герою",
     "tip": "К 10-му ходу ищите Тихондрия на 6-м уровне. Сначала обеспечьте возврат здоровья Дирижёром душ, Пепельным осквернителем или хрономальным Архимондом. Инквизитор снов и Малчезар тратят здоровье на заклинания и обновления. Играйте по два Тихондрия и Инквизитора с Чародейкой драккари.",
     "en": "Find a health refund before paying for spells and rolls with health. Aim for two Tichondrius and two Inquisitors with Drakkari around turn 10.",
@@ -372,6 +408,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Keyword Quilboar",
+    "plan": {
+      "ru": ["На 5-м уровне нашли Хранителя храма и Геожрицу Бездны.", "Каждый ход бесплатно давайте эффекты, чтобы Геожрица разыгрывала самоцветы.", "На 6-м уровне добавьте Кровавого защитника. К 10-му ходу ищите вторые копии."],
+      "en": ["You found Temple Keeper and Voidtouched Geopriestess on tier 5.", "Grant free keywords each turn to trigger Blood Gems.", "Add Sanguine Champion on tier 6 and look for pairs by turn 10."]
+    },
     "ru": "Свинобразы · Хранитель храма",
     "tip": "На 5-м уровне ищите Хранителя храма и Геожрицу Бездны, на 6-м — Кровавого защитника. Берите по две копии. Каждый ход бесплатно давайте два эффекта, чтобы Геожрицы разыгрывали самоцветы на остальных. Боевой клич и хрип Защитника усиливают самоцветы на +1/+1. Пик силы около 10-го хода.",
     "en": "Collect pairs of Guardians and Priests on tier 5 and Champions on tier 6. Activate for free each turn and improve Gems with both Battlecry and Deathrattle. Aim for turn 10.",
@@ -418,6 +458,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Pirate Bounties",
+    "plan": {
+      "ru": ["Есть Гордый корсар и источник наград, например адмирал Роджерс.", "На 6-м уровне ищите Морщинистого капитана. Тратьте золото для получения наград.", "К 11-му ходу старайтесь собрать по две копии трёх ключевых пиратов."],
+      "en": ["You have Proud Privateer and a Bounty source such as Rogers.", "Find Wizened Captain on tier 6 and spend gold to generate Bounties.", "Aim for two copies of each core Pirate by turn 11."]
+    },
     "ru": "Пираты · награды",
     "tip": "На 5-м уровне берите Гордого корсара, на 6-м — адмирала Роджерс и Морщинистого капитана. К 11-му ходу ищите по две копии каждого. Роджерс даёт награду за каждые 10 потраченных монет, Корсар её удваивает, а Капитан усиливает пиратов за каждое применение.",
     "en": "Prioritize two copies of each core Pirate by turn 11. Spend gold for Bounties, double them and scale the board with the Captain.",
@@ -464,6 +508,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Undead Growth",
+    "plan": {
+      "ru": ["Есть Кровожабр-ученый и «Бурный рост» для копирования.", "Держите «Рост» крайним слева среди заклинаний. К 10-му ходу добавьте Ткачиху и Балинду.", "С 12-го хода заменяйте потерянных Кровожабров нежитью с перерождением."],
+      "en": ["You have Bloodfin Scholar and Growth to copy.", "Keep Growth as your leftmost spell. Add Weaver and Balinda by turn 10.", "From turn 12 replace lost Scholars with Reborn Undead."]
+    },
     "ru": "Нежить и мурлоки · Бурный рост",
     "tip": "Оставьте «Бурный рост» крайним слева среди заклинаний в руке. На 5-м уровне берите двух Кровожабров-ученых, на 6-м — Ткачиху и Балинду. К 10-му ходу заклинания из копий «Роста» разгонят атаку нежити. До второй Ткачихи используйте драккари. С 12-го хода заменяйте потерянных Кровожабров нежитью с перерождением, сохраняя Ткачих и Безрукую. Примагнитьте Руку-протез к нежити. Хрономальный преломитель повторит заклинание, направленное на Кровожабра, на его соседа слева. Балинда эту копию не удваивает.",
     "en": "Keep Growth as the leftmost spell for two Scholars. Add the Weaver and Balinda around turn 10. After turn 12 replace lost Scholars with Undead to use the Attack already earned.",
@@ -505,6 +553,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Teapot Murlocs",
+    "plan": {
+      "ru": ["Есть Кровожабр-ученый, «Власть над стихиями» и Слияние-привратник.", "Держите заклинание крайним слева. Разыгрывайте воззвания на Слияние по одному.", "К 10-му ходу ищите 6-й уровень, двух Волномутов-шаманов и Балинду."],
+      "en": ["You have Bloodfin Scholar, the Invocation spell and Gatekeeper Amalgam.", "Keep the spell leftmost. Cast Invocations on the Amalgam one at a time.", "Aim for tier 6, two Shamanic Tidecallers and Balinda by turn 10."]
+    },
     "ru": "Мурлоки · чайный сервиз",
     "tip": "Сделайте «Власть над стихиями» крайним левым заклинанием в руке. Два Кровожабра-ученых дадут четыре воззвания на следующий ход. Разыгрывайте их на Слияние-привратника ради сервизов. Два Волномута-шамана усилят мурлоков в руке и на столе, Балинда удвоит эффект. Цель — 6-й уровень к 10-му ходу. Давайте воззвания Слиянию по одному. За каждое Волномуты дают мурлокам по +3/+4.",
     "en": "Keep the Elemental spell leftmost for two Scholars. Target the Amalgam with Invocations for Teapots, two Shaman buffs and Balinda repeats by turn 10.",
@@ -545,6 +597,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Dual Keywords",
+    "plan": {
+      "ru": ["Есть Хранитель храма и Щетинистый изверг. Вы можете тратить всё золото каждый ход.", "Добавьте Геожрицу и активируйте Хранителя каждый ход.", "На 6-м уровне ищите Пустынных дуэлянток. На замену подойдёт Кровавый защитник."],
+      "en": ["You have Temple Keeper and Brutal Bristlethorn and can spend all your gold each turn.", "Add Geopriestess and activate the Keeper every turn.", "Look for Desert Duelists on tier 6. Sanguine Champion can fill in."]
+    },
     "ru": "Свинобразы и элементали · эффекты",
     "tip": "Берите Хранителя храма на 5-м уровне и Пустынную дуэлянтку на 6-м. К 10-му ходу соберите двух Дуэлянток, двух Геожриц и двух Щетинистых извергов. Бесплатно добавляйте эффекты Хранителем и тратьте всё золото. Каждые 5 монет дают Извергу ещё один эффект. Вместо Дуэлянтки подойдёт Кровавый защитник.",
     "en": "Use the free activation every turn and spend all your gold for extra keywords. Aim for pairs of Duelists, Priests and Brutes by turn 10.",
@@ -580,6 +636,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Keyword Elementals",
+    "plan": {
+      "ru": ["На 5-м уровне нашли Хранителя храма и Смотрителя волн.", "Добавляйте разные эффекты, чтобы усилить Смотрителя.", "К 10-му ходу ищите двух Дуэлянток. Второй Смотритель может заменить Наездницу."],
+      "en": ["You found Temple Keeper and Wave Watcher on tier 5.", "Grant different keywords to improve Wave Watcher’s buff.", "Aim for two Duelists by turn 10. A second Watcher can replace Tsunami Surfer."]
+    },
     "ru": "Элементали · Пустынная дуэлянтка",
     "tip": "На 5-м уровне ищите Хранителя храма и Смотрителя волн. На 6-м к 10-му ходу добавьте двух Дуэлянток. Хранитель даёт два эффекта за ход, Дуэлянтки усиливают весь стол за каждый, Смотритель учитывает число разных эффектов. Если не хватает Наездницы на цунами, берите вторую копию Смотрителя.",
     "en": "Keep the Guardian and add two Duelists by turn 10. Give extra keywords every turn for board buffs and repeat end-of-turn scaling with Drakkari.",
@@ -624,6 +684,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Skeleton Overflow",
+    "plan": {
+      "ru": ["Есть Жуткий смотритель и полный стол, на котором лишние скелеты не поместятся.", "Дайте призыв скелета первой жертве и добавьте перерождение Рукой-протезом.", "К 11-му ходу ищите двух Надоед из катакомб, Тита и Балинду."],
+      "en": ["You have Scaretaker and a full board that can overflow with Skeletons.", "Give the first minion to die a Skeleton summon and Reborn with Prosthetic Hand.", "Aim for two Catacomb Crashers, Titus and Balinda by turn 11."]
+    },
     "ru": "Нежить · переполнение стола",
     "tip": "На 4-м уровне берите Жуткого смотрителя, на 5-м — Тита, на 6-м — двух Надоед из катакомб. К 11-му ходу заполните стол. За 1 монету давайте призыв скелета тому, кто погибнет первым. Примагнитьте к нему Руку-протез. Балинда и Тит умножат хрипы, а каждый лишний скелет даст столу +3/+2 за каждого Надоеду.",
     "en": "Fill the board by turn 11. Stack Skeleton Deathrattles and Reborn on the first minion to die. Double with Balinda and Titus for permanent overflow buffs.",
@@ -666,6 +730,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Illusionist Demons",
+    "plan": {
+      "ru": ["Нашли Беса-иллюзиониста и Теневую танцовщицу на 4-м уровне.", "Усильте лавку перед тем, как Коварный соблазнитель поглотит существ.", "К 10-му ходу добавьте Балинду и двух Титов."],
+      "en": ["You found Imp-lusionist and its partner Deathrattle on tier 4.", "Buff the Tavern before Devilish Distractor consumes minions.", "Add Balinda and two copies of Titus by turn 10."]
+    },
     "ru": "Демоны · усиление и поглощение",
     "tip": "На 4-м уровне берите Беса-иллюзиониста и Теневую танцовщицу. Усиливайте лавку «Посохом изобилия», затем направляйте «Методичное сумасшествие» на Коварного соблазнителя. Он усилит лавку ещё раз и поглотит двух существ вместе с их эффектами. К 10-му ходу добавьте Балинду и двух Титов.",
     "en": "Collect both Deathrattles on tier 4. Buff the Tavern before consuming two minions and their keywords. Add Balinda and two copies of Titus by turn 10.",
@@ -701,6 +769,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Poet Dragons",
+    "plan": {
+      "ru": ["Есть Упорный поэт и драконы, которые получают усиления в бою.", "Поставьте драконов по обе стороны от Поэта. Собирайте дешёвые заклинания.", "К 10-му ходу ищите Огневого пробудителя на 6-м уровне и усиливайте его заклинаниями."],
+      "en": ["You have Persistent Poet and Dragons that gain combat buffs.", "Place Dragons on both sides of Poet and collect cheap spells.", "Find Fire-forged Evoker on tier 6 by turn 10 and power it up with spells."]
+    },
     "ru": "Драконы · Поэт и Пробудитель",
     "tip": "Берите Упорного поэта на 4-м уровне, Огневого пробудителя на 6-м к 10-му ходу. Ставьте драконов по обе стороны от Поэта для сохранения боевых усилений. Каждое дешёвое заклинание улучшает эффект Пробудителя на +2/+2. Временно замените недостающих драконов Кудесником Скверны или Профи-поджигателем.",
     "en": "Place Dragons next to Persistent Poet to keep combat buffs. Buy cheap spells to improve the Evoker and aim for pairs by turn 10.",
@@ -739,6 +811,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Cyclone Elementals",
+    "plan": {
+      "ru": ["Есть Смотритель волн и драккари на 5-м уровне.", "На 6-м уровне добавьте Земляного боронильщика. Разыгрывайте и продавайте элементалей.", "Поставьте Боронильщика левее Циклона, чтобы его хрип сработал раньше."],
+      "en": ["You have Wave Watcher and Drakkari on tier 5.", "Find Land Upheaver on tier 6. Play and sell Elementals to improve its Deathrattle.", "Place Land Upheaver to the left of Cyclone so its Deathrattle goes off first."]
+    },
     "ru": "Элементали · Трескучий циклон",
     "tip": "На 5-м уровне берите Смотрителя волн и драккари, на 6-м — Земляного боронильщика. Разыгрывайте и продавайте элементалей для его хрипа. Ставьте его слева перед Циклоном. Щит и неистовство ветра дают Смотрителю два разных эффекта. Реализуйте преимущество к 10-му ходу.",
     "en": "Cycle Elementals to scale the Deathrattle. Put it before Cyclone, whose two keywords boost the end-of-turn buffs. Push for damage by turn 10.",
@@ -774,6 +850,10 @@
     "author": "Claude",
     "license": "CC0 1.0",
     "title": "Musician Menagerie",
+    "plan": {
+      "ru": ["Нашли Эклектичного музыканта и Искусного инженера на стол с разными типами существ.", "Оставайтесь на 5-м уровне. Оставляйте по монете на каждого инженера.", "К 10-му ходу добавьте второго инженера и драккари."],
+      "en": ["You found Eclectic Musician and Efficient Engineer for a mixed board.", "Stay on tier 5 and reserve one gold for each Engineer.", "Add a second Engineer and Drakkari by turn 10."]
+    },
     "ru": "Солянка · повтор конца хода",
     "tip": "Останьтесь на 5-м уровне и к 10-му ходу соберите Эклектичного музыканта, Чародейку драккари и двух Искусных инженеров. Оставляйте по монете на активацию каждого инженера. Заполняйте стол разными типами существ. Вторую драккари берите только для триплета.",
     "en": "Stay on tier 5 for the Musician, Drakkari and two Engineers. Reserve a gold for each activation and play as many different types as possible.",
@@ -805,6 +885,10 @@
     "author": "Anonymous",
     "license": "CC0 1.0",
     "title": "Spell Beasts",
+    "plan": {
+      "ru": ["Есть Огромный лютый волк и Владыка стоков.", "Ищите второго Владыку стоков и Квакающего волшебника.", "Добавьте Бананового буяна и Тита, чтобы усилить призывы."],
+      "en": ["You have Great Direwolf and Sewer Lord.", "Look for another Sewer Lord and Ribbiting Magician.", "Add Banana Slamma and Titus to strengthen your summons."]
+    },
     "ru": "Звери · заклинания",
     "tip": "Итоговый стол строится вокруг Огромного лютого волка и двух Владык стоков. Дополните их Банановым буяном, Квакающим волшебником и Титом Ривендером. Автор оценил сборку на A в обзоре и на B в подробном гайде.",
     "en": "Combine the Dire Wolf with two rat summoners, Banana Slamma, the spellcaster and Titus.",
@@ -849,6 +933,10 @@
     "author": "bf",
     "license": "CC0 1.0",
     "title": "Undead Sanctifier",
+    "plan": {
+      "ru": ["На столе есть Ткачиха, а для Святителя доступны направленные заклинания.", "Направляйте заклинания на Святителя. Его ответное заклинание снова активирует Ткачиху.", "Добавьте Балинду для повторов. При наличии свинобразов используйте самоцветы."],
+      "en": ["You have Weaver on board and spells to target Surging Sanctifier.", "Target Sanctifier to trigger Weaver again with the return spell.", "Add Balinda for repeats and use Blood Gems in Quilboar lobbies."]
+    },
     "ru": "Нежить · заклинания на святителя",
     "tip": "В начале развивайте атаку и экономику с помощью Скованной тени, Вурдалака Ледяных Оков, Чумного вурдалака и Некрорахнида-ползуна. К 10-му ходу выходите на 6-й уровень. С Ткачихой на столе направляйте заклинания на Неудержимого святителя. Его ответное заклинание тоже усиливает нежить. Балинда повторит направленные эффекты, а при наличии свинобразов пригодятся самоцветы.",
     "en": "Build economy with early Undead. Aim for tier 6 by turn 10, then target the Sanctifier to trigger the Weaver again. Add Balinda and use Blood Gems when available.",
@@ -892,6 +980,10 @@
     "author": "bf",
     "license": "CC0 1.0",
     "title": "Azerite Absorption",
+    "plan": {
+      "ru": ["Рано нашли Живой азерит и можете регулярно покупать заклинания.", "К 7-му ходу выходите на 5-й уровень. Переносите усиления из лавки «Поглощением чар».", "Оставьте копию для Кровожабра. Завершите стол Буйным элементалем огня."],
+      "en": ["You found Living Azerite early and can keep buying spells.", "Aim for tier 5 by turn 7. Use Arcane Absorption to transfer Tavern stats.", "Save a copy for Bloodfin Scholar and finish with Wildfire Elemental."]
+    },
     "ru": "Элементали · Поглощение чар",
     "tip": "Переходите в эту сборку при раннем Живом азерите. К 7-му ходу выходите на 5-й уровень. Усиливайте элементалей в лавке заклинаниями и переносите характеристики на стол «Поглощением чар». Оставьте копию в руке для Кровожабра-ученого. Добавьте Балинду и драккари, а в конце — Буйного элементаля огня.",
     "en": "Commit with an early Living Azerite. Reach tier 5 by turn 7, grow Tavern Elementals with spells and keep Absorption for the Scholar. Finish with Wildfire Elemental.",
@@ -932,6 +1024,10 @@
     "author": "bf",
     "license": "CC BY 4.0",
     "title": "Azerite Scholar",
+    "plan": {
+      "ru": ["Живой азерит уже усиливает лавку. Есть Кровожабр и «Поглощение чар».", "Оставьте «Поглощение чар» крайним слева среди заклинаний для копирования.", "Добавьте драккари и Балинду для повторов, затем Буйного элементаля огня."],
+      "en": ["Living Azerite has buffed the Tavern and you have Bloodfin Scholar and Arcane Absorption.", "Keep Arcane Absorption leftmost among your spells for Scholar to copy.", "Add Drakkari and Balinda for repeats, then Wildfire Elemental."]
+    },
     "ru": "Элементали и мурлоки · Живой азерит",
     "tip": "К 7-му ходу ищите 5-й уровень и Кровожабра-ученого. Оставьте «Поглощение чар» крайним слева среди заклинаний в руке. Копия переносит характеристики из лавки на стол и снова запускает Живой азерит. Балинда и драккари повторяют эффекты. Позднее поставьте Буйного элементаля огня.",
     "en": "Reach tier 5 by turn 7. Keep Absorption leftmost for the Scholar to copy. Repeat with Drakkari and Balinda, then add Wildfire Elemental.",
@@ -973,6 +1069,10 @@
     "author": "bf",
     "license": "CC BY 4.0",
     "title": "Demon Growth",
+    "plan": {
+      "ru": ["Есть возврат здоровья, Кровожабр-ученый и «Бурный рост».", "Оставьте «Рост» крайним слева среди заклинаний. Поставьте Тихондрия левее Кровожабра.", "Добавьте драккари, Инквизитора снов и Балинду."],
+      "en": ["You have a health refund, Bloodfin Scholar and Growth.", "Keep Growth as your leftmost spell and place Tichondrius to the left of Scholar.", "Add Drakkari, Dream Inquisitor and Balinda."]
+    },
     "ru": "Демоны и мурлоки · Бурный рост",
     "tip": "Сначала найдите Дирижёра душ или Пепельного осквернителя. Оставьте «Бурный рост» крайним слева среди заклинаний в руке. Кровожабр-ученый скопирует его в конце хода. Поставьте Тихондрия левее Кровожабра, чтобы усиление сработало раньше. Добавьте драккари, Инквизитора снов и Балинду.",
     "en": "Secure a health refund first. Keep Growth leftmost for the Scholar and put Tichondrius to its left. Add Drakkari, the Inquisitor and Balinda.",
@@ -1021,6 +1121,10 @@
     "author": "bf",
     "license": "CC0 1.0",
     "title": "Pirates of Doubt",
+    "plan": {
+      "ru": ["Есть Тень Сомнения и адмирал Роджерс для получения наград.", "Тратьте золото с двумя Роджерс. Удваивайте награды Гордым корсаром.", "Добавьте Заразителя из Подгнилья. Оставьте место для покупки и продажи существ."],
+      "en": ["You have The Shadow of Doubt and Rogers to generate Bounties.", "Spend gold with two copies of Rogers and double Bounties with Proud Privateer.", "Add the Infester and keep one slot open to cycle minions."]
+    },
     "ru": "Аберрации и пираты · Тень Сомнения",
     "tip": "Тратьте золото с двумя копиями Роджерс на столе. Полученные награды запускают Тень Сомнения, а Гордый корсар удваивает розыгрыши. Добавьте Заразителя из Подгнилья и оставьте место для покупки и продажи существ.",
     "en": "Spend gold with two copies of Rogers. Bounties trigger the Shade and the Privateer doubles them. Add the Infester and leave a cycling slot.",
@@ -1056,6 +1160,10 @@
     "author": "Faceless",
     "license": "CC0 1.0",
     "title": "Faceless Quilboar",
+    "plan": {
+      "ru": ["Есть Геожрица Бездны и Хранитель храма для бесплатной активации.", "На 5-м уровне собирайте вторые копии обоих существ. Активируйте Хранителей каждый ход.", "К 10-му ходу добавьте двух Кровавых защитников и Королеву богомолов."],
+      "en": ["You have Voidtouched Geopriestess and Temple Keeper for free activations.", "Find pairs of both on tier 5 and use the Keepers every turn.", "Add two Sanguine Champions and Mantid Queen by turn 10."]
+    },
     "ru": "Свинобразы · самоцветы и эффекты",
     "tip": "К 10-му ходу соберите по два Хранителя храма и Геожрицы Бездны с 5-го уровня, двух Кровавых защитников с 6-го и Королеву богомолов. Каждый ход используйте бесплатные активации Хранителей. Геожрицы разыграют самоцветы, а Защитники усилят их боевым кличем и предсмертным хрипом.",
     "en": "Aim for pairs of Guardians, Priests and Champions with Mantid Queen around turn 10. Activate the Guardians each turn to trigger the Priests and improve Gems with the Champions.",

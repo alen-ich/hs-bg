@@ -336,46 +336,8 @@ pub(crate) fn build_portrait(ui: &Ui, art: &Art, id: Option<&str>, name: &str, r
     ));
 }
 
-fn expanded_cards(ui: &mut Ui, art: &Art, build: &Build, items: &[String]) {
-    const PORTRAIT: f32 = 48.;
-    let gap = ui.spacing().item_spacing.x;
-    // In short windows allow narrower labels so the cards fit in fewer rows.
-    let row_height = PORTRAIT + ui.spacing().item_spacing.y;
-    let label_em = if ui.clip_rect().height() < row_height * items.len() as f32 + row_height {
-        6.5
-    } else {
-        10.
-    };
-    let min_width = PORTRAIT + gap + label_em * egui::TextStyle::Body.resolve(ui.style()).size;
-    let columns = ((ui.available_width() + gap) / (min_width + gap))
-        .floor()
-        .max(1.) as usize;
-    for row in items.chunks(columns) {
-        // Each row takes the height of its longest wrapped name.
-        ui.columns(columns, |cells| {
-            for (cell, name) in cells.iter_mut().zip(row) {
-                let id = build.id(name);
-                let label = crate::i18n::card(id.unwrap_or_default(), name);
-                let hit = cell
-                    .horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(vec2(PORTRAIT, PORTRAIT), Sense::hover());
-                        build_portrait(ui, art, id, name, rect);
-                        ui.add(egui::Label::new(label).wrap());
-                    })
-                    .response;
-                card_preview(
-                    &hit,
-                    hit.rect,
-                    art,
-                    id,
-                    &crate::i18n::card(id.unwrap_or_default(), name),
-                    None,
-                );
-            }
-        });
-    }
-}
+mod detail;
+pub(crate) use detail::{guide_state, status_badge};
 
 pub(crate) fn card_preview(
     hit: &egui::Response,
@@ -825,114 +787,8 @@ impl Browser {
                     .iter()
                     .find(|b| self.expanded.as_deref() == Some(&b.title))
                 {
-                    let panel = companion::surface().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(crate::i18n::build(&b.title))
-                                .strong()
-                                .size(18.),
-                        );
-                        if v.pin != Some(&b.title) {
-                            let label = if v.pin.is_some() {
-                                tr!("Заменить закреплённую сборку", "Replace pinned build")
-                            } else {
-                                tr!("Закрепить сборку", "Pin build")
-                            };
-                            let button = egui::Button::new(
-                                RichText::new(label).font(semibold(15.)).color(BACKGROUND),
-                            )
-                            .fill(GOLD)
-                            .min_size(vec2(174., 36.));
-                            if ui
-                                .add(button)
-                                .on_hover_text(tr!(
-                                    "Отмечать основу в магазине",
-                                    "Mark core cards in the shop"
-                                ))
-                                .clicked()
-                            {
-                                pin = Some(b.title.clone());
-                            }
-                        }
-                        if let Some(tip) = strategy(b, &data.patch.patch_version) {
-                            ui.label(tip);
-                        }
-                        if let Some(reason) = hero.and_then(|h| h.build_reason(b)) {
-                            ui.colored_label(GOLD, reason);
-                        }
-                        if let Some(info) = &b.guide {
-                            let source = if info.sample >= 50 {
-                                tf!(
-                                    "Рейтинг по партиям · n={}",
-                                    "Match rating · n={}",
-                                    info.sample
-                                )
-                            } else if b.tier.is_some() {
-                                tr!("Оценка автора", "Author rating").into()
-                            } else {
-                                tf!("До рейтинга · {}/50", "Rating sample · {}/50", info.sample)
-                            };
-                            ui.small(format!("{} · {}", info.credit, source));
-                            if let Some(label) =
-                                v.feed.manacost.as_ref().and_then(|stats| stats.label(b))
-                            {
-                                ui.small(label);
-                            }
-                            if info
-                                .prose
-                                .as_ref()
-                                .is_some_and(|p| p.machine(crate::i18n::english()))
-                            {
-                                ui.small(tr!(
-                                    "Машинный перевод · MyMemory",
-                                    "Machine translation · MyMemory"
-                                ));
-                            }
-                            if info.races.len() > 1 {
-                                ui.small(
-                                    info.races
-                                        .iter()
-                                        .map(|r| hud::tribe(r))
-                                        .collect::<Vec<_>>()
-                                        .join(" + "),
-                                );
-                            }
-                        }
-                        let cards_top = ui.next_widget_position().y;
-                        if let Some(info) = &b.guide
-                            && !info.lineup.is_empty()
-                        {
-                            hud::small(ui, tr!("Пример стола", "Example board"));
-                            ui.horizontal_wrapped(|ui| {
-                                for key in &info.lineup {
-                                    let id = b.id(key);
-                                    let name = crate::i18n::card(id.unwrap_or_default(), key);
-                                    let (rect, hit) =
-                                        ui.allocate_exact_size(vec2(42., 42.), Sense::hover());
-                                    build_portrait(ui, v.art, id, &name, rect);
-                                    card_preview(&hit, rect, v.art, id, &name, None);
-                                }
-                            });
-                        }
-                        for (title, items) in [
-                            (tr!("Основа", "Core"), &b.core),
-                            (tr!("Дополнительно", "Additional cards"), &b.synergy),
-                            (tr!("В начале игры", "Early game"), &b.commit),
-                        ] {
-                            if !items.is_empty() {
-                                hud::small(ui, title);
-                                expanded_cards(ui, v.art, b, items);
-                            }
-                        }
-                        if let Some(info) = &b.guide
-                            && !info.warp.is_empty()
-                        {
-                            hud::small(ui, tr!("Рекомендации Timewarp", "Timewarp picks"));
-                            expanded_cards(ui, v.art, b, &info.warp);
-                        }
-                        let mut cards = ui.min_rect();
-                        cards.min.y = cards_top;
-                        cards
+                    let panel = companion::surface().inner_margin(12).show(ui, |ui| {
+                        detail::show(ui, v, b, &data.patch.patch_version, &mut pin)
                     });
                     if reveal {
                         let available = ui.clip_rect().height() - 2. * ui.spacing().item_spacing.y;
@@ -1121,8 +977,10 @@ impl Browser {
                 );
             } else {
                 build_portrait(ui, v.art, b.id(name), name, rect);
+                let status = detail::presence(v.shop, b, name, 0);
+                status.paint(ui, rect);
                 if ui.rect_contains_pointer(rect) {
-                    hover = Some((name, rect));
+                    hover = Some((name, rect, status));
                 }
             }
         }
@@ -1146,8 +1004,16 @@ impl Browser {
                 MUTED,
             );
         }
-        if let Some((name, rect)) = hover {
-            card_preview(&hit, rect, v.art, b.id(name), name, None);
+        if let Some((name, rect, status)) = hover {
+            let note = status.note();
+            card_preview(
+                &hit,
+                rect,
+                v.art,
+                b.id(name),
+                name,
+                note.as_ref().map(|(c, s)| (*c, s.as_str())),
+            );
         } else if ui.fonts(|f| {
             f.layout_no_wrap(
                 crate::i18n::build(&b.title),
@@ -1180,7 +1046,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample_build() -> Build {
+    pub(super) fn sample_build() -> Build {
         Build {
             guide: None,
             description: None,
@@ -1262,8 +1128,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    egui::CentralPanel::default()
-                        .show(ctx, |ui| expanded_cards(ui, &art, &build, &build.core));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        detail::expanded_cards(ui, &art, &build, &build.core, None)
+                    });
                 },
             );
             output
@@ -1313,8 +1180,12 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         hud::style(ui, &Default::default(), scale);
                         let max = ui.available_width();
-                        expanded_cards(ui, &art, &build, &build.core);
-                        assert!(ui.min_rect().width() <= max + 1.);
+                        detail::expanded_cards(ui, &art, &build, &build.core, None);
+                        assert!(
+                            ui.min_rect().width() <= max + 1.,
+                            "width {width} scale {scale}: {} > {max}",
+                            ui.min_rect().width()
+                        );
                     });
                 },
             );

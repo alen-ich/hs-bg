@@ -514,14 +514,23 @@ pub(crate) fn evaluate_offers<'a>(
 ) -> Plan {
     evaluate_for_hero(s, rows, pin, None, special_offers, available, name)
 }
+#[derive(Clone, Copy, PartialEq)]
+enum BuildUse {
+    Browse,
+    Pinned,
+    Candidate,
+}
+
 fn core_evidence<'a, 'b>(
     s: &'a RecruitSnapshot,
     b: &'b Build,
-    selected: bool,
+    usage: BuildUse,
     name: &impl Fn(&'a RecruitCard) -> &'a str,
 ) -> (Evidence<'b>, Vec<Piece>) {
     let is_card = |key: &str, c: &'a RecruitCard| {
-        if c.spell {
+        // Guides can list Tavern spells. Keep the automatic pivot and pinned
+        // minion checklist independent of consumable spells.
+        if c.spell && usage != BuildUse::Browse {
             return false;
         }
         let id = c.card_id.as_deref();
@@ -547,7 +556,21 @@ fn core_evidence<'a, 'b>(
     };
     let mut pieces = Vec::new();
     for key in &b.core {
-        let held = s.actions.hand_minions.iter().find(|c| is_card(key, c));
+        let held = s
+            .actions
+            .hand_minions
+            .iter()
+            .find(|c| is_card(key, c))
+            .or_else(|| {
+                if usage == BuildUse::Browse {
+                    s.actions
+                        .playable
+                        .iter()
+                        .find(|c| c.spell && is_card(key, c))
+                } else {
+                    None
+                }
+            });
         let state = if have(key) {
             ev.have += 1;
             ev.first_board.get_or_insert(key);
@@ -572,7 +595,7 @@ fn core_evidence<'a, 'b>(
         } else {
             State::Missing
         };
-        if selected {
+        if usage == BuildUse::Pinned {
             let mut piece = Piece {
                 name: key.clone(),
                 id: b.id(key).map(str::to_owned),
@@ -631,7 +654,7 @@ pub(crate) fn build_fit<'a>(
     b: &Build,
     name: impl Fn(&'a RecruitCard) -> &'a str,
 ) -> Fit {
-    let (ev, _) = core_evidence(s, b, false, &name);
+    let (ev, _) = core_evidence(s, b, BuildUse::Browse, &name);
     Fit {
         owned: ev.have + ev.hand.len(),
         affordable: ev.offers.len(),
@@ -663,7 +686,12 @@ pub(crate) fn evaluate_for_hero<'a>(
         if mixed && !menagerie::named(&b.title) && !selected {
             continue;
         }
-        let (ev, pieces) = core_evidence(s, b, selected, &name);
+        let usage = if selected {
+            BuildUse::Pinned
+        } else {
+            BuildUse::Candidate
+        };
+        let (ev, pieces) = core_evidence(s, b, usage, &name);
         let evidence = (ev.have, ev.commit.is_some());
         if ev.have >= 2 || (ev.have == 1 && ev.commit.is_some()) {
             if evidence > strongest {
@@ -1367,6 +1395,42 @@ mod tests {
         s.actions.hand_size = 1;
         s.gold = None;
         assert_eq!(build_fit(&s, &b, |_| "").affordable, 0);
+    }
+
+    #[test]
+    fn browsing_counts_known_core_spells_without_changing_minion_plans() {
+        let b = build("Test", &["AA", "Spell"]);
+        let mut s = snapshot();
+        let before = evaluate(&s, &[&b], None, |_| "").pivot;
+        let spell = RecruitCard {
+            spell: true,
+            ..card(2, "Spell")
+        };
+        s.shop.push(spell.clone());
+        assert_eq!(
+            build_fit(&s, &b, |_| ""),
+            Fit {
+                owned: 1,
+                affordable: 1
+            }
+        );
+        assert_eq!(evaluate(&s, &[&b], None, |_| "").pivot, before);
+        s.shop.clear();
+        s.actions.playable.push(spell);
+        assert_eq!(
+            build_fit(&s, &b, |_| ""),
+            Fit {
+                owned: 2,
+                affordable: 0
+            }
+        );
+        assert_eq!(
+            evaluate(&s, &[&b], Some("Test"), |_| "")
+                .pinned
+                .unwrap()
+                .owned(),
+            1
+        );
     }
 
     #[test]
