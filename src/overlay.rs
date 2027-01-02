@@ -361,7 +361,7 @@ impl Overlay {
             marker_error: None,
             live_battle: Default::default(),
             odds_failed: false,
-            updates: Default::default(),
+            updates: crate::updates::Updates::start(),
             main_open: true,
             main_focus: false,
             main_tab,
