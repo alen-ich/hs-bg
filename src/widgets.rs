@@ -10,6 +10,7 @@ use crate::{
 };
 use eframe::egui::{self, Pos2, Rect, vec2};
 use serde::{Deserialize, Serialize};
+pub(crate) mod scout;
 
 fn names() -> [&'static str; 4] {
     [
@@ -60,6 +61,9 @@ impl Layout {
     }
     pub fn position_enabled(&self) -> bool {
         self.enabled[2]
+    }
+    pub(crate) fn position_toggle(&mut self) -> &mut bool {
+        &mut self.enabled[2]
     }
     pub fn build_enabled(&self) -> bool {
         self.enabled[0]
@@ -426,7 +430,7 @@ pub(crate) fn order_widget(
 ) {
     let area = rect(game.origin(), game.size());
     let panel = rect(panel.origin(), panel.size());
-    let hints = move_labels(area, tip, |slot| {
+    let hints = movement(area, tip, |slot| {
         panel.intersects(slot)
             || labels
                 .iter()
@@ -434,6 +438,59 @@ pub(crate) fn order_widget(
                 .any(|m| slot.intersects(rect([m.x, m.y], [m.width, m.height])))
     });
     specs.extend(hints);
+}
+
+pub(crate) fn movement(
+    area: Rect,
+    tip: &crate::planner::Tip,
+    blocked: impl Fn(Rect) -> bool,
+) -> Vec<MarkerSpec> {
+    let mut hints = move_labels(area, tip, &blocked);
+    if let [drag, drop] = hints.as_slice() {
+        let field = crate::spatial::field_height(area);
+        let source = drag.x + drag.width / 2;
+        let target = drop.x + drop.width / 2;
+        let height = (field * 0.023).round().clamp(16., 36.) as i32;
+        let risks = [0, 1].map(|i| {
+            tip.exposed.get(i).map(|&slot| {
+                source + ((slot as f32 - tip.from as f32) * field * 0.1296).round() as i32
+            })
+        });
+        let x = risks
+            .iter()
+            .flatten()
+            .copied()
+            .fold(source.min(target), i32::min)
+            - height;
+        let right = risks
+            .iter()
+            .flatten()
+            .copied()
+            .fold(source.max(target), i32::max)
+            + height;
+        let guide = MarkerSpec {
+            kind: Kind::Guide {
+                source: source - x,
+                target: target - x,
+                risks: risks.map(|v| v.map(|p| p - x)),
+            },
+            x,
+            y: drag.y + drag.height + 1,
+            width: right - x,
+            height,
+            marker: Marker {
+                title: String::new(),
+                detail: String::new(),
+                accent: Accent::Bundle,
+            },
+            icons: vec![],
+        };
+        let bounds = rect([guide.x, guide.y], [guide.width, height]);
+        if guide.valid() && area.contains_rect(bounds) && !blocked(bounds) {
+            hints.push(guide);
+        }
+    }
+    hints
 }
 
 // The target is an insertion gap in the original row. A rightward move
@@ -474,7 +531,7 @@ fn move_labels(
     };
     let unit = match tip.stats {
         Some((a, h)) if (0..=999).contains(&a) && (1..=999).contains(&h) && field >= 850. => {
-            format!("{a}/{h}")
+            format!("№{} · {a}/{h}", tip.from)
         }
         Some((a, h)) if (0..=9).contains(&a) && (1..=9).contains(&h) => format!("{a}/{h}"),
         _ => format!("№{}", tip.from),
@@ -510,42 +567,36 @@ fn move_labels(
     }
 }
 
-fn portrait_label(p: &OpponentPreview<'_>) -> Marker {
+pub(crate) fn portrait_label(p: &OpponentPreview<'_>) -> Marker {
     let mut parts = Vec::new();
     if p.next {
-        parts.push(tr!("Далее", "Next").into());
+        parts.push(tr!("Далее", "Next").to_owned());
     }
     if let Some(t) = p.tier {
-        parts.push(tf!("Т{t}", "T{t}"));
-    }
-    if let Some(n) = p.triples.filter(|n| *n > 0) {
-        parts.push(tf!("Триплеты {n}", "Triples {n}"));
+        parts.push(tf!("Таверна {t}", "Tier {t}"));
     }
     if p.stronger {
         parts.push("!".into());
     }
     let detail = if let Some(b) = p.board {
-        let mut counts = std::collections::BTreeMap::new();
-        for race in b
-            .cards
-            .iter()
-            .filter_map(|c| c.race.as_deref())
-            .filter(|r| crate::tribes::name(r).is_some())
-        {
-            *counts.entry(race).or_insert(0) += 1;
+        let group = scout::composition(b);
+        if p.stale() {
+            parts.push(tr!("Архив", "Old").into());
         }
-        let best = counts.values().max().copied().unwrap_or(0);
-        let mut leaders = counts.into_iter().filter(|(_, n)| *n == best);
-        let group = match (leaders.next(), leaders.next()) {
-            (Some((r, n)), None) => format!("{} {n}", crate::hud::tribe(r)),
-            _ => tf!("Карт {}", "Cards {}", b.cards.len()),
-        };
-        tf!("{group} · ход {}", "{group} · turn {}", b.turn)
+        match p.age() {
+            Some(1) => tf!("{group} · ход назад", "{group} · last turn"),
+            Some(n @ 2..=3) => tf!("{group} · {n} хода назад", "{group} · {n} turns ago"),
+            _ => tf!("{group} · ход {}", "{group} · turn {}", b.turn),
+        }
     } else {
-        tr!("Нет встречи", "Not seen").into()
+        tr!("Стол ещё не видели", "Board not seen yet").into()
     };
     Marker {
-        title: parts.join(" · "),
+        title: if parts.is_empty() {
+            p.title()
+        } else {
+            parts.join(" · ")
+        },
         detail,
         accent: if p.next {
             Accent::Fit
@@ -569,7 +620,15 @@ pub(crate) fn portrait_labels(
     if h < 560. {
         return;
     }
-    let width = (h * 0.21).clamp(154., 208.).round();
+    // Keep the entire plate outside the protected leaderboard, even after rounding.
+    let right = (area.center().x - h * 0.695).floor() - 2.;
+    let width = (h * 0.21)
+        .clamp(140., 208.)
+        .round()
+        .min(right - area.left());
+    if width < 130. {
+        return;
+    }
     let height = (h * 0.055).clamp(34., 46.).round();
     for row in 1..=8 {
         let Some(p) = log.opponent_at(row) else {
@@ -581,8 +640,7 @@ pub(crate) fn portrait_labels(
         }
         let y =
             (area.center().y + h * (-0.315 + 0.089 * f32::from(row - 1)) - height * 0.5).round();
-        let x = area.center().x;
-        let Some(slot) = [x - h * 0.694 - width, x - h * 0.536]
+        let Some(slot) = [right - width, area.left()]
             .into_iter()
             .map(|x| Rect::from_min_size(Pos2::new(x.round(), y), vec2(width, height)))
             .find(|r| {
@@ -616,32 +674,39 @@ pub(crate) fn opponent_strip<'a>(
     preview: OpponentPreview<'a>,
     name: impl Fn(&'a RecruitCard) -> &'a str,
 ) -> (Marker, Vec<Icon>) {
-    let hero = preview
-        .hero
-        .map(crate::i18n::name)
-        .unwrap_or_else(|| tf!("Соперник №{}", "Opponent #{}", preview.player));
-    let mut marker = Marker {
-        title: hero,
-        detail: String::new(),
-        accent: Accent::Fit,
-    };
+    let mut title = preview.title();
     if preview.next {
-        marker.title = tf!("Далее · {}", "Next · {}", marker.title);
+        title = tf!("Далее · {title}", "Next · {title}");
     }
+    let mut marker = Marker {
+        title,
+        detail: preview.last_seen(),
+        accent: if preview.stale() || preview.board.is_none() {
+            Accent::Neutral
+        } else {
+            Accent::Fit
+        },
+    };
     let Some(board) = preview.board else {
-        marker.detail = tr!("Стол ещё не видели", "Board not seen yet").into();
-        marker.accent = Accent::Neutral;
+        let info = preview.info();
+        if !info.is_empty() {
+            marker.title.push_str(&format!(" · {info}"));
+        }
         return (marker, vec![]);
     };
-    marker.title = tf!("Ход {}  ·  {}", "Turn {}  ·  {}", board.turn, marker.title);
-    if preview.stronger {
-        marker
-            .title
-            .push_str(tr!(" · выше по статам", " · higher stats"));
-    }
     if board.cards.is_empty() {
-        marker.detail = tr!("Пустой стол", "Empty board").into();
+        marker.title = format!("{} · {}", marker.detail, marker.title);
+        marker.detail = scout::composition(board);
+        return (marker, vec![]);
     }
+    marker.title = format!("{}\n{}", marker.title, marker.detail);
+    let (changes, added) = scout::changes(&preview);
+    let mut details = vec![preview.info(), scout::composition(board), changes];
+    if preview.stronger {
+        details.push(tr!("Выше по статам", "Higher stats").into());
+    }
+    details.retain(|s| !s.is_empty());
+    marker.detail = details.join("\n");
     let stat = |v: Option<i32>| v.map_or_else(|| "?".to_owned(), |n| n.to_string());
     let icons = board
         .cards
@@ -656,7 +721,11 @@ pub(crate) fn opponent_strip<'a>(
             };
             let mut tile = icon(art, name(card), card.card_id.as_deref(), accent);
             tile.finish = finish;
-            tile.effects = card.effects().collect();
+            tile.effects = scout::special(art, card)
+                .into_iter()
+                .chain(card.effects())
+                .collect();
+            tile.highlighted = added.iter().any(|new| std::ptr::eq(*new, card));
             tile.status = format!("{} / {}", stat(card.attack), stat(card.health));
             tile
         })
@@ -664,7 +733,7 @@ pub(crate) fn opponent_strip<'a>(
     (marker, icons)
 }
 
-fn opponent_popup(
+pub(crate) fn opponent_popup(
     area: Rect,
     blocked: &[Rect],
     (marker, icons): (Marker, Vec<Icon>),
@@ -674,14 +743,20 @@ fn opponent_popup(
     let (kind, slot) = if icons.is_empty() {
         (
             Kind::Standard,
-            free_position(area, blocked, anchor, [w.clamp(248, 334), 52])?,
+            [334, 232, 198, 164, 140, 132]
+                .into_iter()
+                .find_map(|width| free_position(area, blocked, anchor, [width, 54]))?,
         )
     } else {
         let ideal = (icons.len() as i32 * 158 + 14).clamp(334, 1120).min(w);
-        let slot = (320..=ideal).rev().step_by(16).find_map(|width| {
-            let height = crate::native_markers::scout_height(width, &icons);
-            free_position(area, blocked, anchor, [width, height])
-        })?;
+        let slot = (320..=ideal)
+            .rev()
+            .step_by(16)
+            .chain([320, 296, 272, 248, 224, 200, 184, 164, 152, 140, 132])
+            .find_map(|width| {
+                let height = crate::native_markers::scout_height(width, &icons);
+                free_position(area, blocked, anchor, [width, height])
+            })?;
         (Kind::Scout, slot)
     };
     Some(MarkerSpec {
@@ -761,9 +836,12 @@ impl Scene<'_> {
                     opponent_popup(area, &safe, strip.clone()).or_else(|| {
                         let slot =
                             free_position(area, &blocked, [0.5, 0.], [w.clamp(210, 344), 76])?;
+                        let mut marker = strip.0;
+                        marker.title = marker.title.replace('\n', " · ");
+                        marker.detail = marker.detail.replace('\n', " · ");
                         Some(MarkerSpec {
                             kind: Kind::Standard,
-                            marker: strip.0,
+                            marker,
                             icons: strip.1,
                             x: slot.left() as i32,
                             y: slot.top() as i32,
@@ -1092,6 +1170,9 @@ mod tests {
                             count,
                             stats: Some((1, 1)),
                             reason: String::new(),
+                            ally: None,
+                            opponent: None,
+                            exposed: vec![],
                         };
                         let markers = move_labels(area, &tip, |_| false);
                         if from == to {
@@ -1124,6 +1205,9 @@ mod tests {
             count: 7,
             stats: None,
             reason: String::new(),
+            ally: None,
+            opponent: None,
+            exposed: vec![],
         };
         let area = rect([0, 0], [1920, 1080]);
         let fallback = move_labels(area, &tip, |r| r.center().x < 600.);
@@ -1168,7 +1252,7 @@ mod tests {
             assert!(spec.valid());
             let slot = rect([spec.x, spec.y], [spec.width, spec.height]);
             assert!(area.contains_rect(slot) && blocked.iter().all(|b| !b.intersects(slot)));
-            assert_eq!(spec.marker.title, "Ход 9  ·  Hero");
+            assert_eq!(spec.marker.title, "Hero\nХод 9");
             assert_eq!(spec.icons.len(), 7);
             assert_eq!(spec.icons[0].status, "1 / 12");
             assert_eq!(spec.icons[6].status, "7 / ?");
@@ -1231,7 +1315,7 @@ mod tests {
             |_| "Creature",
         );
         let icons = &strip.1;
-        assert_eq!(icons[0].effects, ["Божественный щит"]);
+        assert_eq!(icons[0].effects, ["Удар по соседям", "Божественный щит"]);
         assert!(
             icons[1..3]
                 .iter()

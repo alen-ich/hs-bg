@@ -1,3 +1,4 @@
+mod browser;
 mod cleanup;
 mod coach;
 pub(crate) mod episode;
@@ -207,7 +208,8 @@ impl Turn {
         if self.actions.is_empty() {
             ui.colored_label(color, summary);
         } else {
-            egui::CollapsingHeader::new(RichText::new(summary).color(color))
+            ui.colored_label(color, summary);
+            egui::CollapsingHeader::new(tr!("Действия", "Actions"))
                 .id_salt((id, self.turn))
                 .show(ui, |ui| {
                     ui.label(action_list(self));
@@ -427,6 +429,7 @@ struct Stats {
     total: usize,
     top: usize,
     wins: usize,
+    best: Option<u8>,
     signals: [usize; 3],
 }
 
@@ -434,6 +437,7 @@ impl Stats {
     fn add(&mut self, game: &Record) {
         self.games += 1;
         if let Some(p) = game.place {
+            self.best = Some(self.best.map_or(p, |v| v.min(p)));
             self.places += 1;
             self.total += usize::from(p);
             self.top += usize::from(p <= 4);
@@ -460,9 +464,11 @@ impl Stats {
 }
 
 type Import = io::Result<(String, u64, Vec<Record>)>;
+type Games<'a> = [(&'a String, &'a Record)];
 
 #[derive(Default)]
 pub(crate) struct History {
+    browser: browser::Browser,
     trainer: coach::Trainer,
     cleanup: cleanup::Cleanup,
     path: Option<PathBuf>,
@@ -640,7 +646,7 @@ impl History {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, art: &Art) {
+    pub fn show(&mut self, ui: &mut Ui, art: &Art, builds: &[Build]) {
         if self.failed.is_some() {
             ui.colored_label(
                 GOLD,
@@ -664,192 +670,7 @@ impl History {
             });
             return;
         }
-        let mut all = Stats::default();
-        for game in self.data.games.values() {
-            all.add(game);
-        }
-        surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.columns(4, |cols| {
-                for (column, (name, value, color)) in cols.iter_mut().zip([
-                    (tr!("Матчи", "Matches"), all.games.to_string(), TEXT),
-                    (tr!("Ср. место", "Avg. place"), all.avg(), GOLD),
-                    (tr!("Топ-4", "Top 4"), all.top4(), GREEN),
-                    (tr!("Победы", "Wins"), all.wins.to_string(), TEXT),
-                ]) {
-                    hud::small(column, name);
-                    column.label(RichText::new(value).font(hud::semibold(23.)).color(color));
-                }
-            });
-            if all.places != all.games {
-                hud::small(
-                    ui,
-                    tf!(
-                        "Известных мест — {} из {}. Остальные в расчёт не входят.",
-                        "Known placements — {} of {}. Others excluded.",
-                        all.places,
-                        all.games
-                    ),
-                );
-            }
-        });
-        ui.horizontal(|ui| {
-            for (i, name) in [
-                tr!("Партии", "Games"),
-                tr!("Герои", "Heroes"),
-                tr!("Сборки", "Builds"),
-                tr!("Тренер", "Coach"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.selectable_value(&mut self.page, i, *name);
-            }
-        });
-        if self.page == 3 {
-            let mut goal = self.data.goal;
-            let active = self.trainer.panel(ui, &self.data, &mut goal);
-            if goal != self.data.goal {
-                Arc::make_mut(&mut self.data).goal = goal;
-                self.dirty = true;
-            }
-            if !active {
-                coach::show(ui, &self.data);
-            }
-            return;
-        }
-        if self.page > 0 {
-            let mut groups = BTreeMap::new();
-            for r in self.data.games.values().rev() {
-                let (key, name) = if self.page == 1 {
-                    (r.hero_id.as_str(), crate::i18n::card(&r.hero_id, &r.hero))
-                } else {
-                    (
-                        crate::i18n::build_key(&r.composition),
-                        crate::i18n::build(&r.composition),
-                    )
-                };
-                let (_, stats) = groups.entry(key).or_insert((name, Stats::default()));
-                stats.add(r);
-            }
-            let mut rows: Vec<_> = groups.into_values().collect();
-            rows.sort_by_key(|(_, s)| std::cmp::Reverse(s.games));
-            hud::small(
-                ui,
-                tr!(
-                    "Сборка определяется по итоговому столу. При нехватке данных указана ведущая раса.",
-                    "Builds are inferred from the final board. If data is limited, the leading type is shown."
-                ),
-            );
-            surface().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::Grid::new("groups")
-                    .striped(true)
-                    .spacing([16., 10.])
-                    .show(ui, |ui| {
-                        for label in [
-                            tr!("Название", "Name"),
-                            tr!("Игр", "Games"),
-                            tr!("Ср. место", "Avg. place"),
-                            tr!("Топ-4", "Top 4"),
-                            tr!("Побед", "Wins"),
-                        ] {
-                            hud::small(ui, label);
-                        }
-                        ui.end_row();
-                        for (name, s) in rows {
-                            ui.strong(name);
-                            ui.label(s.games.to_string());
-                            ui.colored_label(GOLD, s.avg());
-                            ui.colored_label(GREEN, s.top4());
-                            ui.label(s.wins.to_string());
-                            ui.end_row();
-                        }
-                    });
-            });
-            return;
-        }
-        if all.signals.iter().any(|&n| n >= 2) {
-            surface().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong(tr!("Повторяется перед боем", "Recurring before combat"));
-                for (n, why) in all.signals.into_iter().zip([
-                    tr!("Оставалось 2+ золота", "2+ gold left"),
-                    tr!("Была доступна платная сила героя", "Paid Hero Power available"),
-                    tr!("В магазине оставалась доступная третья копия без заморозки", "An affordable third copy was left unfrozen in the shop"),
-                ]) {
-                    if n >= 2 {
-                        ui.label(tf!("{why}  ·  матчей {n}", "{why}  ·  games {n}"));
-                    }
-                }
-                hud::small(
-                    ui,
-                    tr!("Проверь эти ходы. По одному логу нельзя оценить выгоду каждого решения.", "Review these turns. The log alone cannot tell how valuable each choice was."),
-                );
-            });
-        }
-        let limit = self.shown.max(12);
-        for (i, (id, r)) in self.data.games.iter().rev().take(limit).enumerate() {
-            surface().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let accent = match r.place {
-                        Some(1) => GOLD,
-                        Some(2..=4) => GREEN,
-                        _ => MUTED,
-                    };
-                    ui.label(
-                        RichText::new(r.place.map_or("—".into(), |n| format!("#{n}")))
-                            .font(hud::semibold(21.))
-                            .color(accent),
-                    );
-                    ui.strong(crate::i18n::card(&r.hero_id, &r.hero));
-                    ui.label(crate::i18n::build(&r.composition));
-                    hud::small(ui, r.date());
-                });
-                let tier = r.tier.map_or("—".into(), |v| v.to_string());
-                let heading = tf!(
-                    "Ход {}  ·  Таверна {}  ·  Стол и разбор",
-                    "Turn {}  ·  Tavern {}  ·  Board and review",
-                    r.turn,
-                    tier
-                );
-                egui::CollapsingHeader::new(heading)
-                    .id_salt(id)
-                    .default_open(i == 0)
-                    .show(ui, |ui| {
-                        if !r.board.is_empty() {
-                            strip(
-                                ui,
-                                art,
-                                &r.board,
-                                |c| {
-                                    art.display(c.card_id.as_deref())
-                                        .map_or_else(|| r.name(c), |f| &f.name)
-                                },
-                                None,
-                            );
-                        }
-                        if r.reviews.is_empty() {
-                            hud::small(
-                                ui,
-                                tr!(
-                                    "Нет подтверждённых переходов в бой.",
-                                    "No confirmed transitions to combat."
-                                ),
-                            );
-                        }
-                        coach::review(ui, r);
-                        for t in &r.reviews {
-                            t.show(ui, id);
-                        }
-                    });
-            });
-        }
-        if all.games > limit && ui.button(tr!("Ещё 12 матчей", "12 more games")).clicked()
-        {
-            self.shown = limit + 12;
-        }
+        self.show_browser(ui, art, builds);
     }
 }
 
@@ -1100,7 +921,7 @@ mod tests {
             for page in 0..4 {
                 h.page = page;
                 let out = ctx.run(Default::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| h.show(ui, &art));
+                    egui::CentralPanel::default().show(ctx, |ui| h.show(ui, &art, &[]));
                 });
                 assert!(!out.shapes.is_empty());
             }
@@ -1123,7 +944,7 @@ mod tests {
         for page in 0..4 {
             h.page = page;
             let out = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| h.show(ui, &art));
+                egui::CentralPanel::default().show(ctx, |ui| h.show(ui, &art, &[]));
             });
             assert!(!out.shapes.is_empty());
         }

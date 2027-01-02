@@ -5,9 +5,12 @@ use crate::{
     recruit::{RecruitCard, RecruitSnapshot},
 };
 
+pub(crate) mod discovery;
+mod effects;
 pub(crate) mod impact;
 mod power;
 pub(crate) mod sale;
+pub(crate) mod shop;
 use power::sell_for_power;
 
 const BOARD_CAPACITY: usize = 7;
@@ -358,115 +361,17 @@ fn sale_candidate<'a>(
     sale::for_target(s, target, focus, 0, false)
 }
 
-// Discover has no shop cost. Score only actual minions or supported spells,
-// never relics, hero powers or options with an unknown effect.
+#[cfg(test)]
 pub(crate) fn discover<'a>(
     choices: &'a [RecruitCard],
-    s: &RecruitSnapshot,
+    s: &'a RecruitSnapshot,
     focus: &Focus,
     meta: Option<&MinionMeta>,
     hero: Option<&HeroContext<'_>>,
 ) -> Option<(&'a RecruitCard, String)> {
-    if choices.len() < 2
-        || choices
-            .iter()
-            .enumerate()
-            .any(|(i, c)| c.slot != i as u32 + 1 || c.card_id.is_none())
-    {
-        return None;
-    }
-    let mut best = None;
-    for c in choices {
-        let fit = BoardFit::for_plan(c, s, focus);
-        let copies = fit.copies_in_hand + fit.copies_on_board;
-        let role = focus.role(c);
-        let (priority, score, reason) = if c.spell {
-            let Some(rule) = rate_spell(c, 0, s, focus) else {
-                continue;
-            };
-            (1, rule.score, rule.reason.to_owned())
-        } else {
-            if c.tavern_tier.is_none() || c.attack.zip(c.health).is_none() {
-                continue;
-            }
-            if focus.menagerie && role == Role::Other && copies == 0 && !c.combat.venomous {
-                continue;
-            }
-            let engine = crate::planner::is_engine(c);
-            let aligned = role >= Role::Tribe || fit.matching_race.is_some_and(|(_, n)| n >= 2);
-            let (priority, why) = if copies >= 2 {
-                (9, tr!("Завершает триплет", "Completes a triple"))
-            } else if role == Role::MissingCore {
-                (
-                    8,
-                    tr!(
-                        "Закрывает недостающую карту основы",
-                        "Fills a missing core slot"
-                    ),
-                )
-            } else if role == Role::Core {
-                (7, tr!("Усиливает основу сборки", "Strengthens your core"))
-            } else if engine && aligned {
-                (
-                    6,
-                    tr!("Ключевая карта для твоего стола", "Key card for your board"),
-                )
-            } else if role == Role::Support {
-                (
-                    5,
-                    tr!(
-                        "Поддерживает выбранное направление",
-                        "Supports your direction"
-                    ),
-                )
-            } else if copies == 1 {
-                (4, tr!("Даёт пару", "Makes a pair"))
-            } else if fit.magnetic_target {
-                (
-                    4,
-                    tr!("Есть цель для магнетизма", "Magnetic target available"),
-                )
-            } else if aligned {
-                (3, tr!("Подходит к расе стола", "Matches your board’s type"))
-            } else if engine && !focus.active() {
-                (
-                    2,
-                    tr!("Открывает новое направление", "Opens a new direction"),
-                )
-            } else if c.combat.venomous {
-                (
-                    2,
-                    tr!("Яд против крупных существ", "Venomous against big minions"),
-                )
-            } else {
-                (
-                    0,
-                    tr!(
-                        "По характеристикам и боевым эффектам",
-                        "Based on stats and combat effects"
-                    ),
-                )
-            };
-            let (value, _) = fit.rate(c, 0);
-            let synergy = if !focus.active() || aligned {
-                hero.map_or(0., |h| h.minion_bonus(c, s).0)
-            } else {
-                0.
-            };
-            let signal = meta
-                .and_then(|m| m.signal(c, s.turn))
-                .map_or(0., MinionSignal::weight);
-            (priority, value + signal + synergy, why.to_owned())
-        };
-        let rank = (priority, score);
-        if best
-            .as_ref()
-            .is_none_or(|(previous, _, _)| rank > *previous)
-        {
-            best = Some((rank, c, reason));
-        }
-    }
-    best.map(|(_, card, reason)| (card, reason))
+    let report = discovery::analyze(choices, s, focus, meta, hero, None);
+    let choice = report.best()?;
+    Some((choice.card, choice.reason.clone()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

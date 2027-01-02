@@ -52,6 +52,10 @@ pub(crate) struct HeroStats {
 pub(crate) struct HeroPowerInfo {
     pub(crate) id: String,
     pub(crate) cost: Option<i32>,
+    #[serde(default)]
+    pub(crate) text_en: String,
+    #[serde(default)]
+    pub(crate) text_ru: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -114,6 +118,20 @@ struct Card {
 }
 
 impl Card {
+    fn power_text(&self) -> String {
+        self.text
+            .as_deref()
+            .unwrap_or_default()
+            .replace("[x]", "")
+            .replace("<b>", "")
+            .replace("</b>", "")
+            .replace("<i>", "")
+            .replace("</i>", "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     fn face(&self) -> Option<CardFace> {
         let tier = self.tech_level.filter(|n| (1..=7).contains(n))?;
         let spell = match self.kind.as_deref()? {
@@ -243,14 +261,7 @@ impl StatsFeed {
             while let Some(rx) = &self.catalogue_pending {
                 match rx.try_recv() {
                     Ok(mut aliases) => {
-                        if aliases.powers.is_empty()
-                            && aliases.catalogue_build.unwrap_or(build) == 258741
-                        {
-                            aliases.powers = serde_json::from_str(include_str!(
-                                "tavern_compass/powers-258741.json"
-                            ))
-                            .expect("bundled powers");
-                        }
+                        aliases.complete_powers(build);
                         self.heroes = aliases
                             .powers
                             .iter()
@@ -337,6 +348,34 @@ impl StatsFeed {
 }
 
 impl Aliases {
+    fn complete_powers(&mut self, build: u32) {
+        if self.catalogue_build.unwrap_or(build) != 258741
+            || (!self.powers.is_empty()
+                && self
+                    .powers
+                    .values()
+                    .all(|p| !p.text_ru.is_empty() && !p.text_en.is_empty()))
+        {
+            return;
+        }
+        let bundled: HashMap<String, HeroPowerInfo> =
+            serde_json::from_str(include_str!("tavern_compass/powers-258741.json"))
+                .expect("bundled powers");
+        if self.powers.is_empty() {
+            self.powers = bundled;
+            return;
+        }
+        for (hero, power) in &mut self.powers {
+            if let Some(entry) = bundled.get(hero).filter(|p| p.id == power.id) {
+                if power.text_en.is_empty() {
+                    power.text_en.clone_from(&entry.text_en);
+                }
+                if power.text_ru.is_empty() {
+                    power.text_ru.clone_from(&entry.text_ru);
+                }
+            }
+        }
+    }
     pub(crate) fn base_hero<'a>(&'a self, id: &'a str) -> &'a str {
         // The transformed Aranna forms use a non-draftable skin parent (61911).
         // Opponent observations must count toward the hero that was offered.
@@ -379,6 +418,16 @@ impl Aliases {
         !self.ru.is_empty()
     }
     fn attach_ru(&mut self, rows: Vec<Card>) {
+        let text: HashMap<_, _> = rows
+            .iter()
+            .filter(|c| c.kind.as_deref() == Some("HERO_POWER"))
+            .map(|c| (c.id.as_str(), c.power_text()))
+            .collect();
+        for power in self.powers.values_mut() {
+            if let Some(effect) = text.get(power.id.as_str()).filter(|s| !s.is_empty()) {
+                power.text_ru.clone_from(effect);
+            }
+        }
         for raw in rows {
             if (raw.id.starts_with("BG")
                 || raw.id.starts_with("TB_Bacon")
@@ -630,20 +679,19 @@ fn catalogue(cards: Vec<Card>) -> Result<Aliases, Failure> {
             Some((card.id.clone(), (*base).to_owned()))
         })
         .collect();
-    let costs: HashMap<_, _> = cards
-        .iter()
-        .filter_map(|c| Some((c.dbf_id?, c.cost?)))
-        .collect();
+    let power_cards: HashMap<_, _> = cards.iter().filter_map(|c| Some((c.dbf_id?, c))).collect();
     let powers = cards
         .iter()
         .filter(|c| c.battlegrounds_hero && c.battlegrounds_skin_parent_id.is_none())
         .filter_map(|c| {
-            let id = ids.get(&c.hero_power_dbf_id?)?;
+            let power = power_cards.get(&c.hero_power_dbf_id?)?;
             Some((
                 c.id.clone(),
                 HeroPowerInfo {
-                    id: (*id).into(),
-                    cost: costs.get(&c.hero_power_dbf_id?).copied(),
+                    id: power.id.clone(),
+                    cost: power.cost,
+                    text_en: power.power_text(),
+                    text_ru: String::new(),
                 },
             ))
         })
@@ -695,19 +743,49 @@ mod tests {
 
     #[test]
     fn catalogue_supplies_original_power_cost_and_skin_identity() {
-        let table = catalogue(
+        let mut table = catalogue(
             serde_json::from_str(
                 r#"[
             {"id":"H","battlegroundsHero":true,"dbfId":1,"heroPowerDbfId":2},
-            {"id":"P","dbfId":2,"cost":0},
+            {"id":"P","dbfId":2,"cost":0,"type":"HERO_POWER","text":"[x]Gain <b>1</b> Gold."},
             {"id":"S","battlegroundsSkinParentId":1}
         ]"#,
             )
             .unwrap(),
         )
         .unwrap();
+        table.attach_ru(
+            serde_json::from_str(
+                r#"[{"id":"P","type":"HERO_POWER","text":"Получите <b>1</b> золотой."}]"#,
+            )
+            .unwrap(),
+        );
         let power = &table.powers[table.base_hero("S")];
         assert_eq!((power.id.as_str(), power.cost), ("P", Some(0)));
+        assert_eq!(power.text_en, "Gain 1 Gold.");
+        assert_eq!(power.text_ru, "Получите 1 золотой.");
+    }
+
+    #[test]
+    fn bundled_power_text_only_fills_matching_builds_and_power_ids() {
+        let mut a: Aliases = serde_json::from_str(r#"{"skins":{},"names":{},"powers":{"BG26_HERO_101":{"id":"BG26_HERO_101p","cost":0}}}"#).unwrap();
+        a.complete_powers(258742);
+        assert!(a.powers["BG26_HERO_101"].text_ru.is_empty());
+        a.complete_powers(258741);
+        assert!(a.powers["BG26_HERO_101"].text_ru.contains("пирата"));
+        let power = a.powers.get_mut("BG26_HERO_101").unwrap();
+        power.id = "OTHER".into();
+        power.text_ru.clear();
+        a.complete_powers(258741);
+        assert!(a.powers["BG26_HERO_101"].text_ru.is_empty());
+        a.powers.clear();
+        a.complete_powers(258741);
+        assert_eq!(a.powers.len(), 125);
+        assert!(
+            a.powers
+                .values()
+                .all(|p| !p.text_ru.is_empty() && !p.text_en.is_empty())
+        );
     }
 
     #[test]

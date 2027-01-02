@@ -7,9 +7,25 @@ use std::{
     thread::JoinHandle,
 };
 
+pub(crate) struct Comparison {
+    pub text: String,
+    pub slots: Vec<u32>,
+    pub win: Option<[u32; 2]>,
+}
+
+impl Comparison {
+    fn note(text: String) -> Self {
+        Self {
+            text,
+            slots: Vec::new(),
+            win: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Search {
-    active: Option<JoinHandle<Option<String>>>,
+    active: Option<JoinHandle<Option<Comparison>>>,
     pending: Option<Fight>,
     cancel: Arc<AtomicBool>,
 }
@@ -20,7 +36,7 @@ impl Search {
         self.pending = fight;
     }
 
-    pub(super) fn poll(&mut self) -> Option<String> {
+    pub(super) fn poll(&mut self) -> Option<Comparison> {
         if self.active.as_ref().is_some_and(|t| !t.is_finished()) {
             return None;
         }
@@ -143,10 +159,10 @@ fn rank(
 
 #[cfg(test)]
 pub(super) fn best(f: &Fight) -> Option<String> {
-    search(f, &AtomicBool::new(false))
+    search(f, &AtomicBool::new(false)).map(|result| result.text)
 }
 
-fn search(f: &Fight, cancel: &AtomicBool) -> Option<String> {
+fn search(f: &Fight, cancel: &AtomicBool) -> Option<Comparison> {
     let n = f.rows[0].len();
     if !f.reorder || f.first.is_some() || !(2..=7).contains(&n) || cancel.load(Ordering::Relaxed) {
         return None;
@@ -185,10 +201,10 @@ fn search(f: &Fight, cancel: &AtomicBool) -> Option<String> {
             .zip(before.lethal[0])
             .is_some_and(|(a, b)| a > b + 40)
     {
-        return Some(tf!(
+        return Some(Comparison::note(tf!(
             "Проверено вариантов · {count}\nУверенного прироста нет",
             "Checked {count} options\nNo clear gain"
-        ));
+        )));
     }
     if let Some(grown) = f.stronger_opponent() {
         let reordered = test.stronger_opponent()?;
@@ -199,22 +215,26 @@ fn search(f: &Fight, cancel: &AtomicBool) -> Option<String> {
                 .zip(a.lethal[0])
                 .is_some_and(|(x, y)| x > y + 20)
         {
-            return Some(
+            return Some(Comparison::note(
                 tr!(
                     "После усиления соперника перестановка рискованна",
                     "Risky after opponent growth"
                 )
                 .into(),
-            );
+            ));
         }
     }
-    Some(tf!(
-        "Пробный бой · победа {:.0}% → {:.0}%\n{}",
-        "Practice combat · win {:.0}% → {:.0}%\n{}",
-        pct(&before),
-        pct(&after),
-        describe(f, winner)
-    ))
+    Some(Comparison {
+        slots: winner.iter().map(|&i| i as u32 + 1).collect(),
+        win: Some([pct(&before).round() as u32, pct(&after).round() as u32]),
+        text: tf!(
+            "Пробный бой · победа {:.0}% → {:.0}%\n{}",
+            "Practice combat · win {:.0}% → {:.0}%\n{}",
+            pct(&before),
+            pct(&after),
+            describe(f, winner)
+        ),
+    })
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
 pub(crate) mod ornament;
+pub(crate) mod plan;
+pub(crate) mod sales;
 use crate::{
     hero_stats::HeroStats,
     settings::Settings,
@@ -169,34 +171,12 @@ pub(crate) fn small(ui: &mut egui::Ui, s: impl Into<String>) {
 pub(crate) fn line(ui: &mut egui::Ui, s: impl Into<String>, color: Color32) {
     ui.add(egui::Label::new(RichText::new(s).color(color)).truncate());
 }
-fn sale_columns(ui: &mut egui::Ui, header: bool) -> [Rect; 3] {
-    let size = egui::TextStyle::Body.resolve(ui.style()).size;
-    let h = size * if header { 1.42 } else { 1.72 };
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
-    let w = (size * 2.9).min(r.width() * 0.21);
-    let cut = r.right() - w;
-    [
-        r.with_max_x(cut - w),
-        r.with_min_x(cut - w).with_max_x(cut),
-        r.with_min_x(cut),
-    ]
-}
-
-pub(crate) fn sale_header(ui: &mut egui::Ui) {
-    let [name, gold, share] = sale_columns(ui, true);
-    let size = (gold.width() * 0.3).clamp(9., 13.);
-    crate::meta_ui::clipped(ui, name, tr!("Существо", "Minion"), size, MUTED);
-    crate::meta_ui::centered(ui, gold, tr!("Зол.", "Gold"), size, GOLD);
-    crate::meta_ui::centered(ui, share, tr!("Сила", "Power"), size, MUTED);
-}
-
-pub(crate) fn sale_row(
+pub(crate) fn desktop_sale_row(
     ui: &mut egui::Ui,
     c: &crate::recruit::RecruitCard,
     name: &str,
     row: &crate::purchase::sale::Review,
-    brief: bool,
-) -> Rect {
+) {
     let color = if row.selected {
         GREEN
     } else if row.protected {
@@ -214,66 +194,6 @@ pub(crate) fn sale_row(
             }
         },
     );
-    if brief {
-        let [mut label, gold, strength] = sale_columns(ui, false);
-        let band = label.union(strength);
-        let size = egui::TextStyle::Body
-            .resolve(ui.style())
-            .size
-            .min(band.width() / 14.);
-        let p = ui.painter();
-        if row.selected {
-            ornament::wash(p, band, GREEN.gamma_multiply(0.18), Color32::TRANSPARENT);
-        }
-        let tag = p.text(
-            label.left_center() + egui::vec2(2., 0.),
-            egui::Align2::LEFT_CENTER,
-            format!("№{}", c.slot),
-            semibold(size * 0.91),
-            color,
-        );
-        label.min.x = tag.right() + size * 0.45;
-        if row.selected {
-            let caption = tr!("Продать", "Sell");
-            let font = semibold(size * 0.83);
-            let text = p.layout_no_wrap(caption.into(), font, BACKGROUND);
-            let badge = Rect::from_min_size(
-                label.right_center() - egui::vec2(text.size().x + 10., text.size().y / 2. + 1.),
-                text.size() + egui::vec2(10., 2.),
-            );
-            p.rect_filled(badge, 4, GREEN);
-            p.galley(badge.min + egui::vec2(5., 1.), text, BACKGROUND);
-            label.max.x = badge.left() - 3.;
-        } else if row.protected {
-            let center = label.right_center() - egui::vec2(size * 0.5, 0.);
-            p.circle_stroke(
-                center - egui::vec2(0., size * 0.13),
-                size * 0.2,
-                egui::Stroke::new(1.4_f32, color),
-            );
-            p.rect_filled(
-                Rect::from_center_size(
-                    center + egui::vec2(0., size * 0.16),
-                    egui::vec2(size * 0.7, size * 0.46),
-                ),
-                2,
-                color,
-            );
-            label.max.x -= size;
-        }
-        let name_size = if row.selected { size * 0.93 } else { size };
-        crate::meta_ui::clipped(ui, label, name, name_size, color);
-        let price = row.gold.map_or_else(|| "—".into(), |g| format!("+{g}"));
-        crate::meta_ui::centered(
-            ui,
-            gold,
-            &price,
-            size,
-            if row.selected { GREEN } else { GOLD },
-        );
-        crate::meta_ui::centered(ui, strength, &share, size, color);
-        return band;
-    }
     let stats = crate::strength::stats(c).map_or_else(|| "?/?".into(), |(a, h)| format!("{a}/{h}"));
     let slot = format!("№{}  {stats}", c.slot);
     let price = row
@@ -300,16 +220,13 @@ pub(crate) fn sale_row(
             GREEN,
         );
     }
-    let line_rect = ui
-        .horizontal(|ui| {
-            ui.label(egui::RichText::new(slot).strong().color(color));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{price}  ·  {share}")).color(color));
-                line(ui, name, color);
-            });
-        })
-        .response
-        .rect;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(slot).strong().color(color));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(format!("{price}  ·  {share}")).color(color));
+            line(ui, name, color);
+        });
+    });
     let label = if row.selected {
         tf!("Продать · {}", "Sell · {}", row.reason)
     } else if row.protected {
@@ -317,9 +234,7 @@ pub(crate) fn sale_row(
     } else {
         row.reason.to_owned()
     };
-    let detail =
-        ui.add(egui::Label::new(egui::RichText::new(label).small().color(color)).truncate());
-    line_rect.union(detail.rect)
+    ui.add(egui::Label::new(egui::RichText::new(label).small().color(color)).truncate());
 }
 
 pub(crate) fn tribe(key: &str) -> &str {
@@ -385,45 +300,52 @@ pub(crate) fn hero_rects(game: Rect, slots: &[u32]) -> Option<Vec<Rect>> {
         .then_some(rects)
 }
 
-pub(crate) fn tag(fit: Option<&str>, buy: bool, core: bool, pin: bool) -> Option<Marker> {
+pub(crate) fn tag(fit: Option<&str>, core: bool, pin: bool) -> Option<Marker> {
     let (label, accent) = match fit {
-        Some("Triple") => (tr!("ТРИПЛЕТ", "TRIPLE"), Accent::Fit),
-        Some("Build core") => (tr!("ЯДРО", "CORE"), Accent::Bundle),
-        _ if core => (tr!("ЯДРО", "CORE"), Accent::Bundle),
-        Some("Counter") => (tr!("КОНТРПИК", "COUNTER"), Accent::Fit),
-        Some("Build support") => (tr!("СВЯЗКА", "COMBO"), Accent::Synergy),
-        Some("Pair") => (tr!("ПАРА", "PAIR"), Accent::Pair),
-        _ if pin => (tr!("МЕТКА", "MARKED"), Accent::Neutral),
-        Some("Magnetic") => (tr!("МАГНИТ", "MAGNETIC"), Accent::Synergy),
-        Some("Hero fit") => (tr!("ГЕРОЙ", "HERO"), Accent::Synergy),
-        Some("Tribe fit") => (tr!("СИНЕРГИЯ", "SYNERGY"), Accent::Synergy),
-        Some("Priority spell") => (tr!("ВЫГОДА", "VALUE"), Accent::Synergy),
-        _ => ("", Accent::Neutral),
+        Some("Triple") => (tr!("Триплет", "Triple"), Accent::Fit),
+        Some("Pair") => (tr!("Пара", "Pair"), Accent::Pair),
+        Some("Build core") => (tr!("Основа", "Core"), Accent::Bundle),
+        _ if core => (tr!("Основа", "Core"), Accent::Bundle),
+        Some("Counter") => (tr!("Против врага", "Counter"), Accent::Fit),
+        Some("Build support") => (tr!("Для сборки", "Build fit"), Accent::Synergy),
+        _ if pin => (tr!("Отмечено", "Marked"), Accent::Neutral),
+        Some("Magnetic") => (tr!("Магнетизм", "Magnetic"), Accent::Synergy),
+        Some("Hero fit") => (tr!("Для героя", "Hero fit"), Accent::Synergy),
+        Some("Tribe fit") => (tr!("По расе", "Type fit"), Accent::Synergy),
+        Some("Priority spell") => (tr!("Выгода", "Value"), Accent::Synergy),
+        _ => return None,
     };
-    if buy {
-        return Some(Marker {
-            title: tr!("КУПИТЬ", "BUY").into(),
-            detail: label.into(),
-            accent: Accent::Buy,
-        });
-    }
-    (!label.is_empty()).then(|| Marker {
+    Some(Marker {
         title: label.into(),
         detail: String::new(),
         accent,
     })
 }
 
-pub(crate) fn discover_tag(fit: Option<&str>, recommended: bool, slot: u32) -> Option<Marker> {
-    let tag = tag(fit, false, false, false);
+pub(crate) fn discover_tag(
+    tag: &str,
+    accent: Accent,
+    recommended: bool,
+    slot: u32,
+    thin: bool,
+) -> Marker {
     if !recommended {
-        return tag;
+        return Marker {
+            title: tag.into(),
+            detail: String::new(),
+            accent,
+        };
     }
-    Some(Marker {
-        title: tf!("БЕРИ №{slot}", "PICK #{slot}"),
-        detail: tag.map_or_else(String::new, |m| m.title),
+    let pick = tf!("БЕРИ №{slot}", "PICK #{slot}");
+    Marker {
+        title: if thin {
+            format!("{pick} · {tag}")
+        } else {
+            pick
+        },
+        detail: if thin { String::new() } else { tag.into() },
         accent: Accent::Buy,
-    })
+    }
 }
 
 pub(crate) fn panel(ui: &mut egui::Ui, opacity: u8, body: impl FnOnce(&mut egui::Ui)) {
@@ -623,14 +545,46 @@ pub(crate) fn metrics(ui: &mut egui::Ui, turn: u32, tier: String, gold: String, 
     );
 }
 pub(crate) fn tavern_turn(ui: &mut egui::Ui, turn: u32) {
-    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    turn_header(ui, turn, None);
+}
+pub(crate) fn turn_header(ui: &mut egui::Ui, turn: u32, gold: Option<i32>) {
+    match_header(ui, turn, None, gold);
+}
+pub(crate) fn match_header(ui: &mut egui::Ui, turn: u32, tier: Option<i32>, gold: Option<i32>) {
+    let mut text = tf!("Ход {turn}", "Turn {turn}");
+    if let Some(tier) = tier {
+        text.push_str(&tf!("  ·  Таверна {tier}", "  ·  Tavern {tier}"));
+    }
+    if let Some(gold) = gold {
+        text.push_str(&tf!("  ·  {gold} зол.", "  ·  {gold} gold"));
+    }
+    let mut size = egui::TextStyle::Body
+        .resolve(ui.style())
+        .size
+        .min(ui.available_width() / 10.);
+    if tier.is_some() {
+        let width = ui
+            .painter()
+            .layout_no_wrap(text.clone(), semibold(size), TEXT)
+            .size()
+            .x;
+        if width + 2. * size > ui.available_width() {
+            text = text.replace(tr!("Таверна ", "Tavern "), tr!("Ур. ", "T"));
+            let width = ui
+                .painter()
+                .layout_no_wrap(text.clone(), semibold(size), TEXT)
+                .size()
+                .x;
+            size *= (ui.available_width() / (width + 2. * size)).min(1.);
+        }
+    }
     let (row, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), size * 1.65),
         egui::Sense::hover(),
     );
     let color = Color32::from_rgb(202, 184, 255);
     let p = ui.painter();
-    let label = p.layout_no_wrap(tf!("Ход {turn}", "Turn {turn}"), semibold(size), color);
+    let label = p.layout_no_wrap(text, semibold(size), color);
     let left = row.center() - egui::vec2(label.size().x * 0.5, 0.);
     ornament::glyph(p, Glyph::Glass, left, size * 0.53, color);
     p.galley(
@@ -886,15 +840,17 @@ impl Action {
                             .font(semibold(if main { (size * 1.2).min(26.) } else { size }))
                             .color(if main { TEXT } else { accent }),
                     );
-                    if brief && let Some(fact) = self.reasons.first() {
-                        small(ui, fact);
-                    } else if let Some((_, left)) = self.budget {
+                    if let Some((_, left)) = self.budget {
                         let balance = tf!("Останется {left} зол.", "{left} gold left");
                         ui.label(RichText::new(balance).color(GOLD).strong());
                     }
                 });
             });
             if brief {
+                if let Some(fact) = self.reasons.first() {
+                    ui.add_space(4.);
+                    small(ui, fact);
+                }
                 return;
             }
             if !self.reasons.is_empty() {
@@ -1046,57 +1002,6 @@ mod tests {
     }
 
     #[test]
-    fn seven_sales_fit_the_hud_at_both_font_limits() {
-        for (font_size, scale) in [(13, 0.85), (19, 1.30)] {
-            let ctx = egui::Context::default();
-            install(&ctx);
-            let settings = Settings {
-                font_size,
-                ..Default::default()
-            };
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::Area::new(egui::Id::new("sale-test"))
-                    .constrain(false)
-                    .show(ctx, |ui| {
-                        let width = 310. * scale;
-                        ui.set_width(width);
-                        style(ui, &settings, scale);
-                        let area = ui
-                            .vertical(|ui| {
-                                sale_header(ui);
-                                for slot in 1..=7 {
-                                    let c = crate::recruit::RecruitCard {
-                                        slot,
-                                        attack: Some(1234),
-                                        health: Some(5678),
-                                        ..Default::default()
-                                    };
-                                    let row = crate::purchase::sale::Review {
-                                        gold: Some(5),
-                                        share: Some(17.),
-                                        selected: slot == 3,
-                                        protected: slot != 3,
-                                        reason: "Эффект важен или неизвестен",
-                                    };
-                                    sale_row(
-                                        ui,
-                                        &c,
-                                        "Существо с очень длинным названием",
-                                        &row,
-                                        true,
-                                    );
-                                }
-                            })
-                            .response
-                            .rect;
-                        assert!(area.width() <= width + 1., "{area:?}");
-                        assert!(area.height() <= 305. * scale, "{area:?}");
-                    });
-            });
-        }
-    }
-
-    #[test]
     fn cyrillic_actions_fit_the_panel_at_both_font_limits() {
         for (font_size, scale) in [(13, 0.85), (19, 1.30)] {
             let ctx = egui::Context::default();
@@ -1161,28 +1066,27 @@ mod tests {
     }
     #[test]
     fn discover_recommends_one_slot_without_buy_or_price_text() {
-        let best = discover_tag(Some("Tribe fit"), true, 2).unwrap();
+        let best = discover_tag("По расе", Accent::Fit, true, 2, false);
         assert_eq!(best.title, "БЕРИ №2");
-        assert_eq!(best.detail, "СИНЕРГИЯ");
+        assert_eq!(best.detail, "По расе");
         assert_eq!(best.accent, Accent::Buy);
-        assert_eq!(discover_tag(None, true, 1).unwrap().title, "БЕРИ №1");
+        let thin = discover_tag("Триплет", Accent::Pair, true, 1, true);
+        assert_eq!(thin.title, "БЕРИ №1 · Триплет");
+        assert!(thin.detail.is_empty());
         assert_eq!(
-            discover_tag(Some("Pair"), false, 3).unwrap().accent,
+            discover_tag("Пара", Accent::Pair, false, 3, false).accent,
             Accent::Pair
         );
-        assert!(discover_tag(None, false, 3).is_none());
+        assert_eq!(
+            discover_tag("Нет оценки", Accent::Neutral, false, 3, false).title,
+            "Нет оценки"
+        );
     }
     #[test]
     fn suppress_noise_and_preserve_priority() {
-        assert!(tag(None, false, false, false).is_none());
-        assert!(tag(Some("Known spell fit"), false, false, false).is_none());
-        assert_eq!(
-            tag(Some("Pair"), true, false, false).unwrap().detail,
-            "ПАРА"
-        );
-        assert_eq!(
-            tag(Some("Triple"), false, true, true).unwrap().accent,
-            Accent::Fit
-        );
+        assert!(tag(None, false, false).is_none());
+        assert!(tag(Some("Known spell fit"), false, false).is_none());
+        assert_eq!(tag(Some("Pair"), true, false).unwrap().title, "Пара");
+        assert_eq!(tag(Some("Triple"), true, true).unwrap().accent, Accent::Fit);
     }
 }

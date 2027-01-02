@@ -169,7 +169,7 @@ impl Profile {
     }
 }
 impl Settings {
-    fn switch(&mut self, index: usize) {
+    pub(crate) fn switch(&mut self, index: usize) {
         if index >= 3 || index == self.profile {
             return;
         }
@@ -200,17 +200,17 @@ impl Settings {
         self.normalize();
     }
 
+    pub(crate) fn profile_names() -> [&'static str; 3] {
+        [
+            tr!("Основной", "Default"),
+            tr!("Компакт", "Compact"),
+            tr!("Крупный", "Large"),
+        ]
+    }
     pub fn profiles(&mut self, ui: &mut eframe::egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (i, name) in [
-                tr!("Основной", "Default"),
-                tr!("Компакт", "Compact"),
-                tr!("Крупный", "Large"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                if ui.selectable_label(i == self.profile, *name).clicked() {
+            for (i, name) in Self::profile_names().into_iter().enumerate() {
+                if ui.selectable_label(i == self.profile, name).clicked() {
                     self.switch(i);
                 }
             }

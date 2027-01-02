@@ -1,4 +1,4 @@
-use super::{Book, Deserialize, GOLD, GREEN, Record, Serialize, TEXT, Turn, Ui, hud, surface};
+use super::{Deserialize, GOLD, GREEN, Record, Serialize, TEXT, Turn, Ui, hud, surface};
 use crate::{
     purchase::{PurchaseHint, recommend_action},
     recruit::{RecruitCard, RecruitLog, RecruitSnapshot},
@@ -33,7 +33,7 @@ pub(super) struct OptionAtEnd {
 }
 
 impl OptionAtEnd {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let Some(f) = &self.facts else {
             return match self.action.as_str() {
                 "Купить" => tr!("Купить", "Buy").into(),
@@ -59,7 +59,7 @@ impl OptionAtEnd {
         } else {
             crate::i18n::card(f.id.as_deref().unwrap_or_default(), &f.name)
         };
-        format!("{verb}{pos} {name}")
+        format!("{verb}{pos} {name}").trim_end().to_owned()
     }
     // One mutually exclusive use per balance, never a sum of alternatives.
     pub(super) fn capture(
@@ -160,7 +160,7 @@ impl OptionAtEnd {
     }
 }
 
-fn topics() -> [(&'static str, &'static str); 4] {
+pub(super) fn topics() -> [(&'static str, &'static str); 4] {
     [
         (
             tr!("Третья копия", "Third copy"),
@@ -235,7 +235,7 @@ impl Evidence {
         }
     }
 }
-fn flags(t: &Turn) -> [bool; 4] {
+pub(super) fn flags(t: &Turn) -> [bool; 4] {
     if let Some(e) = &t.evidence {
         return [e.third, e.power, e.balance, e.rolls];
     }
@@ -407,7 +407,6 @@ pub(crate) fn highlight(ui: &mut Ui, turns: &[Turn], compact: bool) {
 }
 pub(super) fn review(ui: &mut Ui, r: &Record) {
     if !r.reviews.is_empty() {
-        highlight(ui, &r.reviews, false);
         Audit::of(std::iter::once(r)).headline(ui);
     }
 }
@@ -456,12 +455,143 @@ fn suggested(group: &[&Record]) -> Option<usize> {
         .max()
         .map(|(_, i)| i)
 }
+pub(super) fn playable(e: &super::episode::Episode) -> bool {
+    e.rules == VERSION && e.choices.len() >= 2 && e.picked < e.choices.len()
+}
+
+pub(super) fn exercise(
+    ui: &mut Ui,
+    r: &Record,
+    t: &Turn,
+    e: &super::episode::Episode,
+    answer: &mut Option<usize>,
+) {
+    ui.strong(tf!(
+        "{} · ход {} · {} зол.",
+        "{} · turn {} · {} gold",
+        crate::i18n::card(&r.hero_id, &r.hero),
+        t.turn,
+        e.gold
+    ));
+    hud::small(
+        ui,
+        tf!(
+            "По журналу · версия игры {} · правила разбора {}",
+            "From log · game build {} · review rules {}",
+            r.build.unwrap_or_default(),
+            e.rules
+        ),
+    );
+    ui.label(if e.board.is_empty() {
+        tr!("Стол пуст", "Empty board").into()
+    } else {
+        e.board
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let id = e
+                    .board_ids
+                    .get(i)
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default();
+                let v = v.trim();
+                if let Some((name, stats)) = v.rsplit_once(' ')
+                    && stats.contains('/')
+                {
+                    format!("{} {stats}", crate::i18n::card(id, name))
+                } else {
+                    crate::i18n::card(id, v)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    ui.label(tr!(
+        "Что выбрать из доступных вариантов?",
+        "Which option would you choose?"
+    ));
+    for (j, c) in e.choices.iter().enumerate() {
+        let prefix = c.slot.map_or(String::new(), |s| format!("№{s} · "));
+        if ui
+            .add_enabled(
+                answer.is_none(),
+                egui::Button::new(tf!(
+                    "{prefix}{} · {} зол.",
+                    "{prefix}{} · {} gold",
+                    c.display_name(),
+                    c.cost
+                )),
+            )
+            .clicked()
+        {
+            *answer = Some(j);
+        }
+    }
+    if let Some(answer) = *answer {
+        for (j, c) in e.choices.iter().enumerate() {
+            let label = match (j == e.picked, j == answer) {
+                (true, true) => tr!("Совпало с игрой", "Same as in game"),
+                (true, false) => tr!("В игре", "In game"),
+                (false, true) => tr!("Сейчас", "Now"),
+                _ => tr!("Альтернатива", "Alternative"),
+            };
+            ui.label(format!(
+                "{label} · {}. {}",
+                c.display_name(),
+                c.display_reason()
+            ));
+        }
+        hud::small(
+            ui,
+            tr!(
+                "Это сравнение доступных действий. Итог боя не учитывается.",
+                "This compares available actions. Combat outcome is excluded."
+            ),
+        );
+    }
+}
+fn review_links(
+    ui: &mut Ui,
+    key: &str,
+    r: &Record,
+    topic: usize,
+    review: &mut Option<super::browser::Review>,
+    confirmed: bool,
+) -> bool {
+    let mut turns = r
+        .reviews
+        .iter()
+        .filter(|t| flags(t)[topic] && (!confirmed || checked(t, topic)))
+        .peekable();
+    if turns.peek().is_none() {
+        return false;
+    }
+    let hero = crate::i18n::card(&r.hero_id, &r.hero);
+    hud::small(ui, format!("{hero} · {}", r.date()));
+    ui.horizontal_wrapped(|ui| {
+        for t in turns {
+            if ui
+                .button(tf!("Разобрать ход {}", "Review turn {}", t.turn))
+                .clicked()
+            {
+                *review = Some(super::browser::Review::new(key, t.turn));
+            }
+        }
+    });
+    true
+}
+
 impl Trainer {
-    pub(super) fn panel(&mut self, ui: &mut Ui, book: &Book, goal: &mut Option<usize>) -> bool {
-        let groups = book
-            .games
-            .values()
-            .rev()
+    pub(super) fn panel(
+        &mut self,
+        ui: &mut Ui,
+        games: &super::Games<'_>,
+        goal: &mut Option<usize>,
+        review: &mut Option<super::browser::Review>,
+    ) -> bool {
+        let groups = games
+            .iter()
+            .map(|&(_, r)| r)
             .filter(|g| !g.reviews.is_empty())
             .take(20)
             .collect::<Vec<_>>();
@@ -473,12 +603,12 @@ impl Trainer {
         let recommended = suggested(recent);
         ui.strong(tr!("Цель на сессию", "Session goal"));
         if let Some(i) = recommended {
+            let (hits, known) = fraction(recent, i);
             hud::small(
                 ui,
                 tf!(
-                    "Повторяется в {} партиях · {}",
-                    "Repeated in {} games · {}",
-                    fraction(recent, i).0,
+                    "В {hits} из {known} проверенных партий · {}",
+                    "In {hits} of {known} verified games · {}",
                     topics()[i].0
                 ),
             );
@@ -496,40 +626,33 @@ impl Trainer {
         if let Some(i) = *goal {
             hud::small(ui, topics()[i].1);
             if !self.exercise {
-                ui.collapsing(
-                    tr!("Подтверждённые примеры цели", "Confirmed goal examples"),
-                    |ui| {
-                        for g in recent {
-                            for t in g.reviews.iter().filter(|t| checked(t, i) && flags(t)[i]) {
-                                hud::small(
-                                    ui,
-                                    tf!(
-                                        "{} · {} · ход {}",
-                                        "{} · {} · turn {}",
-                                        g.date(),
-                                        crate::i18n::card(&g.hero_id, &g.hero),
-                                        t.turn
-                                    ),
-                                );
-                            }
-                        }
-                    },
-                );
+                ui.collapsing(tr!("Примеры цели", "Goal examples"), |ui| {
+                    let mut found = false;
+                    for &(key, r) in games.iter().filter(|(_, g)| !g.reviews.is_empty()).take(10) {
+                        found |= review_links(ui, key, r, i, review, true);
+                    }
+                    if !found {
+                        hud::small(
+                            ui,
+                            tr!(
+                                "В последних партиях нет подтверждённых примеров этой цели.",
+                                "No verified examples of this goal in recent games."
+                            ),
+                        );
+                    }
+                });
             }
         }
-        let mut cases = book
-            .games
+        let mut cases = games
             .iter()
-            .rev()
+            .copied()
             .filter(|(_, r)| r.build.is_some())
             .take(100)
             .flat_map(|(key, r)| {
                 r.reviews.iter().rev().flat_map(move |t| {
                     t.episodes
                         .iter()
-                        .filter(|e| {
-                            e.rules == VERSION && e.choices.len() >= 2 && e.picked < e.choices.len()
-                        })
+                        .filter(|e| playable(e))
                         .map(move |e| (key, r, t, e))
                 })
             })
@@ -563,94 +686,13 @@ impl Trainer {
             if self.exercise {
                 surface().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.strong(tf!(
-                        "{} · ход {} · {} зол.",
-                        "{} · turn {} · {} gold",
-                        crate::i18n::card(&r.hero_id, &r.hero),
-                        t.turn,
-                        e.gold
-                    ));
-                    hud::small(
-                        ui,
-                        tf!(
-                            "По журналу · версия игры {} · правила разбора {}",
-                            "From log · game build {} · review rules {}",
-                            r.build.unwrap_or_default(),
-                            e.rules
-                        ),
-                    );
-                    ui.label(if e.board.is_empty() {
-                        tr!("Стол пуст", "Empty board").into()
-                    } else {
-                        e.board
-                            .iter()
-                            .enumerate()
-                            .map(|(i, v)| {
-                                let id = e
-                                    .board_ids
-                                    .get(i)
-                                    .and_then(Option::as_deref)
-                                    .unwrap_or_default();
-                                let v = v.trim();
-                                if let Some((name, stats)) = v.rsplit_once(' ')
-                                    && stats.contains('/')
-                                {
-                                    format!("{} {stats}", crate::i18n::card(id, name))
-                                } else {
-                                    crate::i18n::card(id, v)
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    });
-                    ui.label(tr!(
-                        "Что выбрать из доступных вариантов?",
-                        "Which option would you choose?"
-                    ));
-                    for (j, c) in e.choices.iter().enumerate() {
-                        let prefix = c.slot.map_or(String::new(), |s| format!("№{s} · "));
-                        if ui
-                            .add_enabled(
-                                self.answer.is_none(),
-                                egui::Button::new(tf!(
-                                    "{prefix}{} · {} зол.",
-                                    "{prefix}{} · {} gold",
-                                    c.display_name(),
-                                    c.cost
-                                )),
-                            )
-                            .clicked()
-                        {
-                            self.answer = Some(j);
-                        }
-                    }
-                    if let Some(answer) = self.answer {
-                        for (j, c) in e.choices.iter().enumerate() {
-                            let label = match (j == e.picked, j == answer) {
-                                (true, true) => tr!("Совпало с игрой", "Same as in game"),
-                                (true, false) => tr!("В игре", "In game"),
-                                (false, true) => tr!("Сейчас", "Now"),
-                                _ => tr!("Альтернатива", "Alternative"),
-                            };
-                            ui.label(format!(
-                                "{label} · {}. {}",
-                                c.display_name(),
-                                c.display_reason()
-                            ));
-                        }
-                        hud::small(
-                            ui,
-                            tr!(
-                                "Это сравнение доступных действий. Итог боя не учитывается.",
-                                "This compares available actions. Combat outcome is excluded."
-                            ),
-                        );
-                        if cases.len() > 1
-                            && ui.button(tr!("Следующий эпизод", "Next example")).clicked()
-                        {
-                            self.offset += 1;
-                            self.answer = None;
-                        }
+                    exercise(ui, r, t, e, &mut self.answer);
+                    if self.answer.is_some()
+                        && cases.len() > 1
+                        && ui.button(tr!("Следующий эпизод", "Next example")).clicked()
+                    {
+                        self.offset += 1;
+                        self.answer = None;
                     }
                 });
                 return true;
@@ -664,11 +706,8 @@ impl Trainer {
                 ),
             );
         }
+        ui.collapsing(tr!("Сравнить две серии по 10 игр","Compare two sets of 10"),|ui|{
         if groups.len() == 20 {
-            ui.strong(tr!(
-                "Наблюдения за две группы по 10 партий",
-                "Two groups of 10 games"
-            ));
             for (i, (name, _)) in topics().iter().enumerate() {
                 let (a, b) = fraction(&groups[10..], i);
                 let (c, d) = fraction(recent, i);
@@ -689,32 +728,21 @@ impl Trainer {
                 ),
             );
         }
+        });
         false
     }
 }
 
-pub(super) fn show(ui: &mut Ui, book: &Book) {
-    if let Some(game) = book
-        .games
-        .values()
-        .next_back()
-        .filter(|r| focus_turn(&r.reviews).is_some())
-    {
-        surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(tf!(
-                "Последняя партия · {} · {}",
-                "Last game · {} · {}",
-                crate::i18n::card(&game.hero_id, &game.hero),
-                game.date()
-            ));
-            highlight(ui, &game.reviews, false);
-        });
-    }
+pub(super) fn show(
+    ui: &mut Ui,
+    games: &super::Games<'_>,
+    goal: Option<usize>,
+    review: &mut Option<super::browser::Review>,
+) {
     let a = Audit::of(
-        book.games
-            .values()
-            .rev()
+        games
+            .iter()
+            .map(|&(_, r)| r)
             .filter(|g| !g.reviews.is_empty())
             .take(10),
     );
@@ -725,38 +753,40 @@ pub(super) fn show(ui: &mut Ui, book: &Book) {
         ));
         return;
     }
-    surface().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.strong(tf!(
-            "Последние матчи с записями ходов · {}",
-            "Recent games with turn records · {}",
-            a.games
-        ));
-        a.headline(ui);
-        hud::small(
-            ui,
-            tr!(
-                "Считаем один вариант траты на ход. Неизвестные остатки пропускаем.",
-                "One spending option per turn. Unknown balances excluded."
-            ),
-        );
-        let [early, mid, late] = a.windows;
-        ui.label(tf!(
-            "Ходы для разбора · 1–5 — {early}   6–9 — {mid}   10+ — {late}",
-            "Turns to review · 1–5 — {early}   6–9 — {mid}   10+ — {late}"
-        ));
-    });
+    ui.strong(tf!(
+        "Последние партии с записью ходов · {}",
+        "Recent games with recorded turns · {}",
+        a.games
+    ));
+    ui.collapsing(
+        tr!("Золото и этапы игры", "Gold and game phases"),
+        |ui| {
+            a.headline(ui);
+            hud::small(
+                ui,
+                tr!(
+                    "Считаем один вариант траты на ход. Неизвестные остатки пропускаем.",
+                    "One spending option per turn. Unknown balances excluded."
+                ),
+            );
+            let [early, mid, late] = a.windows;
+            ui.label(tf!(
+                "Ходы для разбора · 1–5 — {early}   6–9 — {mid}   10+ — {late}",
+                "Turns to review · 1–5 — {early}   6–9 — {mid}   10+ — {late}"
+            ));
+        },
+    );
     let mut order = [0, 1, 2, 3];
     order.sort_by_key(|&i| std::cmp::Reverse((a.affected[i], a.frequency[i])));
-    if let Some(i) = book.goal.filter(|i| *i < 4) {
+    if let Some(i) = goal.filter(|i| *i < 4) {
         order.sort_by_key(|&n| n != i);
     }
     if a.affected.iter().all(|&c| c < 2) {
         ui.colored_label(
             GREEN,
             tr!(
-                "Повторяющихся сигналов пока нет",
-                "No recurring patterns yet"
+                "За эти партии ни одна ситуация не повторилась",
+                "No situation repeated across these games"
             ),
         );
     }
@@ -767,11 +797,30 @@ pub(super) fn show(ui: &mut Ui, book: &Book) {
         surface().show(ui, |ui| {
             ui.set_width(ui.available_width());
             let (title, advice) = topics()[i];
-            ui.colored_label(
-                TEXT,
+            let fact = [
+                tr!(
+                    "В магазине осталась доступная третья копия",
+                    "An affordable third copy was left unfrozen"
+                ),
+                tr!(
+                    "Была доступна платная сила героя",
+                    "A paid Hero Power was available"
+                ),
+                tr!(
+                    "Перед боем оставалось 2 золота или больше",
+                    "At least 2 gold left before combat"
+                ),
+                tr!(
+                    "Три и более обновления без покупки",
+                    "Three or more refreshes without buying"
+                ),
+            ][i];
+            ui.colored_label(TEXT, fact);
+            hud::small(
+                ui,
                 tf!(
-                    "{title} · {}/{} матчей · {} ходов",
-                    "{title} · {}/{} games · {} turns",
+                    "Партий с таким ходом · {} из {}    Всего ходов · {}",
+                    "Games with this pattern · {} of {}    Turns · {}",
                     a.affected[i],
                     a.games,
                     a.frequency[i]
@@ -782,38 +831,17 @@ pub(super) fn show(ui: &mut Ui, book: &Book) {
                     .fill(GOLD)
                     .desired_height(4.),
             );
+            ui.colored_label(GREEN, tf!("Цель · {title}", "Goal · {title}"));
             ui.label(advice);
-            for r in book
-                .games
-                .values()
-                .rev()
-                .filter(|g| !g.reviews.is_empty())
+            for (key, r) in games
+                .iter()
+                .copied()
+                .filter(|(_, g)| !g.reviews.is_empty())
                 .take(10)
-                .filter(|r| r.reviews.iter().any(|t| flags(t)[i]))
+                .filter(|(_, r)| r.reviews.iter().any(|t| flags(t)[i]))
                 .take(2)
             {
-                let turns = r
-                    .reviews
-                    .iter()
-                    .filter(|t| flags(t)[i])
-                    .map(|t| t.turn.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                ui.push_id((&r.session, &r.start, i), |ui| {
-                    ui.collapsing(
-                        tf!(
-                            "{} · {} · ходы {turns}",
-                            "{} · {} · turns {turns}",
-                            r.date(),
-                            crate::i18n::card(&r.hero_id, &r.hero)
-                        ),
-                        |ui| {
-                            for t in r.reviews.iter().filter(|t| flags(t)[i]) {
-                                t.show(ui, &format!("topic-{i}-{}", t.turn));
-                            }
-                        },
-                    );
-                });
+                review_links(ui, key, r, i, review, false);
             }
         });
     }
@@ -826,7 +854,7 @@ pub(super) fn show(ui: &mut Ui, book: &Book) {
     );
 }
 
-fn focus_turn(turns: &[Turn]) -> Option<&Turn> {
+pub(super) fn focus_turn(turns: &[Turn]) -> Option<&Turn> {
     turns
         .iter()
         .filter(|t| {

@@ -43,16 +43,19 @@ pub(super) fn order(board: &[RecruitCard]) -> Option<Tip> {
     if source.slot < anchor.slot || source.combat.taunt {
         return None;
     }
-    Some(Tip::new(
-        board,
-        source.slot,
-        anchor.slot,
-        tr!(
-            "Пусть хрип призовёт нежить до атаки карт, которые от этого растут",
-            "Summon Undead via Deathrattle before minions that benefit attack"
+    Some(
+        Tip::new(
+            board,
+            source.slot,
+            anchor.slot,
+            tr!(
+                "Пусть хрип призовёт нежить до атаки карт, которые от этого растут",
+                "Summon Undead via Deathrattle before minions that benefit attack"
+            )
+            .into(),
         )
-        .into(),
-    ))
+        .with_ally(anchor.slot),
+    )
 }
 
 #[cfg(test)]

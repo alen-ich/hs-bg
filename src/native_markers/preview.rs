@@ -246,8 +246,92 @@ fn export_card_faces() {
 }
 
 // Rasterize egui's actual clipped meshes on a headless test runner.
-fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
-    use egui::epaint::{ImageData, Primitive};
+enum Panel<'a> {
+    Match(&'a crate::art::Art),
+    Tab(usize, &'a dyn Fn(&mut egui::Ui)),
+    Heroes(usize, &'a dyn Fn(&mut egui::Ui)),
+    Plan(&'a hud::plan::Route, &'a hud::plan::Route),
+    Sales(&'a hud::sales::Advice),
+}
+
+pub(crate) fn build_image(ctx: &egui::Context, draw: &dyn Fn(&mut egui::Ui), path: &str) {
+    let page = |ui: &mut egui::Ui| {
+        hud::turn_header(ui, 9, Some(4));
+        draw(ui);
+    };
+    save(&panel_image(Panel::Tab(2, &page), ctx), path);
+}
+
+pub(crate) fn match_image(ctx: &egui::Context, draw: &dyn Fn(&mut egui::Ui), path: &str) {
+    save(&panel_image(Panel::Tab(1, draw), ctx), path);
+}
+
+pub(crate) fn position_image(ctx: &egui::Context, draw: &dyn Fn(&mut egui::Ui), path: &str) {
+    save(&panel_image(Panel::Tab(3, draw), ctx), path);
+}
+
+pub(crate) fn guide_image(specs: &[MarkerSpec], path: &str) {
+    let left = specs.iter().map(|m| m.x).min().unwrap() - 4;
+    let top = specs.iter().map(|m| m.y).min().unwrap() - 4;
+    let w = specs.iter().map(|m| m.x + m.width).max().unwrap() - left + 4;
+    let h = specs.iter().map(|m| m.y + m.height).max().unwrap() - top + 4;
+    let mut img = RgbImage::from_pixel(w as u32, h as u32, image::Rgb([13, 14, 17]));
+    for spec in specs {
+        image::imageops::replace(
+            &mut img,
+            &marker_image(spec),
+            i64::from(spec.x - left),
+            i64::from(spec.y - top),
+        );
+    }
+    save(&img, path);
+}
+
+pub(crate) fn hero_image(
+    ctx: &egui::Context,
+    tab: usize,
+    draw: &dyn Fn(&mut egui::Ui),
+    path: &str,
+) {
+    save(&panel_image(Panel::Heroes(tab, draw), ctx), path);
+}
+
+pub(crate) fn hero_labels(labels: Vec<Marker>, path: &str) {
+    choice_labels(labels.into_iter().map(|m| (m, 40)).collect(), 208, path);
+}
+
+pub(crate) fn choice_labels(labels: Vec<(Marker, i32)>, width: i32, path: &str) {
+    let pitch = width + 4;
+    let height = labels.iter().map(|(_, h)| *h).max().unwrap_or(40) + 6;
+    let mut image = RgbImage::from_pixel(
+        pitch as u32 * labels.len() as u32,
+        height as u32,
+        image::Rgb([13, 14, 17]),
+    );
+    for (i, (marker, h)) in labels.into_iter().enumerate() {
+        if marker.title.is_empty() && marker.detail.is_empty() {
+            continue;
+        }
+        let spec = MarkerSpec {
+            kind: Kind::Standard,
+            x: 0,
+            y: 0,
+            width,
+            height: h,
+            icons: vec![],
+            marker,
+        };
+        image::imageops::replace(
+            &mut image,
+            &marker_image(&spec),
+            i as i64 * i64::from(pitch) + 2,
+            i64::from((height - h) / 2),
+        );
+    }
+    save(&image, path);
+}
+
+fn panel_image(panel: Panel<'_>, ctx: &egui::Context) -> RgbImage {
     let mut bounds = egui::Rect::NOTHING;
     let output = ctx.run(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default()
@@ -264,13 +348,41 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
                                 [
                                     (1, tr!("Матч", "Match")),
                                     (2, tr!("Сборки", "Builds")),
-                                    (3, tr!("План", "Plan")),
+                                    (
+                                        3,
+                                        if matches!(panel, Panel::Heroes(..)) {
+                                            tr!("Обзор", "Details")
+                                        } else {
+                                            tr!("План", "Plan")
+                                        },
+                                    ),
                                     (4, tr!("Продажа", "Sell")),
                                 ],
-                                1,
+                                match panel {
+                                    Panel::Tab(tab, _) | Panel::Heroes(tab, _) => tab,
+                                    Panel::Plan(..) => 3,
+                                    Panel::Sales(_) => 4,
+                                    Panel::Match(_) => 1,
+                                },
                                 false,
                                 1.,
                             );
+                            let art = match panel {
+                                Panel::Tab(_, draw) | Panel::Heroes(_, draw) => return draw(ui),
+                                Panel::Plan(main, other) => {
+                                    hud::turn_header(ui, 7, Some(7));
+                                    return main.show(
+                                        ui,
+                                        Some(other),
+                                        main.difference(other).as_deref(),
+                                    );
+                                }
+                                Panel::Sales(sales) => {
+                                    hud::tavern_turn(ui, 6);
+                                    return sales.show(ui);
+                                }
+                                Panel::Match(art) => art,
+                            };
                             hud::tavern_turn(ui, 11);
                             hud::Action {
                                 label: tr!("Купить №3", "Buy #3").into(),
@@ -282,6 +394,9 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
                             }
                             .show_brief(ui, art);
                         });
+                        if !matches!(panel, Panel::Match(_)) {
+                            return;
+                        }
                         hud::bonus_panel(
                             ui,
                             &Default::default(),
@@ -298,6 +413,15 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
             });
     });
     assert!(bounds.width() <= 333.);
+    rasterize(ctx, output, bounds)
+}
+
+pub(crate) fn rasterize(
+    ctx: &egui::Context,
+    output: egui::FullOutput,
+    bounds: egui::Rect,
+) -> RgbImage {
+    use egui::epaint::{ImageData, Primitive};
     let textures = output
         .textures_delta
         .set
@@ -360,6 +484,43 @@ fn panel_image(art: &crate::art::Art, ctx: &egui::Context) -> RgbImage {
         }
     }
     img
+}
+
+#[test]
+#[ignore = "writes local turn plan previews"]
+fn export_turn_plan_preview() {
+    use crate::i18n::{self, Language};
+    for lang in [Language::Russian, Language::English] {
+        i18n::set(lang);
+        let ctx = egui::Context::default();
+        hud::install(&ctx);
+        let (main, other) = hud::plan::tests::sample();
+        let image = panel_image(Panel::Plan(&main, &other), &ctx);
+        save(
+            &image,
+            tr!("target/turn-plan-ru.jpg", "target/turn-plan-en.jpg"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "writes local sales HUD previews"]
+fn export_sales_preview() {
+    use crate::i18n::{self, Language};
+    for lang in [Language::Russian, Language::English] {
+        i18n::set(lang);
+        for sell in [true, false] {
+            let ctx = egui::Context::default();
+            hud::install(&ctx);
+            let advice = hud::sales::tests::sample(sell);
+            let image = panel_image(Panel::Sales(&advice), &ctx);
+            let state = if sell { "sell" } else { "keep" };
+            save(
+                &image,
+                &format!("target/sales-{state}-{}.jpg", tr!("ru", "en")),
+            );
+        }
+    }
 }
 
 #[test]
@@ -480,7 +641,7 @@ fn draw_preview() {
             accent: Accent::Fit,
         },
     };
-    let panel = panel_image(&art, &ctx);
+    let panel = panel_image(Panel::Match(&art), &ctx);
     let mut img = RgbImage::from_pixel(1052, 410, image::Rgb([13, 14, 17]));
     let mut stamp = |x, y, s: &MarkerSpec| {
         image::imageops::replace(&mut img, &marker_image(s), x, y);

@@ -14,7 +14,7 @@ After the match, open **History** to review your decisions turn by turn.
 2. Leave **Enable Hearthstone Power.log and remove the size limit** checked so tips keep working through long matches. Windows may ask for permission to update the game folder. If Hearthstone is open, restart it after your match.
 3. Start a Solo Battlegrounds match. The overlay appears when Hearthstone has focus.
 
-To switch to English, open **Настройки → Общие → Язык интерфейса**.
+To switch to English, open **Настройки → Основные** and select **Язык**.
 
 ## Controls
 
@@ -32,7 +32,7 @@ To switch to English, open **Настройки → Общие → Язык ин
 
 ## Game data
 
-Rollbert reads `Power.log` and uses Windows text recognition to identify available minion types. Logs and match history stay on your PC. Rollbert never saves or uploads screenshots. Rollbert combines TavernCompass games with public Solo statistics from Manacost for hero picks, purchases, builds and Timewarp. The Builds tab combines guides from both sources and shows their shared S/A/B/C/D rating. If Manacost card or Timewarp statistics are stale or unavailable, Rollbert checks the public source directly. These requests contain no match details. Community guides are available in Russian and English. New guide translations use MyMemory by default. You can switch this off in Settings → General. Only public guide titles and advice are sent for translation. It checks the current patch with HSReplay and gets card data from HearthstoneJSON.
+Rollbert reads `Power.log` and uses Windows text recognition to identify available minion types. Logs and match history stay on your PC. Rollbert never saves or uploads screenshots. Rollbert combines TavernCompass games with public Solo statistics from Manacost for hero picks, purchases, builds and Timewarp. The Builds tab combines guides from both sources and shows their shared S/A/B/C/D rating. If Manacost card or Timewarp statistics are stale or unavailable, Rollbert checks the public source directly. These requests contain no match details. Community guides are available in Russian and English. New guide translations use MyMemory by default. You can switch this off under **Settings → Advanced**. Only public guide titles and advice are sent for translation. It checks the current patch with HSReplay and gets card data from HearthstoneJSON.
 
 Rollbert never reads game memory or plays for you. This is an unofficial, experimental project.
 
