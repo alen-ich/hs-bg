@@ -989,7 +989,7 @@ fn strike_at(us: &mut Row, them: &mut Row, attacker: usize, t: usize, rng: &mut 
 }
 
 // Winner index, survivor damage. A missing tier affects damage only.
-fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<i32>)> {
+fn trial(f: &Fight, rng: &mut Random) -> Option<(usize, Option<[i32; 2]>)> {
     trial_by(f, rng, |_, _, them, _, rng| Some(them.target(rng)))
 }
 
@@ -997,7 +997,7 @@ fn trial_by(
     f: &Fight,
     rng: &mut Random,
     mut target: impl FnMut(usize, &Row, &Row, usize, &mut Random) -> Option<usize>,
-) -> Option<(usize, Option<i32>)> {
+) -> Option<(usize, Option<[i32; 2]>)> {
     let mut rows = f.rows.each_ref().map(|v| {
         let mut units = Vec::with_capacity(7);
         units.extend_from_slice(v);
@@ -1116,15 +1116,18 @@ fn trial_by(
     for _ in 0..256 {
         if rows.iter().any(|r| r.units.is_empty()) {
             let Some(win) = rows.iter().position(|r| !r.units.is_empty()) else {
-                return Some((2, Some(0)));
+                return Some((2, Some([0; 2])));
             };
-            let dmg = f.tier[win].zip(f.cap).and_then(|(tier, cap)| {
-                let stars = rows[win]
-                    .units
-                    .iter()
-                    .map(|u| u.tier)
-                    .sum::<Option<i32>>()?;
-                Some((tier + stars).min(cap))
+            let dmg = f.tier[win].zip(f.cap).map(|(tier, cap)| {
+                // A survivor from a hidden hand can be any tier. Bound each
+                // trial before averaging: the cap can make both ends equal.
+                let mut low = tier;
+                let mut high = tier;
+                for u in &rows[win].units {
+                    low += u.tier.unwrap_or(1);
+                    high += u.tier.unwrap_or(7);
+                }
+                [low.min(cap), high.min(cap)]
             });
             return Some((win, dmg));
         }
@@ -1150,7 +1153,7 @@ fn trial_by(
         side ^= 1;
         let Some(i) = us.attacker() else {
             if them.attacker().is_none() {
-                return Some((2, Some(0)));
+                return Some((2, Some([0; 2])));
             }
             continue;
         };
@@ -1186,12 +1189,17 @@ fn trial_by(
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Report {
     pub outcomes: [u32; 3],
-    pub damage: [Option<i64>; 2],
-    pub lethal: [Option<u32>; 2],
+    // Indexed by victim, then by lower and upper bound.
+    pub damage: [Option<[i64; 2]>; 2],
+    pub lethal: [Option<[u32; 2]>; 2],
     pub trials: u32,
 }
 
 impl Report {
+    pub fn exact_lethal(&self, victim: usize) -> Option<u32> {
+        let [low, high] = self.lethal[victim]?;
+        (low == high).then_some(low)
+    }
     pub fn run(f: &Fight, n: u32, seed: u64) -> Option<Self> {
         let mut sim = Simulation::new(f, seed);
         sim.advance(n)?;
@@ -1213,8 +1221,8 @@ impl<'a> Simulation<'a> {
     pub(super) fn new(f: &'a Fight, seed: u64) -> Self {
         let report = Report {
             outcomes: [0; 3],
-            damage: [Some(0); 2],
-            lethal: f.life.map(|hp| hp.map(|_| 0)),
+            damage: [Some([0; 2]); 2],
+            lethal: f.life.map(|hp| hp.map(|_| [0; 2])),
             trials: 0,
         };
         Self {
@@ -1235,11 +1243,11 @@ impl<'a> Simulation<'a> {
             let victim = 1 - win;
             r.damage[victim] = r.damage[victim]
                 .zip(dmg)
-                .map(|(total, d)| total + i64::from(d));
+                .map(|(total, d)| [0, 1].map(|i| total[i] + i64::from(d[i])));
             r.lethal[victim] = r.lethal[victim]
                 .zip(dmg)
                 .zip(self.fight.life[victim])
-                .map(|((total, d), hp)| total + u32::from(d >= hp));
+                .map(|((total, d), hp)| [0, 1].map(|i| total[i] + u32::from(d[i] >= hp)));
         }
         r.trials += n;
         Some(r)
@@ -2219,12 +2227,22 @@ mod tests {
         let mut f = fight(vec![unit(1, 10, 20)], vec![unit(2, 1, 1)]);
         let r = Report::run(&f, 32, 2).unwrap();
         assert_eq!(r.outcomes, [32, 0, 0]);
-        assert_eq!(r.damage, [Some(0), Some(160)]);
-        assert_eq!(r.lethal, [Some(0), Some(0)]);
+        assert_eq!(r.damage, [Some([0; 2]), Some([160; 2])]);
+        assert_eq!(r.lethal, [Some([0; 2]); 2]);
         f.cap = Some(i32::MAX);
         let r = Report::run(&f, 32, 2).unwrap();
-        assert_eq!(r.damage[1], Some(256));
-        assert_eq!(r.lethal[1], Some(32));
+        assert_eq!(r.damage[1], Some([256; 2]));
+        assert_eq!(r.exact_lethal(1), Some(32));
+        f.rows[0][0].tier = None;
+        f.life[1] = Some(7);
+        let r = Report::run(&f, 32, 2).unwrap();
+        assert_eq!(r.damage[1], Some([6 * 32, 12 * 32]));
+        assert_eq!(r.lethal[1], Some([0, 32]));
+        assert_eq!(r.exact_lethal(1), None);
+        f.cap = Some(5);
+        let r = Report::run(&f, 32, 2).unwrap();
+        assert_eq!(r.damage[1], Some([160; 2]));
+        assert_eq!(r.exact_lethal(1), Some(0));
         f.tier[0] = None;
         let r = Report::run(&f, 32, 2).unwrap();
         assert_eq!(r.damage[1], None);
@@ -2335,7 +2353,7 @@ mod tests {
         fixed.first = Some((0, 0));
         fixed.cap = Some(15);
         let r = Report::run(&fixed, 32, 7).unwrap();
-        assert_eq!(r.damage[1], Some(11 * 32));
+        assert_eq!(r.damage[1], Some([11 * 32; 2]));
     }
     #[test]
     fn rally_precedes_damage_and_leeroy_kills_the_attacker() {
@@ -2750,8 +2768,14 @@ mod tests {
         let mut projected = f.stronger_opponent().unwrap();
         assert_eq!(f.rows[1][0].hp, 8);
         assert_eq!(projected.rows[1][0].hp, 12);
-        assert_eq!(Report::run(&projected, 12, 1).unwrap().lethal[0], Some(0));
+        assert_eq!(
+            Report::run(&projected, 12, 1).unwrap().exact_lethal(0),
+            Some(0)
+        );
         projected.cap = Some(15);
-        assert_eq!(Report::run(&projected, 12, 1).unwrap().lethal[0], Some(12));
+        assert_eq!(
+            Report::run(&projected, 12, 1).unwrap().exact_lethal(0),
+            Some(12)
+        );
     }
 }

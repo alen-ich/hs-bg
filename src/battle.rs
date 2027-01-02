@@ -761,20 +761,25 @@ pub(crate) struct Estimate {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Impact {
-    pub damage_tenths: Option<i64>,
-    pub lethal_tenths: Option<u32>,
+    pub damage_tenths: Option<[i64; 2]>,
+    pub lethal_tenths: Option<[u32; 2]>,
 }
 
 impl Impact {
     pub fn damage_label(self) -> String {
-        self.damage_tenths
-            .map_or_else(|| "—".into(), |n| tf!("{},{}", "{}.{}", n / 10, n % 10))
+        match self.damage_tenths {
+            None => "—".into(),
+            Some([0, 0]) => "0".into(),
+            Some([lo, hi]) if lo != hi => format!("{}–{}", lo / 10, (hi + 9) / 10),
+            Some([n, _]) => tf!("{},{}", "{}.{}", n / 10, n % 10),
+        }
     }
     pub fn lethal_label(self) -> String {
         match self.lethal_tenths {
             None => "—".into(),
-            Some(p) if p % 10 == 0 => format!("{}%", p / 10),
-            Some(p) => tf!("{},{}%", "{}.{}%", p / 10, p % 10),
+            Some([lo, hi]) if lo != hi => format!("{}–{}%", lo / 10, hi.div_ceil(10)),
+            Some([p, _]) if p % 10 == 0 => format!("{}%", p / 10),
+            Some([p, _]) => tf!("{},{}%", "{}.{}%", p / 10, p % 10),
         }
     }
 }
@@ -986,10 +991,14 @@ impl Estimate {
             let wins = r.outcomes[winner];
             let count = i64::from(wins);
             Impact {
-                damage_tenths: r.damage[victim]
-                    .filter(|_| wins > 0)
-                    .map(|total| (10 * total + count / 2) / count),
-                lethal_tenths: r.lethal[victim].map(|n| (1000 * n + r.trials / 2) / r.trials),
+                damage_tenths: if wins == 0 {
+                    Some([0; 2])
+                } else {
+                    r.damage[victim]
+                        .map(|totals| totals.map(|total| (10 * total + count / 2) / count))
+                },
+                lethal_tenths: r.lethal[victim]
+                    .map(|counts| counts.map(|n| (1000 * n + r.trials / 2) / r.trials)),
             }
         });
         Self {
@@ -1103,20 +1112,38 @@ mod tests {
         let o = mirrored_opening();
         let fight = o.prepare(|_| None).unwrap();
         for (outcomes, damage, expected) in [
-            ([1, 0, 1023], [Some(0), Some(12)], [Some(120), None]),
-            ([0, 1, 1023], [Some(8), Some(0)], [None, Some(80)]),
+            ([1, 0, 1023], [Some(0), Some(12)], [Some(120), Some(0)]),
+            ([0, 1, 1023], [Some(8), Some(0)], [Some(0), Some(80)]),
             ([1, 1, 1022], [None, Some(9)], [Some(90), None]),
         ] {
             let rare = Report {
                 outcomes,
                 trials: 1024,
-                damage,
+                damage: damage.map(|n| n.map(|v| [v; 2])),
                 lethal: [None; 2],
             };
             let result = Estimate::new(&o, &fight, &rare);
             assert_eq!(result.win_draw_loss(), [0, 100, 0]);
-            assert_eq!(result.impact.map(|v| v.damage_tenths), expected);
+            assert_eq!(
+                result.impact.map(|v| v.damage_tenths),
+                expected.map(|n| n.map(|v| [v; 2]))
+            );
         }
+    }
+
+    #[test]
+    fn hidden_survivor_tiers_bound_damage_and_lethal_without_hiding_zero() {
+        let o = mirrored_opening();
+        let fight = o.prepare(|_| None).unwrap();
+        let r = Report {
+            outcomes: [0, 10_000, 0],
+            trials: 10_000,
+            damage: [Some([286_882, 297_910]), Some([0; 2])],
+            lethal: [Some([6630, 7288]), Some([0; 2])],
+        };
+        let estimate = Estimate::new(&o, &fight, &r);
+        assert_eq!(estimate.impact.map(Impact::damage_label), ["0", "28–30"]);
+        assert_eq!(estimate.impact.map(Impact::lethal_label), ["0%", "66–73%"]);
     }
 
     #[test]
@@ -1139,11 +1166,14 @@ mod tests {
             let report = Report {
                 outcomes,
                 trials: outcomes.iter().sum(),
-                damage: [Some(10); 2],
-                lethal,
+                damage: [Some([10; 2]); 2],
+                lethal: lethal.map(|n| n.map(|v| [v; 2])),
             };
             let estimate = Estimate::new(&o, &fight, &report);
-            assert_eq!(estimate.impact.map(|v| v.lethal_tenths), expected);
+            assert_eq!(
+                estimate.impact.map(|v| v.lethal_tenths),
+                expected.map(|n| n.map(|v| [v; 2]))
+            );
         }
     }
 
@@ -1205,14 +1235,15 @@ mod tests {
             panic!("unchanged input must hit cache")
         });
         let last = c.result.as_ref().unwrap().live_odds(&o, false).unwrap();
-        assert_eq!(last.impact, [Impact::default(); 2]);
+        assert_eq!(last.impact.map(Impact::damage_label), ["0", "0"]);
+        assert_eq!(last.impact.map(Impact::lethal_label), ["—", "—"]);
         assert_eq!(Impact::default().damage_label(), "—");
         assert_eq!(Impact::default().lethal_label(), "—");
         let report = Report {
             outcomes: [6, 3, 1],
             trials: 10,
-            damage: [Some(19), Some(55)],
-            lethal: [Some(1), Some(4)],
+            damage: [Some([19; 2]), Some([55; 2])],
+            lethal: [Some([1; 2]), Some([4; 2])],
         };
         let estimate = Estimate::new(&o, &o.prepare(|_| None).unwrap(), &report);
         assert_eq!(estimate.impact.map(Impact::damage_label), ["9,2", "6,3"]);

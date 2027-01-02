@@ -176,12 +176,12 @@ pub(super) fn row(ui: &mut Ui, current: RowLayout, default: RowLayout, n: usize)
 pub(super) fn forecast(ui: &mut Ui, previous: bool) {
     let damage = Some([
         Impact {
-            damage_tenths: Some(84),
-            lethal_tenths: Some(143),
+            damage_tenths: Some([84; 2]),
+            lethal_tenths: Some([143; 2]),
         },
         Impact {
-            damage_tenths: Some(22),
-            lethal_tenths: Some(12),
+            damage_tenths: Some([22; 2]),
+            lethal_tenths: Some([12; 2]),
         },
     ]);
     example(ui, tr!("Бой 10", "Fight 10"), |ui| strip(ui, damage));

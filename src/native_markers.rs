@@ -1805,8 +1805,8 @@ mod tests {
             impact: Some([
                 Default::default(),
                 crate::battle::Impact {
-                    damage_tenths: Some(150),
-                    lethal_tenths: Some(1000),
+                    damage_tenths: Some([150; 2]),
+                    lethal_tenths: Some([1000; 2]),
                 },
             ]),
         };
