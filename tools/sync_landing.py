@@ -10,6 +10,13 @@ from windows_release import api, REPO, INSTALLER, PREVIEWS, sha
 TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
 
 
+def migrate_links(text):
+    # The Pages checkout lives on a separate branch. Its client compares asset URLs exactly.
+    return (text.replace("github.com/alen-ich/rollbert", f"github.com/{REPO}")
+            .replace("api.github.com/repos/alen-ich/rollbert", f"api.github.com/repos/{REPO}")
+            .replace("alen-ich.github.io", "imdemur.github.io"))
+
+
 def replace(text, pattern, value, count):
     result, n = re.subn(pattern, lambda _: value, text)
     if n != count:
@@ -48,9 +55,10 @@ def sync(root, release, files):
         raise ValueError("Expected a published stable release")
     installer = asset(release, INSTALLER.name)
     metadata = re.search(r"<!-- hsbg-preview-v1 (\{[^\r\n]+\}) -->", release["body"] or "")
-    changes = {}
+    script = root / "site.js"
+    changes = {script: migrate_links(script.read_text(encoding="utf-8")).encode()}
     for lang, page in (("ru", root / "index.html"), ("en", root / "en/index.html")):
-        text = page.read_text(encoding="utf-8")
+        text = migrate_links(page.read_text(encoding="utf-8"))
         old = re.search(r'<span data-release-version>(' + TAG + ')', text)[1]
         if tuple(map(int, old[1:].split("."))) > tuple(map(int, tag[1:].split("."))):
             raise ValueError("Cannot downgrade the landing page")

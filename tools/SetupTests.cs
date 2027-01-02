@@ -44,9 +44,9 @@ class SetupTests {
         };
         int downloads = 0;
         Func<string, int, int, byte[]> fetch = (url, limit, timeout) => {
-            if (url == "https://api.github.com/repos/alen-ich/rollbert/releases/latest")
+            if (url == "https://api.github.com/repos/imdemur/rollbert/releases/latest")
                 return Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(release));
-            Require(url == "https://github.com/alen-ich/rollbert/releases/download/" + release.tag_name + "/" + asset.name, "Unexpected URL");
+            Require(url == "https://github.com/imdemur/rollbert/releases/download/" + release.tag_name + "/" + asset.name, "Unexpected URL");
             downloads++;
             return File.ReadAllBytes(path);
         };

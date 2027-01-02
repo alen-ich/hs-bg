@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 static class GitHubUpdate {
-    const string Project = "alen-ich/rollbert";
+    const string Project = "imdemur/rollbert";
     const string Latest = "https://api.github.com/repos/" + Project + "/releases/latest";
     const string Package = "HS-BG-Overlay-Windows-x64";
     const int MB = 1024 * 1024;

@@ -14,7 +14,7 @@ use std::{
 };
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
-const REPO: &str = "alen-ich/rollbert";
+const REPO: &str = "imdemur/rollbert";
 const ASSET: &str = "rollbert-setup.exe";
 const MAX: u64 = 96 * 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
