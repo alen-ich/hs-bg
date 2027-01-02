@@ -103,6 +103,7 @@ pub(crate) fn install(ctx: &egui::Context) {
     ctx.set_visuals_of(egui::Theme::Light, visuals);
     let mut fonts = egui::FontDefinitions::default();
     let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
+    let mut regular = strong.clone();
     if let Some(root) = std::env::var_os("SystemRoot") {
         let dir = std::path::PathBuf::from(root).join("Fonts");
         for (name, file, body) in [
@@ -115,6 +116,9 @@ pub(crate) fn install(ctx: &egui::Context) {
                 let mut font = egui::FontData::from_owned(data);
                 font.tweak.scale = 1.10;
                 fonts.font_data.insert(name.into(), font.into());
+                if name == "Segoe UI" {
+                    regular.insert(0, name.into());
+                }
                 if body {
                     fonts
                         .families
@@ -129,6 +133,9 @@ pub(crate) fn install(ctx: &egui::Context) {
     fonts
         .families
         .insert(egui::FontFamily::Name("Semibold".into()), strong);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("Regular".into()), regular);
     ctx.set_fonts(fonts);
 }
 pub(crate) fn body_size(settings: &Settings, scale: f32) -> f32 {
